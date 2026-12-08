@@ -1,0 +1,326 @@
+package tw.jptranslator.models
+
+import android.content.Context
+import android.net.Uri
+import android.os.StatFs
+import android.provider.OpenableColumns
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+
+sealed interface InstallState {
+    data object NotInstalled : InstallState
+    data class Downloading(val downloaded: Long, val total: Long) : InstallState {
+        val fraction: Float get() = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
+    }
+    data object Installed : InstallState
+    data class Failed(val message: String) : InstallState
+}
+
+/** 使用者匯入的 GGUF 模型。 */
+@Serializable
+data class CustomModel(
+    val id: String,
+    val name: String,
+    val fileName: String,
+    val size: Long,
+    val promptStyle: PromptStyle,
+)
+
+/**
+ * 管理模型檔案：下載（可續傳）、匯入、刪除、查詢是否已安裝。
+ *
+ * 模型放在 App 專屬的外部儲存空間（Android/data/tw.jptranslator/files/models），
+ * 不需要儲存權限，解除安裝 App 時會一併刪除。
+ */
+class ModelManager(private val context: Context, private val scope: CoroutineScope) {
+
+    val rootDir: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "models").apply { mkdirs() }
+
+    private val customIndex = File(rootDir, "custom-models.json")
+    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+
+    private var custom: List<CustomModel> = loadCustom()
+
+    private val _models = MutableStateFlow(ModelCatalog.builtIn + custom.map { it.toSpec() })
+
+    /** 內建 + 自訂的所有模型。 */
+    val models: StateFlow<List<ModelSpec>> = _models.asStateFlow()
+
+    private val _states = MutableStateFlow<Map<String, InstallState>>(emptyMap())
+    val states: StateFlow<Map<String, InstallState>> = _states.asStateFlow()
+
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    init {
+        refreshStates()
+    }
+
+    fun spec(id: String?): ModelSpec? = id?.let { i -> models.value.firstOrNull { it.id == i } }
+
+    fun dirOf(spec: ModelSpec): File = File(rootDir, spec.id)
+
+    fun fileOf(spec: ModelSpec, file: ModelFile): File = File(dirOf(spec), file.path)
+
+    /** 主要的模型檔（GGUF 只有一個檔案）。 */
+    fun primaryFile(spec: ModelSpec): File = fileOf(spec, spec.files.first())
+
+    fun isInstalled(spec: ModelSpec): Boolean = spec.files.all { f ->
+        val file = fileOf(spec, f)
+        file.exists() && (f.size <= 0 || file.length() == f.size)
+    }
+
+    fun isInstalled(id: String?): Boolean = spec(id)?.let { isInstalled(it) } ?: false
+
+    fun installedModels(kind: ModelKind): List<ModelSpec> =
+        models.value.filter { it.kind == kind && isInstalled(it) }
+
+    fun refreshStates() {
+        _states.update { old ->
+            models.value.associate { spec ->
+                val current = old[spec.id]
+                spec.id to when {
+                    current is InstallState.Downloading && jobs.containsKey(spec.id) -> current
+                    isInstalled(spec) -> InstallState.Installed
+                    current is InstallState.Failed -> current
+                    else -> InstallState.NotInstalled
+                }
+            }
+        }
+    }
+
+    val hasActiveDownloads: Boolean get() = jobs.isNotEmpty()
+
+    fun freeBytes(): Long = runCatching { StatFs(rootDir.path).availableBytes }.getOrDefault(0L)
+
+    // ── 下載 ────────────────────────────────────────────────────
+
+    fun download(spec: ModelSpec) {
+        if (spec.custom || jobs.containsKey(spec.id) || isInstalled(spec)) return
+        val needed = spec.files.sumOf { f ->
+            val done = fileOf(spec, f).takeIf { it.exists() }?.length()
+                ?: File(fileOf(spec, f).path + ".part").takeIf { it.exists() }?.length() ?: 0L
+            (f.size - done).coerceAtLeast(0)
+        }
+        if (needed + 200L * 1024 * 1024 > freeBytes()) {
+            setState(spec.id, InstallState.Failed("儲存空間不足：還需要 ${formatBytes(needed)}"))
+            return
+        }
+        setState(spec.id, InstallState.Downloading(0, spec.totalBytes))
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                var base = 0L
+                for (f in spec.files) {
+                    downloadFile(spec, f, base)
+                    base += f.size
+                }
+                setState(spec.id, InstallState.Installed)
+            } catch (e: CancellationException) {
+                setState(spec.id, InstallState.NotInstalled)
+                throw e
+            } catch (e: Exception) {
+                setState(spec.id, InstallState.Failed(e.message ?: "下載失敗"))
+            } finally {
+                jobs.remove(spec.id)
+            }
+        }
+        jobs[spec.id] = job
+        DownloadService.start(context)
+    }
+
+    fun cancel(id: String) {
+        jobs.remove(id)?.cancel()
+        setState(id, InstallState.NotInstalled)
+    }
+
+    private suspend fun downloadFile(spec: ModelSpec, f: ModelFile, progressBase: Long) {
+        val target = fileOf(spec, f)
+        if (target.exists() && (f.size <= 0 || target.length() == f.size)) return
+        target.parentFile?.mkdirs()
+        val part = File(target.path + ".part")
+        var have = if (part.exists()) part.length() else 0L
+        if (f.size > 0 && have > f.size) {
+            part.delete()
+            have = 0
+        }
+        if (f.size > 0 && have == f.size) {
+            if (!part.renameTo(target)) throw IOException("無法儲存 ${f.path}")
+            return
+        }
+
+        val request = Request.Builder()
+            .url(f.url)
+            .header("User-Agent", "JpTranslator-Android")
+            .apply { if (have > 0) header("Range", "bytes=$have-") }
+            .build()
+
+        http.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("下載 ${f.path} 失敗（HTTP ${resp.code}）")
+            val append = resp.code == 206
+            if (!append) have = 0
+            val body = resp.body ?: throw IOException("下載 ${f.path} 失敗（沒有內容）")
+            FileOutputStream(part, append).use { out ->
+                body.byteStream().use { input ->
+                    val buf = ByteArray(256 * 1024)
+                    var lastReport = 0L
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        have += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport > 250) {
+                            lastReport = now
+                            setState(spec.id, InstallState.Downloading(progressBase + have, spec.totalBytes))
+                        }
+                    }
+                }
+            }
+        }
+        if (f.size > 0 && part.length() != f.size) {
+            throw IOException("${f.path} 下載不完整（${formatBytes(part.length())} / ${formatBytes(f.size)}），請再試一次")
+        }
+        if (!part.renameTo(target)) throw IOException("無法儲存 ${f.path}")
+    }
+
+    // ── 刪除 ────────────────────────────────────────────────────
+
+    fun delete(spec: ModelSpec) {
+        cancel(spec.id)
+        dirOf(spec).deleteRecursively()
+        if (spec.custom) {
+            setCustom(custom.filterNot { it.id == spec.id })
+        }
+        refreshStates()
+    }
+
+    // ── 匯入自訂 GGUF ──────────────────────────────────────────
+
+    /** 從檔案選擇器選到的 .gguf 複製到 App 的模型資料夾。 */
+    suspend fun importGguf(
+        uri: Uri,
+        promptStyle: PromptStyle?,
+        onProgress: (Float) -> Unit,
+    ): ModelSpec = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        var name = "custom.gguf"
+        var size = -1L
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                name = c.getString(0) ?: name
+                size = if (c.isNull(1)) -1 else c.getLong(1)
+            }
+        }
+        if (!name.endsWith(".gguf", ignoreCase = true)) throw IOException("請選擇 .gguf 格式的模型檔")
+        if (size > 0 && size + 200L * 1024 * 1024 > freeBytes()) {
+            throw IOException("儲存空間不足：需要 ${formatBytes(size)}")
+        }
+
+        val id = "custom-" + name.removeSuffix(".gguf").lowercase()
+            .replace(Regex("[^a-z0-9._-]+"), "-").take(60)
+        val dir = File(rootDir, id).apply { mkdirs() }
+        val target = File(dir, name)
+        val part = File(dir, "$name.part")
+
+        resolver.openInputStream(uri)?.use { input ->
+            val magic = ByteArray(4)
+            if (input.read(magic) != 4 || String(magic, Charsets.US_ASCII) != "GGUF") {
+                throw IOException("這不是有效的 GGUF 模型檔")
+            }
+            FileOutputStream(part).use { out ->
+                out.write(magic)
+                val buf = ByteArray(1024 * 1024)
+                var copied = 4L
+                var lastReport = 0L
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    copied += n
+                    val now = System.currentTimeMillis()
+                    if (size > 0 && now - lastReport > 200) {
+                        lastReport = now
+                        onProgress(copied.toFloat() / size)
+                    }
+                }
+            }
+        } ?: throw IOException("無法讀取檔案")
+        if (!part.renameTo(target)) throw IOException("無法儲存模型檔")
+
+        val custom = CustomModel(
+            id = id,
+            name = name.removeSuffix(".gguf"),
+            fileName = name,
+            size = target.length(),
+            promptStyle = promptStyle ?: ModelCatalog.guessPromptStyle(name),
+        )
+        setCustom(this@ModelManager.custom.filterNot { it.id == id } + custom)
+        refreshStates()
+        custom.toSpec()
+    }
+
+    fun setPromptStyle(id: String, style: PromptStyle) {
+        setCustom(custom.map { if (it.id == id) it.copy(promptStyle = style) else it })
+    }
+
+    private fun CustomModel.toSpec() = ModelSpec(
+        id = id,
+        kind = ModelKind.LLM,
+        name = name,
+        description = "自訂匯入的模型（${promptStyle.label}格式）",
+        files = listOf(ModelFile(fileName, "", size)),
+        promptStyle = promptStyle,
+        sampling = Sampling(),
+        custom = true,
+    )
+
+    private fun loadCustom(): List<CustomModel> = runCatching {
+        if (customIndex.exists()) json.decodeFromString<List<CustomModel>>(customIndex.readText()) else emptyList()
+    }.getOrDefault(emptyList())
+
+    private fun setCustom(list: List<CustomModel>) {
+        custom = list
+        _models.value = ModelCatalog.builtIn + list.map { it.toSpec() }
+        runCatching { customIndex.writeText(json.encodeToString(list)) }
+    }
+
+    private fun setState(id: String, state: InstallState) {
+        _states.update { it + (id to state) }
+    }
+
+    companion object {
+        fun formatBytes(bytes: Long): String = when {
+            bytes >= 1L shl 30 -> String.format("%.2f GB", bytes / (1L shl 30).toDouble())
+            bytes >= 1L shl 20 -> String.format("%.0f MB", bytes / (1L shl 20).toDouble())
+            bytes >= 1L shl 10 -> String.format("%.0f KB", bytes / (1L shl 10).toDouble())
+            else -> "$bytes B"
+        }
+    }
+}

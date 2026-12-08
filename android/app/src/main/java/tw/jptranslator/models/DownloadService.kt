@@ -1,0 +1,97 @@
+package tw.jptranslator.models
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import tw.jptranslator.App
+import tw.jptranslator.R
+import tw.jptranslator.ui.MainActivity
+
+/**
+ * 下載大型模型時（最大約 4.6 GB）讓 App 保持在前景服務狀態，
+ * 切到其他 App 時下載也不會被系統中斷。沒有進行中的下載就自動結束。
+ */
+class DownloadService : LifecycleService() {
+
+    private var watching = false
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        ensureChannel(this)
+        ServiceCompat.startForeground(
+            this, NOTIFICATION_ID, buildNotification("準備下載模型…", 0, 0),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
+        if (watching) return START_NOT_STICKY
+        watching = true
+        val manager = App.graph.models
+        lifecycleScope.launch {
+            manager.states.collect { states ->
+                val active = states.filterValues { it is InstallState.Downloading }
+                if (active.isEmpty() && !manager.hasActiveDownloads) {
+                    stopSelf()
+                    return@collect
+                }
+                val downloaded = active.values.sumOf { (it as InstallState.Downloading).downloaded }
+                val total = active.values.sumOf { (it as InstallState.Downloading).total }
+                val names = active.keys.mapNotNull { manager.spec(it)?.name }.joinToString("、")
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.notify(
+                    NOTIFICATION_ID,
+                    buildNotification(
+                        "下載中：$names",
+                        (downloaded / 1_000_000).toInt(),
+                        (total / 1_000_000).toInt(),
+                    ),
+                )
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun buildNotification(text: String, progress: Int, max: Int): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("下載翻譯模型")
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .setProgress(max, progress, max == 0)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "downloads"
+        private const val NOTIFICATION_ID = 2001
+
+        fun start(context: Context) {
+            runCatching {
+                ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
+            }
+        }
+
+        fun ensureChannel(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "模型下載", NotificationManager.IMPORTANCE_LOW),
+                )
+            }
+        }
+    }
+}

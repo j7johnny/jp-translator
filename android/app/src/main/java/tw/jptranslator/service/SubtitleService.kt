@@ -1,0 +1,293 @@
+package tw.jptranslator.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings as AndroidSettings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tw.jptranslator.App
+import tw.jptranslator.R
+import tw.jptranslator.core.ContextLine
+import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.asr.AsrResult
+import tw.jptranslator.engine.audio.AudioSources
+import tw.jptranslator.engine.audio.SpeechEvent
+import tw.jptranslator.engine.audio.VadTuning
+import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.ui.MainActivity
+
+/** 一行字幕。 */
+data class SubtitleLine(
+    val id: Long,
+    val from: Lang,
+    val source: String,
+    val translation: String,
+    val done: Boolean,
+    val error: Boolean = false,
+)
+
+enum class SubtitleSource(val label: String) {
+    PLAYBACK("手機播放的聲音"),
+    MIC("麥克風（周遭廣播、電視）"),
+}
+
+/** 字幕服務的狀態，給 App 內的字幕頁顯示。 */
+object SubtitleBus {
+    internal val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    internal val _status = MutableStateFlow("")
+    val status: StateFlow<String> = _status.asStateFlow()
+
+    internal val _partial = MutableStateFlow("")
+    val partial: StateFlow<String> = _partial.asStateFlow()
+
+    internal val _lines = MutableStateFlow<List<SubtitleLine>>(emptyList())
+    val lines: StateFlow<List<SubtitleLine>> = _lines.asStateFlow()
+
+    fun clear() {
+        _lines.value = emptyList()
+    }
+}
+
+/**
+ * 影音字幕：擷取手機播放的聲音（或麥克風）→ 語音辨識 → 翻譯 → 浮動字幕視窗。
+ */
+class SubtitleService : LifecycleService() {
+
+    private var projection: MediaProjection? = null
+    private var overlay: SubtitleOverlay? = null
+    private var pipelineJob: Job? = null
+    private var nextId = System.currentTimeMillis()
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACTION_STOP || intent?.action != ACTION_START) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (pipelineJob != null) return START_NOT_STICKY
+
+        val source = SubtitleSource.entries.getOrNull(intent.getIntExtra(EXTRA_SOURCE, 0)) ?: SubtitleSource.PLAYBACK
+        val lang = Lang.fromCode(intent.getStringExtra(EXTRA_LANG))
+
+        ensureChannel(this)
+        val type = if (source == SubtitleSource.PLAYBACK) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(source), type)
+        } catch (e: Exception) {
+            SubtitleBus._status.value = "無法啟動字幕服務：${e.message}"
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val audio: Flow<FloatArray> = if (source == SubtitleSource.PLAYBACK) {
+            val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+            val data = IntentCompat.getParcelableExtra(intent, EXTRA_DATA, Intent::class.java)
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            val p = data?.let { runCatching { mpm.getMediaProjection(resultCode, it) }.getOrNull() }
+            if (p == null) {
+                SubtitleBus._status.value = "沒有取得螢幕錄製授權，無法擷取聲音"
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            p.registerCallback(
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        stopSelf()
+                    }
+                },
+                Handler(Looper.getMainLooper()),
+            )
+            projection = p
+            AudioSources.playback(p)
+        } else {
+            AudioSources.microphone()
+        }
+
+        if (AndroidSettings.canDrawOverlays(this)) {
+            overlay = SubtitleOverlay(this, App.graph.settings.current) { stopSelf() }.also {
+                it.show()
+                if (source == SubtitleSource.MIC) it.setTexts("", "字幕已開啟，正在聽周遭的聲音…")
+            }
+        }
+
+        SubtitleBus._running.value = true
+        SubtitleBus._status.value = "正在聽${source.label}…"
+        pipelineJob = lifecycleScope.launch { runPipeline(audio, lang) }
+        return START_NOT_STICKY
+    }
+
+    private suspend fun runPipeline(audio: Flow<FloatArray>, lang: Lang?) {
+        val g = App.graph
+        val queue = Channel<AsrResult>(Channel.UNLIMITED)
+
+        // 翻譯跟不上時，把排隊中的幾句合併成一次翻譯，字幕才不會越來越落後
+        val translatorJob = lifecycleScope.launch {
+            for (first in queue) {
+                val batch = mutableListOf(first)
+                while (true) batch += queue.tryReceive().getOrNull() ?: break
+                val from = batch.first().lang
+                val text = batch.joinToString(if (from == Lang.JA || from == Lang.ZH) "" else " ") { it.text }
+                val id = nextId++
+                if (from == Lang.ZH) {
+                    // 本來就是中文，直接顯示
+                    upsert(SubtitleLine(id, from, text, text, done = true))
+                    continue
+                }
+                upsert(SubtitleLine(id, from, text, "", done = false))
+                val context = SubtitleBus.lines.value.filter { it.done && !it.error && it.id != id }.takeLast(2)
+                    .map { ContextLine(it.from, it.source, it.translation) }
+                try {
+                    val t = withContext(Dispatchers.Default) {
+                        g.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE) { partial ->
+                            upsert(SubtitleLine(id, from, text, partial, done = false))
+                        }
+                    }
+                    upsert(SubtitleLine(id, from, text, t.text, done = true))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    upsert(SubtitleLine(id, from, text, "（${e.message ?: "翻譯失敗"}）", done = true, error = true))
+                }
+            }
+        }
+
+        try {
+            g.speech.run(audio, VadTuning.SUBTITLE) { lang }.collect { ev ->
+                when (ev) {
+                    is SpeechEvent.Partial -> {
+                        SubtitleBus._partial.value = ev.text
+                        val last = SubtitleBus.lines.value.lastOrNull()
+                        overlay?.setTexts(ev.text, last?.translation ?: "")
+                    }
+                    is SpeechEvent.Final -> {
+                        SubtitleBus._partial.value = ""
+                        queue.send(ev.result)
+                    }
+                    is SpeechEvent.Error -> SubtitleBus._status.value = ev.message
+                    else -> {}
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SubtitleBus._status.value = "字幕停止：${e.message}"
+        } finally {
+            queue.close()
+            translatorJob.cancel()
+        }
+        stopSelf()
+    }
+
+    private fun upsert(line: SubtitleLine) {
+        SubtitleBus._lines.update { list ->
+            val i = list.indexOfFirst { it.id == line.id }
+            val updated = if (i >= 0) list.toMutableList().also { it[i] = line } else list + line
+            if (updated.size > 300) updated.takeLast(300) else updated
+        }
+        lifecycleScope.launch(Dispatchers.Main) {
+            val text = if (line.translation.isEmpty() && !line.done) "…" else line.translation
+            overlay?.setTexts(line.source, text)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlay?.layoutForScreen()
+    }
+
+    override fun onDestroy() {
+        pipelineJob?.cancel()
+        overlay?.remove()
+        overlay = null
+        projection?.stop()
+        projection = null
+        SubtitleBus._running.value = false
+        SubtitleBus._partial.value = ""
+        SubtitleBus._status.value = ""
+        super.onDestroy()
+    }
+
+    private fun buildNotification(source: SubtitleSource): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "subtitles"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, SubtitleService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("字幕翻譯中")
+            .setContentText("來源：${source.label}")
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(0, "停止", stop)
+            .build()
+    }
+
+    companion object {
+        const val ACTION_START = "tw.jptranslator.subtitles.START"
+        const val ACTION_STOP = "tw.jptranslator.subtitles.STOP"
+        const val EXTRA_RESULT_CODE = "resultCode"
+        const val EXTRA_DATA = "data"
+        const val EXTRA_SOURCE = "source"
+        const val EXTRA_LANG = "lang"
+        private const val CHANNEL_ID = "subtitles"
+        private const val NOTIFICATION_ID = 2002
+
+        fun start(context: Context, source: SubtitleSource, lang: Lang?, resultCode: Int = 0, data: Intent? = null) {
+            val intent = Intent(context, SubtitleService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_SOURCE, source.ordinal)
+                .putExtra(EXTRA_LANG, lang?.code)
+                .putExtra(EXTRA_RESULT_CODE, resultCode)
+                .putExtra(EXTRA_DATA, data)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, SubtitleService::class.java).setAction(ACTION_STOP))
+        }
+
+        private fun ensureChannel(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "影音字幕", NotificationManager.IMPORTANCE_LOW),
+                )
+            }
+        }
+    }
+}
