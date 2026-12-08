@@ -1,6 +1,9 @@
 # 建置旅日翻譯 Android App（ROG Phone 9 用）
-# - 推到 main：跑單元測試、建置 APK，可在 Actions 頁面下載
-# - 推送 v* 標籤（例如 v1.1.0）：用固定的簽章金鑰建置，發佈到 GitHub Releases
+# - 每次推送：跑單元測試、建置 APK，可在 Actions 頁面下載
+# - 推到 main（或手動執行）且 app/build.gradle.kts 的 versionName 還沒發佈過：
+#   建立 v<versionName> 標籤與 Release，附上簽好的 APK
+# - 推送 v* 標籤（例如 v1.1.0）：建置並發佈（或覆蓋）該 Release 的 APK
+# 發佈需要簽章金鑰 secrets（見下面「準備簽章金鑰」），沒有就只建置不發佈
 name: Build Android APK
 
 on:
@@ -66,25 +69,35 @@ jobs:
       - name: 建置 APK
         run: ./gradlew --no-daemon :app:assembleRelease
 
-      - name: 整理檔名
-        id: apk
+      - name: 決定版本
+        id: ver
         run: |
-          name="jp-translator-${GITHUB_REF_NAME//\//-}.apk"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"; mode=tag
+          elif [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            tag="v$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)"; mode=version
+          else
+            tag=""; mode=none
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          name="jp-translator-${tag:-${GITHUB_SHA::7}}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$name"
           echo "file=$name" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: jp-translator-android
-          path: ${{ steps.apk.outputs.file }}
+          path: ${{ steps.ver.outputs.file }}
           if-no-files-found: error
 
       - name: 發佈到 GitHub Releases
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.ver.outputs.mode != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          APK: ${{ steps.apk.outputs.file }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          MODE: ${{ steps.ver.outputs.mode }}
+          APK: ${{ steps.ver.outputs.file }}
           HAS_KEY: ${{ steps.signing.outputs.has_key }}
         run: |
           if [ "$HAS_KEY" != "true" ]; then
@@ -92,7 +105,19 @@ jobs:
             exit 0
           fi
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
-          else
-            gh release create "$TAG" "$APK" --title "旅日翻譯 $TAG" --generate-notes
+            if [ "$MODE" = tag ]; then
+              gh release upload "$TAG" "$APK" --clobber
+            else
+              echo "$TAG 已經發佈過；要發新版請把 app/build.gradle.kts 的 versionCode、versionName 加一。"
+            fi
+            exit 0
           fi
+          # 說明文字：.github/release-notes/<tag>.md，後面附上 APK 的 SHA-256
+          notes="$RUNNER_TEMP/notes.md"
+          if [ -f ".github/release-notes/$TAG.md" ]; then
+            cp ".github/release-notes/$TAG.md" "$notes"
+          else
+            echo "旅日翻譯 $TAG" > "$notes"
+          fi
+          printf '\nAPK SHA-256：`%s`\n' "$(sha256sum "$APK" | cut -d' ' -f1)" >> "$notes"
+          gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$notes"

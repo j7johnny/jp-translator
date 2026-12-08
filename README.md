@@ -151,15 +151,9 @@ APK 在 `app/build/outputs/apk/release/`。沒有 `keystore.properties` 時會�
 > 發行版預設不啟用 R8 縮減，因為 Anthropic SDK 依賴 Jackson 與 Kotlin 反射，縮減後只有在實機上才會發現問題。想試縮減可以加 `-PenableR8=true`（規則在 `app/proguard-rules.pro`）。
 
 ### 發佈新版（維護者）
-推送 `v` 開頭的 tag，GitHub Actions 會跑單元測試、建置、簽章，並把 APK 上傳到同名的 Release：
+把 `app/build.gradle.kts` 的 `versionCode`、`versionName` 加一（可以另外寫 `.github/release-notes/v<版本>.md` 當作說明），推到 `main`。GitHub Actions 會跑單元測試、建置、簽章，建立 `v<版本>` 標籤與 Release 並附上 APK。版本號沒變的推送只會建置，不會重複發佈。
 
-```bash
-git tag v1.0.1
-```
-
-```bash
-git push origin v1.0.1
-```
+也可以直接推送 `v` 開頭的 tag，或在 Actions 頁面手動執行「Build Android APK」。
 
 簽章需要在 repository 的 **Settings → Secrets and variables → Actions** 設定：
 
