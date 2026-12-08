@@ -1,0 +1,163 @@
+package tw.jptranslator.core
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** 翻譯引擎的使用順序。 */
+enum class EngineMode(val label: String, val description: String) {
+    LOCAL_ONLY("只用本地", "完全離線，不會連到任何雲端服務"),
+    LOCAL_FIRST("本地優先", "用手機上的模型；本地失敗或沒有模型時才改用雲端"),
+    CLOUD_FIRST("雲端優先", "有網路時用雲端 AI；沒網路或失敗時改用本地模型"),
+    CLOUD_ONLY("只用雲端", "一律用雲端 AI（需要網路與 API Key）"),
+}
+
+data class Settings(
+    val engineMode: EngineMode = EngineMode.LOCAL_FIRST,
+    /** 本地翻譯模型（模型清單的 id） */
+    val llmModelId: String? = null,
+    /** 辨識日文用的語音模型 */
+    val asrJaModelId: String = "sensevoice",
+    /** 辨識中文用的語音模型 */
+    val asrZhModelId: String = "sensevoice",
+    val llmThreads: Int = 6,
+    val llmContext: Int = 4096,
+    val asrThreads: Int = 4,
+    /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
+    val forceTaiwanChinese: Boolean = true,
+
+    /** 雲端備援用哪一家服務 */
+    val cloudProvider: CloudProvider = CloudProvider.ANTHROPIC,
+    /** 各家服務的 API Key（切換服務時不會弄丟） */
+    val cloudKeys: Map<CloudProvider, String> = emptyMap(),
+    /** 各家服務選用的模型（沒選就用推薦清單的第一個） */
+    val cloudModels: Map<CloudProvider, String> = emptyMap(),
+    /** 「自訂」服務的 API 網址 */
+    val cloudCustomBaseUrl: String = "",
+
+    /** 雲端語音辨識（OpenAI 相容的 /audio/transcriptions），只在本地辨識模型不能用時使用 */
+    val cloudAsrEnabled: Boolean = false,
+    val cloudAsrBaseUrl: String = "https://api.openai.com/v1",
+    val cloudAsrApiKey: String = "",
+    val cloudAsrModel: String = "gpt-transcribe",
+
+    val autoSpeak: Boolean = true,
+    val speechRate: Float = 1.0f,
+
+    val subtitleFontSp: Int = 22,
+    val subtitleShowOriginal: Boolean = true,
+    val subtitleOpacity: Float = 0.75f,
+) {
+    fun cloudKey(p: CloudProvider = cloudProvider): String = cloudKeys[p].orEmpty()
+
+    fun cloudModelId(p: CloudProvider = cloudProvider): String =
+        cloudModels[p]?.takeIf { it.isNotBlank() } ?: p.models.firstOrNull()?.id.orEmpty()
+
+    fun cloudBaseUrl(p: CloudProvider = cloudProvider): String =
+        if (p == CloudProvider.CUSTOM) cloudCustomBaseUrl.trim() else p.baseUrl
+
+    /** 目前選的雲端服務已經可以用（有金鑰、網址與模型） */
+    val cloudReady: Boolean
+        get() = (cloudKey().isNotBlank() || cloudProvider.keyOptional) &&
+            cloudBaseUrl().isNotBlank() && cloudModelId().isNotBlank()
+
+    /** 雲端語音辨識的金鑰：沒有另外填時，網址和某家翻譯服務相同就共用那把（例如 OpenAI、Groq） */
+    val cloudAsrKey: String
+        get() = cloudAsrApiKey.trim().ifBlank {
+            val url = cloudAsrBaseUrl.trim().trimEnd('/')
+            CloudProvider.entries
+                .firstOrNull { it.baseUrl.isNotBlank() && it.baseUrl.trimEnd('/') == url }
+                ?.let { cloudKey(it) }
+                .orEmpty()
+        }
+
+    /** 顯示用的名稱，例如「Gemini・Gemini 2.5 Flash」 */
+    val cloudLabel: String
+        get() {
+            val id = cloudModelId()
+            return "${cloudProvider.shortName}・${cloudProvider.option(id)?.label ?: id}"
+        }
+}
+
+/** 設定存在 App 私有的 SharedPreferences（只有這支手機、這個 App 讀得到）。 */
+class SettingsStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    private val _state = MutableStateFlow(load())
+    val state: StateFlow<Settings> = _state.asStateFlow()
+    val current: Settings get() = _state.value
+
+    fun update(transform: (Settings) -> Settings) {
+        val next = transform(_state.value)
+        _state.value = next
+        save(next)
+    }
+
+    private fun load(): Settings {
+        val d = Settings()
+        return Settings(
+            engineMode = prefs.getString("engineMode", null)
+                ?.let { runCatching { EngineMode.valueOf(it) }.getOrNull() } ?: d.engineMode,
+            llmModelId = prefs.getString("llmModelId", null),
+            asrJaModelId = prefs.getString("asrJaModelId", d.asrJaModelId)!!,
+            asrZhModelId = prefs.getString("asrZhModelId", d.asrZhModelId)!!,
+            llmThreads = prefs.getInt("llmThreads", d.llmThreads),
+            llmContext = prefs.getInt("llmContext", d.llmContext),
+            asrThreads = prefs.getInt("asrThreads", d.asrThreads),
+            forceTaiwanChinese = prefs.getBoolean("forceTaiwanChinese", d.forceTaiwanChinese),
+            cloudProvider = CloudProvider.fromName(prefs.getString("cloudProvider", null)),
+            cloudKeys = CloudProvider.entries.associateWith { p ->
+                prefs.getString("cloudKey_${p.name}", null)
+                    // 舊版只有 Claude 一家，金鑰存在 claudeApiKey
+                    ?: if (p == CloudProvider.ANTHROPIC) prefs.getString("claudeApiKey", "")!! else ""
+            }.filterValues { it.isNotBlank() },
+            cloudModels = CloudProvider.entries.associateWith { p ->
+                prefs.getString("cloudModel_${p.name}", null)
+                    ?: if (p == CloudProvider.ANTHROPIC) prefs.getString("cloudModel", "")!! else ""
+            }.filterValues { it.isNotBlank() },
+            cloudCustomBaseUrl = prefs.getString("cloudCustomBaseUrl", "")!!,
+            cloudAsrEnabled = prefs.getBoolean("cloudAsrEnabled", d.cloudAsrEnabled),
+            cloudAsrBaseUrl = prefs.getString("cloudAsrBaseUrl", d.cloudAsrBaseUrl)!!,
+            cloudAsrApiKey = prefs.getString("cloudAsrApiKey", "")!!,
+            cloudAsrModel = prefs.getString("cloudAsrModel", d.cloudAsrModel)!!,
+            autoSpeak = prefs.getBoolean("autoSpeak", d.autoSpeak),
+            speechRate = prefs.getFloat("speechRate", d.speechRate),
+            subtitleFontSp = prefs.getInt("subtitleFontSp", d.subtitleFontSp),
+            subtitleShowOriginal = prefs.getBoolean("subtitleShowOriginal", d.subtitleShowOriginal),
+            subtitleOpacity = prefs.getFloat("subtitleOpacity", d.subtitleOpacity),
+        )
+    }
+
+    private fun save(s: Settings) {
+        val e = prefs.edit()
+        for (p in CloudProvider.entries) {
+            e.putString("cloudKey_${p.name}", s.cloudKeys[p].orEmpty())
+            e.putString("cloudModel_${p.name}", s.cloudModels[p].orEmpty())
+        }
+        e.remove("claudeApiKey").remove("cloudModel")
+        e
+            .putString("engineMode", s.engineMode.name)
+            .putString("llmModelId", s.llmModelId)
+            .putString("asrJaModelId", s.asrJaModelId)
+            .putString("asrZhModelId", s.asrZhModelId)
+            .putInt("llmThreads", s.llmThreads)
+            .putInt("llmContext", s.llmContext)
+            .putInt("asrThreads", s.asrThreads)
+            .putBoolean("forceTaiwanChinese", s.forceTaiwanChinese)
+            .putString("cloudProvider", s.cloudProvider.name)
+            .putString("cloudCustomBaseUrl", s.cloudCustomBaseUrl)
+            .putBoolean("cloudAsrEnabled", s.cloudAsrEnabled)
+            .putString("cloudAsrBaseUrl", s.cloudAsrBaseUrl)
+            .putString("cloudAsrApiKey", s.cloudAsrApiKey)
+            .putString("cloudAsrModel", s.cloudAsrModel)
+            .putBoolean("autoSpeak", s.autoSpeak)
+            .putFloat("speechRate", s.speechRate)
+            .putInt("subtitleFontSp", s.subtitleFontSp)
+            .putBoolean("subtitleShowOriginal", s.subtitleShowOriginal)
+            .putFloat("subtitleOpacity", s.subtitleOpacity)
+            .apply()
+    }
+}

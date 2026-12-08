@@ -1,131 +1,212 @@
-# 旅日翻譯：日文 ↔ 繁體中文即時翻譯 App
+# 旅日翻譯（Android，ROG Phone 9 專用）
 
-給台灣旅客在日本用的翻譯 App。它是一個 **PWA（網頁 App）**：iPhone 和 Android 用瀏覽器開啟後「加入主畫面」，就能像一般 App 一樣使用，不需要上架 App Store。
+日文 ↔ 台灣繁體中文即時翻譯，**本地模型優先、雲端 AI 備援**。
+只針對 ASUS ROG Phone 9（Snapdragon 8 Elite、Android 15、arm64）建置與調校。
 
-> **ROG Phone 9 原生版在 [`android/`](android/README.md)**：本地 AI 模型優先（沒網路也能翻）、Claude 雲端備援，並多了「手機播放影音時浮出中文字幕」和「相機即時翻譯」。在 Android 上建議用原生版；這個 PWA 版適合 iPhone 或其他手機。
+原生 App 可以 **擷取其他 App 播放的聲音做字幕**、**浮在其他 App 上面顯示字幕**，也能在手機上 **跑本地 AI 模型**，沒有網路也能用。
+
+**下載：** [GitHub Releases 最新版 APK](https://github.com/j7johnny/jp-translator/releases/latest)
 
 ## 功能
 
 | 分頁 | 用途 |
 |---|---|
-| **對話** | 點「說中文」或「日本語で話す」開始說話，畫面即時顯示辨識到的文字。說完後自動翻譯，譯文逐字出現並自動朗讀。也可以打字輸入。 |
-| **相機** | 對準菜單、招牌、點餐機或說明文字拍照（也可從相簿選照片）。譯文會直接蓋在照片上原文的位置，下方列出每一項的原文、讀音（平假名）、中文和補充說明，例如這道菜是什麼、有沒有含稅。 |
-| **常用句** | 內建約 40 句旅遊常用句（基本、餐廳、購物、交通、住宿、緊急），**不用網路也能用**。對話中的譯文按 ☆ 可以收藏到這裡。 |
+| **對話** | 按「說中文」說一句話，說完自動翻成日文並念出來；請對方按「日本語で話す」說日文，翻成中文。中間的按鈕是 **自動對話**：雙方輪流說，自動判斷語言。也能打字、用常用句（離線）。譯文可放大、翻轉 180° 給對面的人看。 |
+| **相機** | **即時模式**：鏡頭對著招牌、菜單，譯文直接蓋在原文位置上（完全離線）。**按快門**：完整辨識整張照片並列出每一項。**雲端精翻**：把照片送給雲端 AI，一次完成辨識、翻譯、讀音、菜色說明。也能從相簿選照片。 |
+| **字幕** | 播放 YouTube、TVer、Podcast 等日文影音時，畫面上浮出中文字幕（可拖曳、點一下切換顯示原文）。也可改用 **麥克風**，聽車站廣播、電視、導覽。 |
+| **模型** | 下載、切換、刪除本地模型；匯入自己的 GGUF。 |
+| **設定** | 翻譯模式（只用本地／本地優先／雲端優先／只用雲端）、雲端 AI 服務商與 API Key、雲端語音辨識、執行緒數、語音。 |
 
 其他：
-- 每則譯文都能 **放大顯示** 給對方看，也能「翻轉 180°」給坐在對面的人看。
-- 翻譯時會參考前幾句對話，代名詞和省略的主詞翻得比較準。
-- 中文一律用 **台灣用語、繁體字**；日文用有禮貌的です／ます體。
-- 支援深色模式；對話紀錄只存在手機裡。
+- 中文一律轉成 **台灣正體字與台灣用語**（OpenCC s2twp：软件→軟體、出租车→計程車）。
+- 日文以日文字形顯示（「直」「骨」等字中日字形不同）。
+- 從其他 App 分享文字、或選取文字後選「旅日翻譯」，可以直接翻譯。
 
-## 運作方式
+## 架構
 
-| 功能 | 使用的技術 | 需要網路 |
+```
+麥克風 / 手機播放的聲音（AudioPlaybackCapture）
+   │ 16 kHz
+   ▼
+Silero VAD 切句 ──► 語音辨識（sherpa-onnx，本地）──► 翻譯（llama.cpp，本地）──► OpenCC 台灣用語
+                        │ 失敗或選雲端                     │ 失敗或選雲端
+                        ▼                                  ▼
+                 雲端語音辨識（選用）                雲端 AI（Claude、Gemini、OpenAI…擇一）
+
+相機預覽 ──► ML Kit 文字辨識（離線，日文/中文）──► 翻譯（同上，結果快取）
+照片 ──► 雲端 AI 視覺（雲端精翻：結構化 JSON，含位置、讀音、說明）
+```
+
+| 元件 | 技術 | 授權 |
 |---|---|---|
-| 語音辨識 | 手機瀏覽器內建 Web Speech API（ja-JP / zh-TW） | 需要（Android Chrome 和 iPhone 會把聲音送到 Google 或 Apple 辨識） |
-| 翻譯、照片文字辨識 | Claude API（預設 Claude Opus 5.5） | 需要 |
-| 朗讀 | 手機內建語音（speechSynthesis） | 不需要 |
-| 常用句、App 本身 | Service Worker 離線快取 | 第一次開啟後就不需要 |
+| 本地翻譯 | [llama.cpp](https://github.com/ggml-org/llama.cpp) b13044，CPU 後端在執行時自動選擇最適合的 ARM 指令集（armv8.0～armv9.2，8 Elite 會用 i8mm/dotprod） | MIT |
+| 本地語音辨識、VAD | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.3 + ONNX Runtime、Silero VAD | Apache-2.0 / MIT |
+| 文字辨識 | Google ML Kit Text Recognition v2（日文、中文模型內建在 APK） | ML Kit 條款 |
+| 簡轉繁 | [OpenCC](https://github.com/BYVoid/OpenCC) 字典（s2twp），Kotlin 實作 | Apache-2.0 |
+| 雲端：Claude | [Anthropic Java SDK](https://github.com/anthropics/anthropic-sdk-java)（串流、structured outputs） | MIT |
+| 雲端：其他服務商 | OkHttp，OpenAI 相容的 Chat Completions（串流、JSON Schema） | Apache-2.0 |
+| 介面 | Kotlin、Jetpack Compose、CameraX | Apache-2.0 |
 
-相機翻譯用 Claude 的視覺能力，一次完成「找出文字位置、辨識日文、翻譯、補充說明」，直書、手寫、斜拍的菜單也看得懂。照片會先縮到 Claude 實際處理的尺寸再送出，回傳的座標可以直接對到照片上。
+## 雲端 AI 備援（擇一）
 
-## 開始使用
+在 **設定 → 雲端 AI** 選服務商、貼上 API Key，按「測試連線」。每家的金鑰分開保存，切換服務商不會弄丟。
+App 列出的是建議模型；服務商推出新模型時，可以按「載入模型清單」從服務商取得目前可用的模型，或直接在「其他模型」輸入模型 ID。
 
-### 1. 取得 Claude API Key
+| 服務商 | 申請 API Key | 建議模型 | 備註 |
+|---|---|---|---|
+| **Claude**（Anthropic） | [platform.claude.com](https://platform.claude.com/settings/keys) | Opus 5.5／Sonnet 5.5／Haiku 5.5 | 翻譯最自然、照片精翻最準 |
+| **Gemini**（Google） | [aistudio.google.com](https://aistudio.google.com/apikey) | Gemini 3.8 Flash／3.5 Flash-Lite／4 Neon | 有免費額度，照片辨識也很好 |
+| **OpenAI**（GPT） | [platform.openai.com](https://platform.openai.com/api-keys) | GPT-6.1 Terra／GPT-6 Luna／GPT-6.2 Sol | 翻譯穩定 |
+| **DeepSeek** | [platform.deepseek.com](https://platform.deepseek.com/api_keys) | DeepSeek Flash／V4 Pro | 價格很低；V4 Pro 不支援照片 |
+| **Grok**（xAI） | [console.x.ai](https://console.x.ai/) | Grok 4.3／4.7 | |
+| **Mistral** | [console.mistral.ai](https://console.mistral.ai/api-keys) | Mistral Small 4／Large 4／Ministral 14B | 資料留在歐盟 |
+| **通義千問 Qwen**（阿里雲國際版） | [Model Studio](https://modelstudio.console.alibabacloud.com/) | Qwen3.8 Flash／Qwen3.7 Plus | 中日文都很強；Plus 不支援照片 |
+| **Groq** | [console.groq.com](https://console.groq.com/keys) | GPT-OSS 120B／20B、Qwen3.8 27B | 推論極快，有免費額度；GPT-OSS 不支援照片 |
+| **OpenRouter** | [openrouter.ai](https://openrouter.ai/settings/keys) | Gemini、GPT 等各家模型 | 一把金鑰用各家模型 |
+| **自訂** | — | 自己輸入 | 任何相容 OpenAI 的服務或自架伺服器（Ollama、LM Studio、vLLM），金鑰可留空 |
 
-1. 到 [Claude Console](https://platform.claude.com/) 註冊，並儲值少量額度（這和 claude.ai 的訂閱是分開的帳號）。
-2. 在 **Settings › API Keys** 建立一把金鑰。
-3. 建議在 **Settings › Limits** 設定每月花費上限，金鑰萬一外流也有上限保護。
+**雲端語音辨識**（選用，相容 OpenAI `/audio/transcriptions`）內建三個預設：OpenAI `gpt-transcribe`、Groq `whisper-large-v3-turbo`、Mistral `voxtral-mini-latest`。金鑰留空時，會共用上面同一家服務商的金鑰。
 
-### 2. 部署到 GitHub Pages（免費）
+> 各家模型名稱更新得很快，表中的建議模型是 2026 年 12 月整理的；如果「測試連線」顯示找不到模型，請按「載入模型清單」改選。
 
-1. 在 GitHub 建立一個新的 repository，把這個資料夾的檔案推上去（main 分支）。
-2. 到 repository 的 **Settings › Pages**，把 **Source** 設為 **GitHub Actions**。
-3. 每次推到 main，`.github/workflows/deploy.yml` 會自動建置並發佈。網址是
-   `https://<你的帳號>.github.io/<repo 名稱>/`。
+## 本地模型
 
-相機和麥克風一定要在 **HTTPS** 網址才能用，GitHub Pages 已經是 HTTPS。也可以部署到 Netlify、Vercel 或 Cloudflare Pages：建置指令填 `npm run build`，輸出資料夾填 `dist`。
+**翻譯（llama.cpp GGUF）**
 
-### 3. 安裝到手機
+| 模型 | 大小 | 說明 |
+|---|---|---|
+| **Hy-MT3 1.8B** ⭐ | 1.3 GB | 騰訊 2026 年的翻譯專用模型，中日雙向都準、快，會參考前幾句，預設推薦（Apache-2.0） |
+| PLaMo 3 Translate 2B | 1.7 GB | 日本 Preferred Networks 的翻譯模型，日文最自然、速度最快，中翻日一律用禮貌體（PLaMo Community License） |
+| Index-Translate 2B | 1.3 GB | Bilibili 以 Qwen3.5 訓練的翻譯模型；大致正確，料理名稱偶爾較生硬 |
+| TranslateGemma 4B | 2.5 GB | Google 的翻譯專用 Gemma 3，用詞自然，速度約 1.8B 的一半 |
+| Qwen3.5 4B | 2.7 GB | 通用模型，會參考前幾句對話；日翻中好，中翻日偶爾漏譯 |
+| Hy-MT3 7B | 5.1 GB | 品質最好，但速度約 1.8B 的 3～4 倍慢，適合不趕時間的菜單、說明文字 |
+| 自訂 GGUF | — | 從檔案匯入，可選提示格式（一般聊天／HY-MT／Hy-MT3 1.8B／TranslateGemma／PLaMo／Index-Translate） |
 
-- **iPhone**：用 Safari 開啟網址，按「分享」→「加入主畫面」。
-- **Android**：用 Chrome 開啟網址，按選單 →「安裝應用程式」（或「加到主畫面」）。
+**語音辨識（sherpa-onnx，int8）**
 
-打開後點右上角 ⚙ 進入設定，貼上 API Key，按「測試」確認可以使用。
+| 模型 | 大小 | 語言 | 說明 |
+|---|---|---|---|
+| **SenseVoice Small** ⭐ | 239 MB | 中、日（自動判斷） | 最快，自動對話模式需要雙語模型（它、Qwen3-ASR 或 Whisper） |
+| Parakeet 0.6B 日文 | 656 MB | 日 | NVIDIA 的日文模型，比 SenseVoice 準很多，仍然很快 |
+| FireRedASR2 中文 | 776 MB | 中 | 國語比 SenseVoice 準，可夾雜英文 |
+| Whisper large-v3-turbo | 1.0 GB | 中、日（自動判斷） | 中日文都最準、有標點，但一句 1.5～3 秒，說話時不顯示即時預覽 |
+| Qwen3-ASR 0.6B | 987 MB | 中、日 | 準確度較高、較慢 |
+| ReazonSpeech k2 v2 | 169 MB | 日 | 日本電視節目語音訓練，適合字幕 |
+| Moonshine Base ja | 141 MB | 日 | 最小最省電 |
 
-## 費用估算
+日文、中文可以各自指定不同的辨識模型，例如日文用 Parakeet、中文用 FireRedASR2。
 
-以 Claude Opus 5.5（每百萬 token：輸入 US$4、輸出 US$20）、「快速」模式粗估：
+### 實測紀錄
 
-| 動作 | 約略費用 |
+還沒有在 ROG Phone 9 實機上測過。目前的數據是在電腦上（x86 CPU 4 執行緒）跑出來的：翻譯用同一份 `llama_jni.cpp`、`Prompts`、`TaiwanTerms`、`OpenCC`，語音辨識用與 App 相同版本的 sherpa-onnx 2.0.3。手機 8 Elite 預期會更快。
+
+**翻譯**（12 句旅遊對話，含「我對花生過敏，請不要加花生。」「お会計は別々でお願いします」）
+
+| 模型 | 速度（每句） | 結果 |
+|---|---|---|
+| Hy-MT3 1.8B | 0.4～2.5 秒 | 全對；「お会計は別々で」→「請各自付款。」 |
+| PLaMo 3 Translate 2B | 0.3～1.6 秒 | 全對，最自然；「請分開結帳」「ピーナッツアレルギーがあるので、ピーナッツは入れないでください。」 |
+| Index-Translate 2B | 0.6～2 秒 | 大致正確；チャーシュー翻成「叉肉」、「お会計は別々で」→「請分別支付費用」較生硬 |
+| Hy-MT3 7B | 3～9 秒 | 全對 |
+| 對話上下文、KV 快取重用、取消後再翻 | — | 正常 |
+
+沒收錄的候選：小米 MiLMMT-46 4B（比 1.8B 大且慢，チャーシュー翻成「豬肉」）、Qwen3.5 2B（中翻日把「請不要加花生」翻成相反意思）。
+
+**語音辨識**（日文：ReazonSpeech、Parakeet 的測試音檔；中文：SenseVoice、FireRedASR2 的測試音檔）
+
+| 模型 | 速度 | 結果 |
+|---|---|---|
+| SenseVoice | 10 秒語音 0.3 秒 | 「雪崩」聽成「名だれ」、「ヤンバルクイナ」聽成「ヤンマル クイナ」、「開放時間」聽成「開飯時間」 |
+| Parakeet 0.6B 日文 | 10 秒語音約 0.6 秒 | 上面的日文錯誤全部正確 |
+| FireRedASR2 CTC | 5 秒語音約 1.3 秒 | 「開放時間」正確 |
+| Whisper large-v3-turbo | 一句 1.5～3 秒 | 中日文全對、有標點，自動判斷語言正確 |
+
+過程中發現並修正的問題：
+
+- **本地模型看不懂台灣用語**：會把「便利商店」翻成「便利な店舗」，日翻中也會輸出「便利店」「早上好」。現在中翻日前先把台灣用語換成大陸說法、日翻中後再換回台灣說法（`core/TaiwanTerms.kt`）。
+- **Hy-MT3 1.8B 和 7B 的提示格式不同**：1.8B 的 chat template 會被 llama.cpp 誤判（順序相反），改成照官方格式自己組；7B 的 template 和 HY-MT1.5 7B 相同，直接套用。用錯格式時 7B 會開始回答問題而不是翻譯。
+- **PLaMo 的特殊標記**：結束標記是控制 token、輸出是空字串，JNI 遇到控制 token 就停止生成。
+- **SenseVoice 改用 2024-07-17 原版**：2025-09-09 版是粵語加強版，日文、國語都被判成粵語。
+- **emoji 與罕用字**：JNI 改用 UTF-8 位元組傳遞，避免 Java 的 Modified UTF-8 把 🍣 之類的字弄壞。
+
+## 安裝
+
+### 下載 APK
+到 [Releases](https://github.com/j7johnny/jp-translator/releases/latest) 下載 `jp-translator-v*.apk`，傳到手機安裝（需要允許「安裝未知來源的應用程式」）。之後的版本用同一把金鑰簽章，可以直接覆蓋安裝、保留模型與設定。
+
+### 自己編譯
+需要 JDK 17 以上、Android SDK（platform 36、build-tools 36）、NDK 28.2.13676358、CMake 3.31.6。
+
+```bash
+./scripts/fetch-native-deps.sh
+```
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+APK 在 `app/build/outputs/apk/release/`。沒有 `keystore.properties` 時會用 debug 金鑰簽章（可以直接安裝，但不能覆蓋 Releases 上的版本）。
+
+> 發行版預設不啟用 R8 縮減，因為 Anthropic SDK 依賴 Jackson 與 Kotlin 反射，縮減後只有在實機上才會發現問題。想試縮減可以加 `-PenableR8=true`（規則在 `app/proguard-rules.pro`）。
+
+### 發佈新版（維護者）
+推送 `v` 開頭的 tag，GitHub Actions 會跑單元測試、建置、簽章，並把 APK 上傳到同名的 Release：
+
+```bash
+git tag v1.0.1
+```
+
+```bash
+git push origin v1.0.1
+```
+
+簽章需要在 repository 的 **Settings → Secrets and variables → Actions** 設定：
+
+| Secret | 內容 |
 |---|---|
-| 翻譯一句話 | 約 US$0.005–0.01（約 NT$0.2–0.3） |
-| 翻譯一張照片 | 約 US$0.03–0.10（約 NT$1–3，看文字多寡） |
+| `ANDROID_KEYSTORE_BASE64` | 簽章金鑰檔（`.jks`）的 base64，例如 `base64 -w0 release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | 金鑰庫密碼 |
+| `ANDROID_KEY_ALIAS`（選用） | 金鑰別名，預設 `jptranslator` |
+| `ANDROID_KEY_PASSWORD`（選用） | 金鑰密碼，預設與金鑰庫密碼相同 |
 
-一趟旅行每天講 100 句、拍 20 張照片，大約每天 NT$50–100。在設定裡改用 **Claude Haiku 5.5** 費用大約只要原本的 1/40，速度也更快，但翻譯和讀菜單的品質會差一些。實際費用以 Console 的用量頁為準。
+沒設定 secrets 時仍會建置（可在 Actions 頁面下載），但不會上傳到 Releases。金鑰檔與密碼不要放進 repository（`.gitignore` 已排除 `*.jks` 與 `keystore.properties`）。
 
-## 使用小提醒
+## 第一次使用
 
-- **iPhone 語音辨識沒反應**：到「設定 › 一般 › 鍵盤」開啟「啟用聽寫」，並允許 Safari 使用麥克風。
-- **日文朗讀聲音很怪**：iPhone 到「設定 › 輔助使用 › 朗讀內容 › 聲音 › 日文」下載 Kyoko 或 O-Ren 的「增強版」語音。Android 到「Google 文字轉語音」設定下載日文語音包。
-- **對方說話**：把手機拿給對方前先按「日本語で話す」，按鈕上的日文讓對方也看得懂。
-- **菜單字太多**：分區拍、拍近一點，辨識會更準。暗的居酒屋可以開手電筒（Android 相機畫面右下角）。
-- **沒有網路時**：「常用句」仍可使用，也能朗讀。翻譯和語音辨識需要網路。
+1. 打開 App → **模型** 分頁，下載 **SenseVoice Small**（語音）和 **Hy-MT3 1.8B**（翻譯），共約 1.6 GB，建議連 Wi-Fi。日文要更準可以加 **Parakeet 0.6B 日文**，中文加 **FireRedASR2**。下載可以在背景進行、中斷後會續傳。
+2. （選用）**設定 → 雲端 AI**：選服務商、貼上 API Key，按「測試連線」。沒有網路、或本地翻譯失敗時會自動改用雲端；相機的「雲端精翻」也需要它（要選支援照片的模型）。
+3. 系統設定 → 文字轉語音 → 確認 Google 語音服務已下載 **日文** 和 **中文（台灣）** 語音資料（離線朗讀用）。
+4. 字幕功能第一次使用時需要允許：麥克風、通知、「顯示在其他應用程式上層」、螢幕錄製（只錄聲音，不錄畫面）。
 
-## 安全性
+## 注意事項
 
-- API Key 只存在這支手機的瀏覽器（localStorage），只會傳給 `api.anthropic.com`，不會經過其他伺服器。
-- 網站本身不包含金鑰，分享網址給朋友時，每個人要輸入自己的金鑰。
-- 不要在別人的手機或共用電腦上輸入金鑰。
-- 如果要做成給不特定多數人使用的公開服務，應改成由後端伺服器保管金鑰、代為呼叫 API，不要讓金鑰放在前端。
+- **有些 App 禁止擷取聲音**（例如 Netflix 等有版權保護的串流），字幕會收不到聲音，這時改用「麥克風」來源。
+- 本地模型第一次載入需要幾秒；App 啟動時會在背景預先載入。
+- ROG Phone 9 建議設定：翻譯 6 執行緒、語音 4 執行緒（預設值）。開著 X 模式效能最好。
+- Hy-MT3 7B 需要 12 GB 以上記憶體的機型。
+- API Key 只存在手機上這個 App 的私有空間，只會送到對應服務商的網址。
 
-## 本機開發
-
-需要 Node.js 22 以上。
-
-```bash
-npm install
-```
-
-```bash
-npm run dev
-```
-
-用電腦瀏覽器開啟 `http://localhost:5173`（localhost 也可以使用相機和麥克風）。手機要測試的話，請部署到 HTTPS 網址，或用 Cloudflare Tunnel、ngrok 之類的工具開一個 HTTPS 網址。
-
-```bash
-npm run build
-```
-
-會做型別檢查並輸出到 `dist/`。
-
-## 專案結構
+## 程式結構
 
 ```
-src/
-  main.ts          App 外框、分頁切換、註冊 Service Worker
-  conversation.ts  對話翻譯畫面（語音 / 打字 → 串流翻譯 → 朗讀）
-  camera.ts        相機翻譯畫面（取景、拍照、譯文疊圖、細節面板）
-  phrases.ts       常用句與收藏
-  settings.ts      設定面板
-  claude.ts        Claude API 呼叫（文字串流、照片結構化輸出、錯誤處理）
-  prompts.ts       翻譯指示、照片輸出格式（JSON Schema）、圖片縮放計算
-  speech.ts        語音辨識（Web Speech API）
-  tts.ts           朗讀（挑選日文 / 台灣中文語音）
-  store.ts         設定、紀錄、收藏的本機儲存
-  ui.ts            DOM 小工具、圖示、底部面板、放大顯示
-public/
-  manifest.webmanifest, sw.js, icons/   PWA 設定、離線快取、圖示
+├── scripts/fetch-native-deps.sh      下載 llama.cpp 原始碼、sherpa-onnx 函式庫、VAD 模型、OpenCC 字典
+├── .github/workflows/android.yml     測試、建置、簽章、發佈到 Releases
+└── app/src/main/
+    ├── cpp/                          llama.cpp 的 JNI（llama_jni.cpp）
+    ├── java/com/k2fsa/sherpa/onnx/   sherpa-onnx 官方 Kotlin API（原封不動）
+    └── java/tw/jptranslator/
+        ├── App.kt                    共用元件（AppGraph）
+        ├── core/                     設定、雲端服務商清單、語言、OpenCC、台灣用語對照、常用句
+        ├── models/                   模型清單、下載／匯入／刪除、下載服務
+        ├── engine/
+        │   ├── llm/                  llama.cpp 包裝（單執行緒佇列、取消、UTF-8 串流）
+        │   ├── asr/                  語音辨識（本地 sherpa-onnx + 雲端備援）
+        │   ├── audio/                麥克風／播放擷取、VAD 切句管線
+        │   ├── translate/            本地／雲端路由、各模型提示詞、輸出清理
+        │   ├── cloud/                Claude（官方 SDK）與 OpenAI 相容服務商（文字串流、照片 JSON）
+        │   ├── ocr/                  ML Kit 文字辨識
+        │   └── tts/                  系統語音合成
+        ├── service/                  字幕前景服務與浮動視窗
+        └── ui/                       Compose 畫面（對話、相機、字幕、模型、設定）
 ```
-
-可以調整的地方：
-- 翻譯語氣、用詞：`src/prompts.ts` 的 `TEXT_SYSTEM`。
-- 相機要回傳哪些資訊（例如加上過敏原提示）：`src/prompts.ts` 的 `imagePrompt` 和 `IMAGE_SCHEMA`。
-- 常用句：`src/phrases.ts` 的 `CATEGORIES`。
-
-## 技術說明
-
-- 文字翻譯用 `client.beta.messages.stream()` 串流，`output_config.effort` 依設定為 `low`（快速）或 `medium`（精準）。
-- 照片翻譯用 Structured Outputs（`output_config.format` 的 JSON Schema），保證回傳的格式可以解析；串流過程中會即時顯示「已找到 N 段文字」。
-- Opus 5.5 和 Sonnet 5.5 開啟伺服器端備援（`fallbacks: "default"`，beta `server-side-fallback-2026-07-01`）：萬一請求被安全分類器擋下，伺服器會自動改用建議的備援模型重跑。Haiku 5.5 沒有伺服器端備援，所以不帶這個參數。
-- 瀏覽器直接呼叫 API 需要 `dangerouslyAllowBrowser: true`。這個設定適合「每個人用自己的金鑰」的個人 App。
