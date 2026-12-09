@@ -5,7 +5,7 @@ import tw.jptranslator.core.Lang
 import tw.jptranslator.models.PromptStyle
 
 /** 翻譯的用途：影響提示裡的補充說明。 */
-enum class Purpose { CONVERSATION, SUBTITLE, SIGN }
+enum class Purpose { CONVERSATION, SUBTITLE, SIGN, SCREEN }
 
 /** 各種模型的提示詞。 */
 object Prompts {
@@ -29,6 +29,7 @@ object Prompts {
         Purpose.CONVERSATION -> ""
         Purpose.SUBTITLE -> "This line is a subtitle from a video or broadcast the traveler is watching; it may be cut mid-sentence. Translate it as a natural subtitle line.\n\n"
         Purpose.SIGN -> "This text was read from a photo (menu, sign, ticket machine, label). Translate it concisely, like a sign or menu entry.\n\n"
+        Purpose.SCREEN -> "This text was read from the traveler's phone screen (an app, a game, a web page or a comic). It is one block of on-screen text; translate it naturally and concisely.\n\n"
     }
 
     fun cloudUser(text: String, from: Lang, to: Lang, context: List<ContextLine>, purpose: Purpose): String {
@@ -68,6 +69,7 @@ object Prompts {
         when (purpose) {
             Purpose.SUBTITLE -> sb.append(" The text is a subtitle line from a video and may be cut mid-sentence.")
             Purpose.SIGN -> sb.append(" The text was read from a sign, menu or label; translate it concisely.")
+            Purpose.SCREEN -> sb.append(" The text was read from a phone screen (app, game, web page or comic); translate it naturally and concisely.")
             Purpose.CONVERSATION -> {}
         }
         if (context.isNotEmpty()) {

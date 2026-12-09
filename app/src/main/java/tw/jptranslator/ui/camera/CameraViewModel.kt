@@ -14,7 +14,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -24,7 +23,9 @@ import tw.jptranslator.engine.cloud.SignPhoto
 import tw.jptranslator.engine.cloud.SignResult
 import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.engine.ocr.OcrBlock
+import tw.jptranslator.engine.translate.BlockTranslator
 import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.service.ScreenTranslateBus
 import java.io.ByteArrayOutputStream
 
 data class CloudPhoto(
@@ -34,10 +35,19 @@ data class CloudPhoto(
     val height: Int,
 )
 
+/** 要翻譯的畫面從哪裡來。 */
+enum class VisionInput(val label: String) {
+    CAMERA("相機"),
+    SCREEN("螢幕"),
+}
+
 data class CameraUi(
+    val input: VisionInput = VisionInput.CAMERA,
     /** 照片上文字的語言（日→中 或 中→日） */
     val source: Lang = Lang.JA,
     val frozen: Bitmap? = null,
+    /** 「按住翻譯」模式下正按著按鈕：畫面暫停中，放開就回到即時畫面 */
+    val holding: Boolean = false,
     val liveBlocks: List<OcrBlock> = emptyList(),
     val frozenBlocks: List<OcrBlock> = emptyList(),
     val translations: Map<String, String> = emptyMap(),
@@ -51,70 +61,81 @@ data class CameraUi(
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val g = App.graph
 
-    private val _ui = MutableStateFlow(CameraUi())
+    private val _ui = MutableStateFlow(
+        CameraUi(
+            // 螢幕翻譯還開著時回到這一頁：直接顯示螢幕翻譯的控制畫面
+            input = if (ScreenTranslateBus.running.value) VisionInput.SCREEN else VisionInput.CAMERA,
+            source = ScreenTranslateBus.source.value,
+        ),
+    )
     val ui: StateFlow<CameraUi> = _ui.asStateFlow()
 
-    /** 目前畫面上需要翻譯的文字（依重要程度排序）。 */
-    private val wanted = MutableStateFlow<List<String>>(emptyList())
-    private val failed = HashSet<String>()
+    /** 畫面上的文字排隊翻譯（一次翻一塊）。 */
+    private val blocks = BlockTranslator(
+        viewModelScope,
+        source = _ui.value.source,
+        onError = { msg -> _ui.update { it.copy(message = msg) } },
+    ) { text, from ->
+        g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCache = true).text
+    }
     private var previousTexts: Set<String> = emptySet()
     @Volatile private var liveBusy = false
     private var cloudJob: Job? = null
     private var analyzeJob: Job? = null
 
     init {
-        // 翻譯工作：一次翻一塊，翻完再看畫面上還有什麼沒翻
         viewModelScope.launch {
-            while (true) {
-                val next = nextWanted() ?: run {
-                    wanted.first { list -> list.any { needsTranslation(it) } }
-                    null
-                } ?: continue
-                val src = _ui.value.source
-                try {
-                    val t = g.translator.translate(next, src, src.other, purpose = Purpose.SIGN, useCache = true)
-                    _ui.update { it.copy(translations = it.translations + (next to t.text)) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    failed += next
-                    _ui.update { it.copy(message = e.message) }
-                }
-            }
+            blocks.translations.collect { t -> _ui.update { it.copy(translations = t) } }
         }
     }
-
-    private fun needsTranslation(text: String) = text !in _ui.value.translations && text !in failed
-
-    private fun nextWanted(): String? = wanted.value.firstOrNull { needsTranslation(it) }
 
     fun consumeMessage() = _ui.update { it.copy(message = null) }
 
     fun setSource(lang: Lang) {
         if (lang == _ui.value.source) return
-        failed.clear()
+        blocks.setSource(lang)
+        // 螢幕翻譯（另一個服務）也跟著換方向
+        ScreenTranslateBus.source.value = lang
         previousTexts = emptySet()
         _ui.update { it.copy(source = lang, translations = emptyMap(), liveBlocks = emptyList(), cloud = null) }
         _ui.value.frozen?.let { analyzeFrozen(it) }
     }
 
+    /** 選擇要翻譯相機畫面還是手機螢幕。 */
+    fun setInput(input: VisionInput) {
+        if (input == _ui.value.input) return
+        unfreeze()
+        _ui.update { it.copy(input = input, liveBlocks = emptyList()) }
+    }
+
+    /** 切換「即時翻譯／按住翻譯」。 */
+    fun setHoldToTranslate(on: Boolean) {
+        if (g.settings.current.holdToTranslate == on) return
+        g.settings.update { it.copy(holdToTranslate = on) }
+        if (_ui.value.holding) unfreeze()
+        // 改成按住才翻譯：把即時模式貼在畫面上的譯文清掉
+        previousTexts = emptySet()
+        if (_ui.value.frozen == null) blocks.want(emptyList())
+        _ui.update { it.copy(liveBlocks = emptyList()) }
+    }
+
     /** 即時模式：處理一張預覽畫面（座標與預覽畫面相同）。忙碌時直接丟掉這張。 */
     fun processLiveFrame(frame: Bitmap) {
-        if (liveBusy || _ui.value.frozen != null) {
+        if (liveBusy || _ui.value.frozen != null || g.settings.current.holdToTranslate) {
             frame.recycle()
             return
         }
         liveBusy = true
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val blocks = g.ocr.recognize(InputImage.fromBitmap(frame, 0), _ui.value.source)
-                if (_ui.value.frozen != null) return@launch
+                val found = g.ocr.recognize(InputImage.fromBitmap(frame, 0), _ui.value.source)
+                if (_ui.value.frozen != null || g.settings.current.holdToTranslate) return@launch
                 // 連續兩張都看到一樣的文字才翻譯，避免鏡頭晃動時一直翻到辨識錯的字
-                val texts = blocks.map { it.text }.toSet()
-                val stable = blocks.filter { it.translatable && it.text in previousTexts }
+                val texts = found.map { it.text }.toSet()
+                val stable = found.filter { it.translatable && it.text in previousTexts }
                 previousTexts = texts
-                wanted.value = stable.sortedByDescending { it.box.width() * it.box.height() }.take(10).map { it.text }
-                _ui.update { it.copy(liveBlocks = blocks) }
+                blocks.want(stable.sortedByDescending { it.box.width() * it.box.height() }.take(10).map { it.text })
+                _ui.update { it.copy(liveBlocks = found) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -129,8 +150,25 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     fun freeze(bitmap: Bitmap) {
         // 舊照片不手動 recycle：辨識或雲端精翻可能還在用它，交給 GC 回收
         cloudJob?.cancel()
-        _ui.update { it.copy(frozen = bitmap, frozenBlocks = emptyList(), liveBlocks = emptyList(), cloud = null) }
+        _ui.update {
+            it.copy(frozen = bitmap, holding = false, frozenBlocks = emptyList(), liveBlocks = emptyList(), cloud = null)
+        }
         analyzeFrozen(bitmap)
+    }
+
+    /** 「按住翻譯」：按下按鈕，暫停在目前的畫面並開始翻譯。 */
+    fun holdStart(bitmap: Bitmap?) {
+        if (bitmap == null || _ui.value.frozen != null) return
+        cloudJob?.cancel()
+        _ui.update {
+            it.copy(frozen = bitmap, holding = true, frozenBlocks = emptyList(), liveBlocks = emptyList(), cloud = null)
+        }
+        analyzeFrozen(bitmap)
+    }
+
+    /** 「按住翻譯」：放開按鈕，回到即時畫面。 */
+    fun holdEnd() {
+        if (_ui.value.holding) unfreeze()
     }
 
     private fun analyzeFrozen(bitmap: Bitmap) {
@@ -138,17 +176,20 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         analyzeJob?.cancel()
         analyzeJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                val blocks = g.ocr.recognize(InputImage.fromBitmap(bitmap, 0), _ui.value.source)
+                val found = g.ocr.recognize(InputImage.fromBitmap(bitmap, 0), _ui.value.source)
                 // 由上而下、由左而右排好，清單比較好讀
-                val sorted = blocks.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
+                val sorted = found.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
                 _ui.update {
+                    // 已經放開按鈕（或換了照片）：這次的結果不要了
+                    if (it.frozen !== bitmap) return@update it
                     it.copy(
                         frozenBlocks = sorted,
                         analyzing = false,
-                        message = if (sorted.isEmpty()) "沒有找到文字，可以靠近一點再拍，或用「雲端精翻」" else null,
+                        // 按住翻譯時直接在畫面上提示，不跳訊息
+                        message = if (sorted.isEmpty() && !it.holding) "沒有找到文字，可以靠近一點再拍，或用「雲端精翻」" else null,
                     )
                 }
-                wanted.value = sorted.filter { it.translatable }.map { it.text }
+                if (_ui.value.frozen === bitmap) blocks.want(sorted.filter { it.translatable }.map { it.text })
             } catch (e: CancellationException) {
                 _ui.update { it.copy(analyzing = false) }
                 throw e
@@ -183,8 +224,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     fun unfreeze() {
         cloudJob?.cancel()
         analyzeJob?.cancel()
-        _ui.update { it.copy(frozen = null, frozenBlocks = emptyList(), cloud = null, cloudBusy = false) }
-        wanted.value = emptyList()
+        _ui.update {
+            it.copy(frozen = null, holding = false, frozenBlocks = emptyList(), analyzing = false, cloud = null, cloudBusy = false)
+        }
+        blocks.want(emptyList())
         previousTexts = emptySet()
     }
 
@@ -231,11 +274,5 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun retryFailed() {
-        failed.clear()
-        // StateFlow 遇到相同內容不會通知，先清空再放回去，翻譯工作才會醒來重試
-        val current = wanted.value
-        wanted.value = emptyList()
-        wanted.value = current
-    }
+    fun retryFailed() = blocks.retryFailed()
 }

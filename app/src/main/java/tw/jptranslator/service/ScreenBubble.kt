@@ -1,0 +1,234 @@
+package tw.jptranslator.service
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.abs
+
+/**
+ * 螢幕翻譯的浮動按鈕（浮在其他 App 上面）。
+ *
+ * - 「按住翻譯」：按住大按鈕 → [onHoldStart]，放開 → [onHoldEnd]。
+ * - 「即時翻譯」：點一下大按鈕 → [onTap]（暫停／繼續）。
+ * - 兩種模式都可以拖曳大按鈕移動位置；按下面的 ✕ → [onClose]。
+ */
+@SuppressLint("ClickableViewAccessibility")
+class ScreenBubble(
+    private val context: Context,
+    private val onHoldStart: () -> Unit,
+    private val onHoldEnd: () -> Unit,
+    private val onTap: () -> Unit,
+    private val onClose: () -> Unit,
+) {
+    private val wm = context.getSystemService(WindowManager::class.java)
+    private val density = context.resources.displayMetrics.density
+    private fun dp(v: Int) = (v * density).toInt()
+
+    private var holdMode = false
+    private var paused = false
+    private var attached = false
+
+    /** 目前按鈕在螢幕上的位置（辨識文字時要避開它）。可以從任何執行緒讀。 */
+    @Volatile
+    var bounds: Rect = Rect()
+        private set
+
+    private val mainBg = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(COLOR_IDLE)
+        setStroke(dp(2), Color.WHITE)
+    }
+
+    private val mainView = TextView(context).apply {
+        text = "譯"
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+        typeface = Typeface.DEFAULT_BOLD
+        background = mainBg
+    }
+
+    private val labelView = TextView(context).apply {
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setPadding(dp(6), dp(1), dp(6), dp(2))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(9).toFloat()
+            setColor(Color.argb(190, 0, 0, 0))
+        }
+    }
+
+    private val closeView = TextView(context).apply {
+        text = "✕"
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.argb(170, 0, 0, 0))
+        }
+        setOnClickListener { onClose() }
+    }
+
+    private val root = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        alpha = ALPHA_IDLE
+        addView(mainView, LinearLayout.LayoutParams(dp(54), dp(54)))
+        addView(
+            labelView,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(3)
+            },
+        )
+        addView(closeView, LinearLayout.LayoutParams(dp(30), dp(30)).apply { topMargin = dp(6) })
+        // 排版完成或移動之後，記下按鈕在螢幕上的位置
+        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateBounds() }
+    }
+
+    private val params = WindowManager.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        // x、y 直接用整個螢幕的座標（和擷取到的畫面一致），不讓系統另外避開狀態列、瀏海
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        fitInsetsTypes = 0
+    }
+
+    /** 按鈕可以放的範圍：整個螢幕扣掉狀態列、導覽列與瀏海。 */
+    private fun safeArea(): Rect {
+        val metrics = wm.maximumWindowMetrics
+        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+        )
+        val b = metrics.bounds
+        return Rect(insets.left, insets.top, b.width() - insets.right, b.height() - insets.bottom)
+    }
+
+    fun show(): Boolean {
+        if (attached) return true
+        val safe = safeArea()
+        // 預設放在右側中間偏下，單手按得到
+        params.x = safe.right - dp(64 + 10)
+        params.y = safe.top + (safe.height() * 0.55f).toInt()
+        refreshLabel()
+
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var dragging = false
+        var down = false
+        mainView.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    startX = params.x; startY = params.y
+                    dragging = false
+                    down = true
+                    setPressed(true)
+                    if (holdMode) onHoldStart()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!down) return@setOnTouchListener true
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    // 按住翻譯時手指難免會抖，要拖得比較遠才算是想移動按鈕
+                    val slop = dp(if (holdMode) 28 else 10)
+                    if (!dragging && (abs(dx) > slop || abs(dy) > slop)) {
+                        dragging = true
+                        if (holdMode) onHoldEnd()
+                    }
+                    if (dragging) moveTo(startX + dx.toInt(), startY + dy.toInt())
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!down) return@setOnTouchListener true
+                    down = false
+                    setPressed(false)
+                    if (!dragging) {
+                        if (holdMode) onHoldEnd() else if (e.actionMasked == MotionEvent.ACTION_UP) onTap()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        attached = runCatching { wm.addView(root, params) }.isSuccess
+        return attached
+    }
+
+    private fun moveTo(x: Int, y: Int) {
+        val safe = safeArea()
+        params.x = x.coerceIn(safe.left, (safe.right - root.width).coerceAtLeast(safe.left))
+        params.y = y.coerceIn(safe.top, (safe.bottom - root.height).coerceAtLeast(safe.top))
+        runCatching { wm.updateViewLayout(root, params) }
+        updateBounds()
+    }
+
+    private fun updateBounds() {
+        if (root.width > 0) bounds = Rect(params.x, params.y, params.x + root.width, params.y + root.height)
+    }
+
+    /** 螢幕旋轉後確保按鈕還在畫面裡。 */
+    fun keepOnScreen() {
+        if (attached) moveTo(params.x, params.y)
+    }
+
+    private fun setPressed(pressed: Boolean) {
+        mainBg.setColor(if (pressed) COLOR_PRESSED else if (paused) COLOR_PAUSED else COLOR_IDLE)
+        root.alpha = if (pressed) 1f else ALPHA_IDLE
+    }
+
+    fun setMode(hold: Boolean) {
+        holdMode = hold
+        refreshLabel()
+    }
+
+    /** 即時翻譯暫停中（按鈕變灰）。 */
+    fun setPaused(value: Boolean) {
+        paused = value
+        mainBg.setColor(if (value) COLOR_PAUSED else COLOR_IDLE)
+        refreshLabel()
+    }
+
+    private fun refreshLabel() {
+        labelView.text = when {
+            holdMode -> "按住翻譯"
+            paused -> "已暫停"
+            else -> "即時翻譯"
+        }
+    }
+
+    fun remove() {
+        if (attached) {
+            runCatching { wm.removeView(root) }
+            attached = false
+        }
+    }
+
+    companion object {
+        private const val ALPHA_IDLE = 0.82f
+        private val COLOR_IDLE = Color.rgb(200, 16, 46)
+        private val COLOR_PRESSED = Color.rgb(120, 0, 20)
+        private val COLOR_PAUSED = Color.rgb(110, 110, 110)
+    }
+}

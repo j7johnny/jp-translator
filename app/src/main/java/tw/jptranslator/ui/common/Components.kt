@@ -21,11 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.ScreenRotation
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,7 +29,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,65 +40,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
-import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
-import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.ui.theme.forLang
-
-/** 頁面頂端的引擎狀態：目前會用本地哪個模型、或雲端。 */
-@Composable
-fun EngineStatusBar(modifier: Modifier = Modifier) {
-    val g = App.graph
-    val settings by g.settings.state.collectAsState()
-    val llm by g.llm.status.collectAsState()
-    val states by g.models.states.collectAsState()
-    val local = remember(settings, states) { g.translator.localModel() }
-    val cloudOk = settings.cloudReady
-
-    val (icon, text) = when {
-        settings.engineMode == EngineMode.CLOUD_ONLY ->
-            Icons.Outlined.Cloud to if (cloudOk) "雲端・${settings.cloudLabel}" else "雲端（尚未設定 API Key）"
-        settings.engineMode == EngineMode.CLOUD_FIRST && cloudOk ->
-            Icons.Outlined.Cloud to "雲端優先・${settings.cloudLabel}"
-        local == null ->
-            if (cloudOk && settings.engineMode != EngineMode.LOCAL_ONLY) Icons.Outlined.Cloud to "尚未下載本地模型，使用雲端"
-            else Icons.Outlined.CloudOff to "尚未下載翻譯模型"
-        else -> Icons.Outlined.Memory to when (val s = llm) {
-            is LlmStatus.Loading -> "載入中：${s.name}"
-            is LlmStatus.Ready -> "本地・${s.name}"
-            is LlmStatus.Error -> "本地模型錯誤：${s.message}"
-            LlmStatus.Idle -> "本地・${local.name}"
-        }
-    }
-    Row(
-        modifier
-            .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (llm is LlmStatus.Loading) {
-            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-        } else {
-            Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 /** 全螢幕大字，拿給對方看；可以翻轉 180° 讓坐在對面的人閱讀。 */
 @Composable

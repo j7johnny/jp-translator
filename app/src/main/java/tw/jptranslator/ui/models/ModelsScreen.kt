@@ -58,6 +58,7 @@ import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager.Companion.formatBytes
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
+import tw.jptranslator.ui.common.EngineStatusBar
 import tw.jptranslator.ui.common.Pill
 
 @Composable
@@ -96,108 +97,114 @@ fun ModelsScreen() {
 
     val currentLlm = remember(settings, states) { g.translator.localModel() }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Text("模型", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "模型下載到手機後，翻譯與語音辨識都可以完全離線使用。手機剩餘空間：${formatBytes(free)}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Column(Modifier.fillMaxSize()) {
+        // 換模型後馬上看得到「切換中／載入中／已就緒」
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            EngineStatusBar()
         }
-
-        item { SectionTitle("翻譯模型（llama.cpp）", "選一個作為本地翻譯引擎；可以下載多個隨時切換。") }
-        if (llmStatus is LlmStatus.Ready || llmStatus is LlmStatus.Error) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             item {
-                val text = when (val s = llmStatus) {
-                    is LlmStatus.Ready -> "已載入：${s.name}\n${s.info}"
-                    is LlmStatus.Error -> "載入失敗：${s.message}"
-                    else -> ""
-                }
-                Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                Text("模型", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "模型下載到手機後，翻譯與語音辨識都可以完全離線使用。手機剩餘空間：${formatBytes(free)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-        }
-        items(models.filter { it.kind == ModelKind.LLM }, key = { it.id }) { spec ->
-            ModelCard(
-                spec = spec,
-                state = states[spec.id] ?: InstallState.NotInstalled,
-                selectedContent = {
-                    if (spec.id == currentLlm?.id) {
-                        SelectedBadge("使用中")
-                    } else {
-                        OutlinedButton(onClick = { g.settings.update { it.copy(llmModelId = spec.id) } }) { Text("改用這個") }
+
+            item { SectionTitle("翻譯模型（llama.cpp）", "選一個作為本地翻譯引擎；可以下載多個隨時切換。") }
+            if (llmStatus is LlmStatus.Ready || llmStatus is LlmStatus.Error) {
+                item {
+                    val text = when (val s = llmStatus) {
+                        is LlmStatus.Ready -> "已載入：${s.name}\n${s.info}"
+                        is LlmStatus.Error -> "載入失敗：${s.message}"
+                        else -> ""
                     }
-                    if (spec.custom) {
+                    Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                }
+            }
+            items(models.filter { it.kind == ModelKind.LLM }, key = { it.id }) { spec ->
+                ModelCard(
+                    spec = spec,
+                    state = states[spec.id] ?: InstallState.NotInstalled,
+                    selectedContent = {
+                        if (spec.id == currentLlm?.id) {
+                            SelectedBadge("使用中")
+                        } else {
+                            OutlinedButton(onClick = { g.settings.update { it.copy(llmModelId = spec.id) } }) { Text("改用這個") }
+                        }
+                        if (spec.custom) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("提示格式", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PromptStyle.entries.forEach { style ->
+                                    Pill(style.label, spec.promptStyle == style, { g.models.setPromptStyle(spec.id, style) })
+                                }
+                            }
+                        }
+                    },
+                    onDownload = { g.models.download(spec) },
+                    onCancel = { g.models.cancel(spec.id) },
+                    onDelete = { confirmDelete = spec },
+                )
+            }
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("匯入自己的 GGUF 模型", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "可以從 Hugging Face 下載任何 llama.cpp 支援的 GGUF（建議 Q4_K_M，4B 以下），放到手機後從這裡匯入。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Spacer(Modifier.height(8.dp))
-                        Text("提示格式", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PromptStyle.entries.forEach { style ->
-                                Pill(style.label, spec.promptStyle == style, { g.models.setPromptStyle(spec.id, style) })
+                        val p = importProgress
+                        if (p != null) {
+                            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                            Text("複製中 ${(p * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                        } else {
+                            OutlinedButton(onClick = { importer.launch(arrayOf("*/*")) }) {
+                                Icon(Icons.Outlined.FileOpen, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("選擇 .gguf 檔案")
                             }
                         }
                     }
-                },
-                onDownload = { g.models.download(spec) },
-                onCancel = { g.models.cancel(spec.id) },
-                onDelete = { confirmDelete = spec },
-            )
-        }
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("匯入自己的 GGUF 模型", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "可以從 Hugging Face 下載任何 llama.cpp 支援的 GGUF（建議 Q4_K_M，4B 以下），放到手機後從這裡匯入。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val p = importProgress
-                    if (p != null) {
-                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
-                        Text("複製中 ${(p * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                    } else {
-                        OutlinedButton(onClick = { importer.launch(arrayOf("*/*")) }) {
-                            Icon(Icons.Outlined.FileOpen, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("選擇 .gguf 檔案")
-                        }
-                    }
                 }
             }
-        }
 
-        item { SectionTitle("語音辨識模型（sherpa-onnx）", "可以分別指定日文、中文要用哪個模型。") }
-        items(models.filter { it.kind == ModelKind.ASR }, key = { it.id }) { spec ->
-            ModelCard(
-                spec = spec,
-                state = states[spec.id] ?: InstallState.NotInstalled,
-                selectedContent = {
-                    Text("用來辨識：", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (Lang.JA in spec.languages) {
-                            Pill("日文", settings.asrJaModelId == spec.id, { g.settings.update { it.copy(asrJaModelId = spec.id) } })
+            item { SectionTitle("語音辨識模型（sherpa-onnx）", "可以分別指定日文、中文要用哪個模型。") }
+            items(models.filter { it.kind == ModelKind.ASR }, key = { it.id }) { spec ->
+                ModelCard(
+                    spec = spec,
+                    state = states[spec.id] ?: InstallState.NotInstalled,
+                    selectedContent = {
+                        Text("用來辨識：", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (Lang.JA in spec.languages) {
+                                Pill("日文", settings.asrJaModelId == spec.id, { g.settings.update { it.copy(asrJaModelId = spec.id) } })
+                            }
+                            if (Lang.ZH in spec.languages) {
+                                Pill("中文", settings.asrZhModelId == spec.id, { g.settings.update { it.copy(asrZhModelId = spec.id) } })
+                            }
                         }
-                        if (Lang.ZH in spec.languages) {
-                            Pill("中文", settings.asrZhModelId == spec.id, { g.settings.update { it.copy(asrZhModelId = spec.id) } })
-                        }
-                    }
-                },
-                onDownload = { g.models.download(spec) },
-                onCancel = { g.models.cancel(spec.id) },
-                onDelete = { confirmDelete = spec },
-            )
-        }
-        item {
-            Text(
-                "模型來源：Hugging Face（騰訊 HY-MT、阿里 Qwen、Google TranslateGemma、k2-fsa sherpa-onnx）。各模型依其授權條款使用。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
+                    },
+                    onDownload = { g.models.download(spec) },
+                    onCancel = { g.models.cancel(spec.id) },
+                    onDelete = { confirmDelete = spec },
+                )
+            }
+            item {
+                Text(
+                    "模型來源：Hugging Face（騰訊 HY-MT、阿里 Qwen、Google TranslateGemma、k2-fsa sherpa-onnx）。各模型依其授權條款使用。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
         }
     }
 
@@ -210,7 +217,9 @@ fun ModelsScreen() {
                 TextButton(onClick = {
                     confirmDelete = null
                     scope.launch {
-                        if (spec.kind == ModelKind.LLM) g.llm.unload() else g.asr.releaseAll()
+                        // 刪的是正在用的翻譯模型才需要卸載；刪完會自動改載入其他已下載的模型
+                        if (spec.kind == ModelKind.ASR) g.asr.releaseAll()
+                        else if (spec.id == currentLlm?.id) g.llm.unload()
                         g.models.delete(spec)
                     }
                 }) { Text("刪除") }

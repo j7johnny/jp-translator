@@ -1,0 +1,219 @@
+package tw.jptranslator.ui.common
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import tw.jptranslator.App
+import tw.jptranslator.core.EngineMode
+import tw.jptranslator.engine.asr.AsrStatus
+import tw.jptranslator.engine.llm.LlmStatus
+
+enum class NoticeKind { LOADING, DONE, ERROR }
+
+/**
+ * 需要特別提醒使用者的模型狀態（載入中、切換中、剛載入完成、載入失敗）。
+ * [since] 是開始載入的時間（毫秒），只有 [NoticeKind.LOADING] 會用到。
+ */
+data class EngineNotice(val kind: NoticeKind, val title: String, val detail: String, val since: Long = 0)
+
+object EngineNotices {
+    /** 「已就緒」的提示顯示多久（毫秒）。 */
+    const val DONE_FLASH_MS = 3500L
+
+    /**
+     * 依翻譯模型與語音模型的狀態，決定左上角要不要顯示醒目的提示。
+     * [localInUse] 為 false（只用雲端）時不顯示本地翻譯模型的錯誤。
+     */
+    fun of(llm: LlmStatus, asr: AsrStatus, now: Long, localInUse: Boolean = true): EngineNotice? {
+        val llmLoading = llm as? LlmStatus.Loading
+        val asrLoading = asr as? AsrStatus.Loading
+        return when {
+            llmLoading != null && asrLoading != null -> EngineNotice(
+                NoticeKind.LOADING, "載入模型中",
+                "翻譯：${llmLoading.name}｜語音：${asrLoading.name}",
+                minOf(llmLoading.since, asrLoading.since),
+            )
+            llmLoading != null -> when (llmLoading.previous) {
+                null -> EngineNotice(NoticeKind.LOADING, "載入翻譯模型中", llmLoading.name, llmLoading.since)
+                llmLoading.name -> EngineNotice(NoticeKind.LOADING, "重新載入翻譯模型中", llmLoading.name, llmLoading.since)
+                else -> EngineNotice(
+                    NoticeKind.LOADING, "切換翻譯模型中",
+                    "${llmLoading.previous} → ${llmLoading.name}", llmLoading.since,
+                )
+            }
+            asrLoading != null -> EngineNotice(NoticeKind.LOADING, "載入語音模型中", asrLoading.name, asrLoading.since)
+            llm is LlmStatus.Error && localInUse -> EngineNotice(NoticeKind.ERROR, "翻譯模型載入失敗", llm.message)
+            asr is AsrStatus.Error -> EngineNotice(NoticeKind.ERROR, "語音模型載入失敗", asr.message)
+            llm is LlmStatus.Ready && justNow(llm.at, now) ->
+                EngineNotice(NoticeKind.DONE, "翻譯模型已就緒", "${llm.name}（${seconds(llm.loadMs)}）")
+            asr is AsrStatus.Ready && justNow(asr.at, now) ->
+                EngineNotice(NoticeKind.DONE, "語音模型已就緒", "${asr.name}（${seconds(asr.loadMs)}）")
+            else -> null
+        }
+    }
+
+    private fun justNow(at: Long, now: Long) = at > 0 && now - at in 0 until DONE_FLASH_MS
+
+    /** 1234 → 「1.2 秒」 */
+    fun seconds(ms: Long): String = "${ms / 1000}.${(ms % 1000) / 100} 秒"
+}
+
+/**
+ * 頁面左上角的引擎狀態。平常顯示目前會用本地哪個模型（或雲端）；
+ * 模型正在載入、切換、剛載入完成或載入失敗時，換成醒目的兩行提示。
+ */
+@Composable
+fun EngineStatusBar(modifier: Modifier = Modifier) {
+    val g = App.graph
+    val settings by g.settings.state.collectAsState()
+    val llm by g.llm.status.collectAsState()
+    val asr by g.asr.status.collectAsState()
+    val states by g.models.states.collectAsState()
+    val local = remember(settings, states) { g.translator.localModel() }
+    val cloudOk = settings.cloudReady
+    val localInUse = settings.engineMode != EngineMode.CLOUD_ONLY
+
+    // 載入中要一直更新秒數；「已就緒」的提示過幾秒要自己消失
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(llm, asr, localInUse) {
+        while (true) {
+            now = System.currentTimeMillis()
+            val n = EngineNotices.of(llm, asr, now, localInUse)
+            if (n == null || n.kind == NoticeKind.ERROR) break
+            delay(200)
+        }
+    }
+
+    val notice = EngineNotices.of(llm, asr, now, localInUse)
+    if (notice != null) {
+        NoticeChip(notice, now, modifier)
+        return
+    }
+
+    val (icon, text) = when {
+        settings.engineMode == EngineMode.CLOUD_ONLY ->
+            Icons.Outlined.Cloud to if (cloudOk) "雲端・${settings.cloudLabel}" else "雲端（尚未設定 API Key）"
+        settings.engineMode == EngineMode.CLOUD_FIRST && cloudOk ->
+            Icons.Outlined.Cloud to "雲端優先・${settings.cloudLabel}"
+        local == null ->
+            if (cloudOk && settings.engineMode != EngineMode.LOCAL_ONLY) Icons.Outlined.Cloud to "尚未下載本地模型，使用雲端"
+            else Icons.Outlined.CloudOff to "尚未下載翻譯模型"
+        else -> Icons.Outlined.Memory to when (val s = llm) {
+            is LlmStatus.Ready -> "本地・${s.name}"
+            // 還沒載入（例如上次閃退後暫停自動載入）：第一次翻譯時才會載入
+            else -> "本地・${local.name}（尚未載入）"
+        }
+    }
+    val ready = llm is LlmStatus.Ready && local != null && localInUse
+    Row(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon, null, Modifier.size(16.dp),
+            tint = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun NoticeChip(notice: EngineNotice, now: Long, modifier: Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val (bg, fg) = when (notice.kind) {
+        NoticeKind.LOADING -> scheme.primary to scheme.onPrimary
+        NoticeKind.DONE -> scheme.secondaryContainer to scheme.onSecondaryContainer
+        NoticeKind.ERROR -> scheme.errorContainer to scheme.onErrorContainer
+    }
+    Row(
+        modifier
+            .animateContentSize()
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when (notice.kind) {
+            NoticeKind.LOADING -> CircularProgressIndicator(Modifier.size(20.dp), color = fg, strokeWidth = 2.5.dp)
+            NoticeKind.DONE -> Icon(Icons.Outlined.CheckCircle, null, Modifier.size(20.dp), tint = fg)
+            NoticeKind.ERROR -> Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(20.dp), tint = fg)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column {
+            val elapsed = if (notice.kind == NoticeKind.LOADING && notice.since > 0) {
+                "…${((now - notice.since) / 1000).coerceAtLeast(0)} 秒"
+            } else {
+                ""
+            }
+            // 位置不夠時縮短的是標題，秒數一定看得到
+            Row {
+                Text(
+                    notice.title,
+                    Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (elapsed.isNotEmpty()) {
+                    Text(
+                        elapsed,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = fg,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            Text(
+                notice.detail,
+                style = MaterialTheme.typography.labelMedium,
+                color = fg,
+                maxLines = if (notice.kind == NoticeKind.ERROR) 3 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}

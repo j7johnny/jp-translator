@@ -131,8 +131,8 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            EngineStatusBar(Modifier.weight(1f, fill = false))
-            Spacer(Modifier.weight(1f))
+            // 狀態列可以用到右邊按鈕以外的全部寬度（載入中的說明比較長）
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { EngineStatusBar() }
             IconButton(onClick = { showPhrases = true }) { Icon(Icons.AutoMirrored.Outlined.TextSnippet, "常用句") }
             IconButton(onClick = { vm.clear() }, enabled = messages.isNotEmpty()) { Icon(Icons.Outlined.DeleteSweep, "清除對話") }
         }

@@ -1,0 +1,306 @@
+package tw.jptranslator
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.asr.AsrStatus
+import tw.jptranslator.engine.llm.LlmStatus
+import tw.jptranslator.engine.translate.BlockTranslator
+import tw.jptranslator.engine.vision.Box
+import tw.jptranslator.engine.vision.ScreenDiff
+import tw.jptranslator.engine.vision.ScreenLiveTracker
+import tw.jptranslator.engine.vision.ScreenText
+import tw.jptranslator.ui.common.EngineNotices
+import tw.jptranslator.ui.common.NoticeKind
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** 螢幕翻譯、文字排隊翻譯與左上角狀態提示的邏輯。 */
+class VisionTest {
+
+    // ── 模擬一個小螢幕 ─────────────────────────────────────────────
+
+    private val w = 240
+    private val h = 320
+    private val white = 0xFFFFFFFF.toInt()
+    private val black = 0xFF000000.toInt()
+
+    private fun blank() = IntArray(w * h) { white }
+
+    /** 在 [box] 裡畫出像文字的黑白條紋；[seed] 不同，條紋的位置就不同（代表不同的字）。 */
+    private fun drawText(screen: IntArray, box: Box, seed: Int) {
+        for (y in box.top until box.bottom) {
+            for (x in box.left until box.right) {
+                if ((x + y * 3 + seed * 7) % 5 == 0) screen[y * w + x] = black
+            }
+        }
+    }
+
+    /** 模擬 80% 不透明的譯文視窗：白底蓋在原本的畫面上，底下的畫面還透出 20%。 */
+    private fun withOverlays(screen: IntArray, overlays: List<Box>): IntArray {
+        val out = screen.copyOf()
+        for (b in overlays) {
+            for (y in b.top until b.bottom) {
+                for (x in b.left until b.right) {
+                    val under = out[y * w + x] and 0xFF
+                    val v = (0.8 * 255 + 0.2 * under).toInt()
+                    out[y * w + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                }
+            }
+        }
+        return out
+    }
+
+    private fun crop(screen: IntArray, box: Box): IntArray {
+        val out = IntArray(box.width * box.height)
+        var i = 0
+        for (y in box.top until box.bottom) for (x in box.left until box.right) out[i++] = screen[y * w + x]
+        return out
+    }
+
+    private val factor = 4
+
+    private fun thumb(screen: IntArray): IntArray {
+        val tw = w / factor
+        val th = h / factor
+        return IntArray(tw * th) { i -> screen[(i / tw) * factor * w + (i % tw) * factor] }
+    }
+
+    // ── 畫面比對 ──────────────────────────────────────────────────
+
+    @Test
+    fun boxGeometry() {
+        val a = Box(10, 10, 50, 30)
+        assertEquals(40, a.width)
+        assertEquals(800, a.area)
+        assertTrue(a.intersects(Box(49, 29, 60, 60)))
+        assertFalse(a.intersects(Box(50, 10, 60, 30))) // 邊貼著邊不算重疊
+        assertEquals(Box(7, 7, 53, 33), a.inflate(3))
+        assertEquals(Box(0, 0, 20, 30), Box(-5, -5, 20, 40).clip(100, 30))
+        // 縮小時外緣無條件擴大，原本的範圍一定被蓋到
+        assertEquals(Box(2, 2, 13, 8), a.shrink(4))
+        assertTrue(Box(5, 5, 5, 9).isEmpty)
+    }
+
+    @Test
+    fun regionChangeIgnoresSmallBlinksButSeesNewText() {
+        val box = Box(20, 40, 220, 80)
+        val first = blank().also { drawText(it, box, seed = 1) }
+        val second = blank().also { drawText(it, box, seed = 2) }
+        val overlays = listOf(box)
+        val ref = crop(withOverlays(first, overlays), box)
+
+        // 完全一樣
+        assertFalse(ScreenDiff.regionChanged(ref, crop(withOverlays(first, overlays), box)))
+        // 底下的字換了：雖然被譯文蓋住只透出 20%，還是看得出來
+        assertTrue(ScreenDiff.regionChanged(ref, crop(withOverlays(second, overlays), box)))
+
+        // 只有角落一個小游標在閃（不到 1% 的面積）：不算
+        val blink = first.copyOf()
+        for (y in 70 until 76) for (x in 205 until 215) blink[y * w + x] = black
+        assertFalse(ScreenDiff.regionChanged(ref, crop(withOverlays(blink, overlays), box)))
+
+        // 大小不同（螢幕旋轉）一律當作變了
+        assertTrue(ScreenDiff.regionChanged(ref, IntArray(10)))
+    }
+
+    @Test
+    fun changedOutsideOnlyLooksOutsideOurOwnOverlays() {
+        val box = Box(20, 40, 220, 80)
+        val base = blank().also { drawText(it, box, seed = 1) }
+        val a = thumb(base)
+        val covered = thumb(withOverlays(base, listOf(box)))
+        val ignore = listOf(box.inflate(ScreenLiveTracker.MASK_MARGIN).shrink(factor))
+
+        // 只多了我們自己的譯文：忽略那一塊之後沒有差別
+        assertFalse(ScreenDiff.changedOutside(a, covered, w / factor, ignore))
+        // 沒有忽略的話當然不一樣
+        assertTrue(ScreenDiff.changedOutside(a, covered, w / factor, emptyList()))
+
+        // 別的地方出現新的文字
+        val other = base.copyOf().also { drawText(it, Box(20, 200, 220, 240), seed = 3) }
+        assertTrue(ScreenDiff.changedOutside(a, thumb(withOverlays(other, listOf(box))), w / factor, ignore))
+    }
+
+    // ── 即時翻譯的流程 ─────────────────────────────────────────────
+
+    @Test
+    fun liveTrackerPlacesTranslationAndRemovesItWhenTextChanges() {
+        val tracker = ScreenLiveTracker(thumbFactor = factor)
+        val box = Box(20, 40, 220, 80)
+        val hello = ScreenText(box, "こんにちは")
+        var screen = blank().also { drawText(it, box, seed = 1) }
+        val translations = HashMap<String, String>()
+
+        fun shownBoxes() = tracker.shown.map { it.box }
+        fun frame() = withOverlays(screen, shownBoxes())
+
+        // 第一次看到：還不確定是不是穩定的文字，先不翻
+        var f = frame()
+        assertFalse(tracker.checkShown { crop(f, it) })
+        assertTrue(tracker.needsOcr(thumb(f), w / factor))
+        tracker.onOcr(listOf(hello), thumb(f), w / factor)
+        assertFalse(tracker.place(translations))
+        assertEquals(emptyList<String>(), tracker.wanted(translations))
+
+        // 畫面沒有再動：確定要翻
+        tracker.onUnchanged()
+        assertFalse(tracker.place(translations))
+        assertEquals(listOf("こんにちは"), tracker.wanted(translations))
+
+        // 譯文回來了：貼上去
+        translations["こんにちは"] = "你好"
+        assertTrue(tracker.place(translations))
+        assertEquals(listOf("你好"), tracker.shown.map { it.translation })
+        assertEquals(emptyList<String>(), tracker.wanted(translations))
+
+        // 下一張畫面上多了我們的譯文：記下那一塊的樣子，而且不需要重新辨識
+        f = frame()
+        assertFalse(tracker.checkShown { crop(f, it) })
+        assertFalse(tracker.needsOcr(thumb(f), w / factor))
+        tracker.onUnchanged()
+        assertFalse(tracker.place(translations))
+        assertEquals(1, tracker.shown.size)
+
+        // 畫面不變時譯文一直留著
+        f = frame()
+        assertFalse(tracker.checkShown { crop(f, it) })
+        assertEquals(1, tracker.shown.size)
+
+        // 底下的對話換成下一句：把譯文拿掉
+        screen = blank().also { drawText(it, box, seed = 2) }
+        f = frame()
+        assertTrue(tracker.checkShown { crop(f, it) })
+        assertEquals(0, tracker.shown.size)
+
+        // 譯文消失後重新辨識、等穩定、再翻
+        f = frame()
+        assertFalse(tracker.checkShown { crop(f, it) })
+        assertTrue(tracker.needsOcr(thumb(f), w / factor))
+        tracker.onOcr(listOf(ScreenText(box, "ありがとう")), thumb(f), w / factor)
+        assertEquals(emptyList<String>(), tracker.wanted(translations))
+        tracker.onUnchanged()
+        assertEquals(listOf("ありがとう"), tracker.wanted(translations))
+    }
+
+    @Test
+    fun liveTrackerSkipsUnchangedTextAndCoveredBlocks() {
+        val tracker = ScreenLiveTracker(thumbFactor = factor, maxWanted = 2)
+        val small = ScreenText(Box(10, 10, 60, 20), "設定")
+        val big = ScreenText(Box(10, 100, 230, 160), "大きい文字")
+        val mid = ScreenText(Box(10, 200, 150, 230), "中くらい")
+        val screen = blank()
+        tracker.onOcr(listOf(small, big, mid), thumb(screen), w / factor)
+        tracker.onUnchanged()
+
+        // 一次只排幾塊，大的先翻
+        assertEquals(listOf("大きい文字", "中くらい"), tracker.wanted(emptyMap()))
+
+        // 譯文和原文一樣（手機介面本來就是中文）：不貼，也不再排隊
+        val translations = mapOf("設定" to "設定", "大きい文字" to "大字")
+        assertTrue(tracker.place(translations))
+        assertEquals(listOf("大きい文字"), tracker.shown.map { it.text })
+        assertEquals(listOf("中くらい"), tracker.wanted(translations))
+
+        // 辨識結果裡和已經貼上的譯文重疊的、和浮動按鈕重疊的都不要
+        val button = Box(200, 250, 240, 320)
+        tracker.onOcr(
+            listOf(ScreenText(Box(0, 120, 100, 150), "大字"), ScreenText(Box(190, 260, 235, 300), "譯"), mid),
+            thumb(screen), w / factor, extra = listOf(button),
+        )
+        assertEquals(listOf("中くらい"), tracker.candidates.map { it.text })
+
+        tracker.reset()
+        assertEquals(0, tracker.shown.size)
+        assertTrue(tracker.needsOcr(thumb(screen), w / factor))
+    }
+
+    // ── 文字排隊翻譯 ───────────────────────────────────────────────
+
+    @Test
+    fun blockTranslatorTranslatesInOrderAndRetriesFailures() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val calls = CopyOnWriteArrayList<String>()
+        val errors = CopyOnWriteArrayList<String>()
+        var failB = true
+        val tr = BlockTranslator(scope, Lang.JA, onError = { errors += it }) { text, from ->
+            calls += "${from.code}:$text"
+            if (text == "b" && failB) throw IllegalStateException("壞掉了")
+            text.uppercase()
+        }
+        try {
+            tr.want(listOf("a", "b", "c"))
+            withTimeout(5000) { tr.translations.first { it.size == 2 } }
+            assertEquals(mapOf("a" to "A", "c" to "C"), tr.translations.value)
+            assertEquals(listOf("ja:a", "ja:b", "ja:c"), calls.toList())
+            assertEquals(listOf("壞掉了"), errors.toList())
+
+            // 失敗的再試一次
+            failB = false
+            tr.retryFailed()
+            withTimeout(5000) { tr.translations.first { it.size == 3 } }
+            assertEquals("B", tr.translations.value["b"])
+
+            // 換方向：之前的結果清掉，用新的語言重翻
+            tr.setSource(Lang.ZH)
+            assertTrue(tr.translations.value.isEmpty())
+            tr.want(listOf("a"))
+            withTimeout(5000) { tr.translations.first { it.isNotEmpty() } }
+            assertEquals("zh:a", calls.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // ── 左上角的模型狀態提示 ────────────────────────────────────────
+
+    @Test
+    fun engineNoticeShowsLoadingSwitchingDoneAndErrors() {
+        val now = 100_000L
+        val idle = EngineNotices.of(LlmStatus.Idle, AsrStatus.Idle, now)
+        assertNull(idle)
+
+        val loading = EngineNotices.of(LlmStatus.Loading("Hy-MT3 1.8B", null, now - 2000), AsrStatus.Idle, now)!!
+        assertEquals(NoticeKind.LOADING, loading.kind)
+        assertEquals("載入翻譯模型中", loading.title)
+        assertEquals("Hy-MT3 1.8B", loading.detail)
+        assertEquals(now - 2000, loading.since)
+
+        val switching = EngineNotices.of(LlmStatus.Loading("PLaMo", "Hy-MT3 1.8B", now), AsrStatus.Idle, now)!!
+        assertEquals("切換翻譯模型中", switching.title)
+        assertEquals("Hy-MT3 1.8B → PLaMo", switching.detail)
+
+        val reload = EngineNotices.of(LlmStatus.Loading("PLaMo", "PLaMo", now), AsrStatus.Idle, now)!!
+        assertEquals("重新載入翻譯模型中", reload.title)
+
+        val asr = EngineNotices.of(LlmStatus.Ready("PLaMo", "", 1500, now - 60_000), AsrStatus.Loading("SenseVoice", now), now)!!
+        assertEquals("載入語音模型中", asr.title)
+
+        val both = EngineNotices.of(LlmStatus.Loading("PLaMo", null, now - 500), AsrStatus.Loading("SenseVoice", now), now)!!
+        assertEquals("載入模型中", both.title)
+        assertEquals(now - 500, both.since)
+
+        // 剛載入完成：提示幾秒後自己消失
+        val ready = LlmStatus.Ready("PLaMo", "", 3250, now - 1000)
+        val done = EngineNotices.of(ready, AsrStatus.Idle, now)!!
+        assertEquals(NoticeKind.DONE, done.kind)
+        assertEquals("PLaMo（3.2 秒）", done.detail)
+        assertNull(EngineNotices.of(ready, AsrStatus.Idle, now + EngineNotices.DONE_FLASH_MS))
+
+        // 載入失敗會一直顯示；只用雲端時不顯示本地翻譯模型的錯誤
+        val error = EngineNotices.of(LlmStatus.Error("無法載入 X"), AsrStatus.Idle, now)!!
+        assertEquals(NoticeKind.ERROR, error.kind)
+        assertNull(EngineNotices.of(LlmStatus.Error("無法載入 X"), AsrStatus.Idle, now, localInUse = false))
+        val asrError = EngineNotices.of(LlmStatus.Idle, AsrStatus.Error("無法載入 Y"), now, localInUse = false)!!
+        assertEquals("語音模型載入失敗", asrError.title)
+    }
+}

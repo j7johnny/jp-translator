@@ -1,0 +1,616 @@
+package tw.jptranslator.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings as AndroidSettings
+import android.util.Log
+import android.view.Display
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import tw.jptranslator.App
+import tw.jptranslator.R
+import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.ocr.OcrBlock
+import tw.jptranslator.engine.translate.BlockTranslator
+import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.engine.vision.Box
+import tw.jptranslator.engine.vision.ScreenLiveTracker
+import tw.jptranslator.engine.vision.ScreenText
+import tw.jptranslator.ui.MainActivity
+
+/** 螢幕翻譯服務的狀態，給 App 內的相機頁顯示。 */
+object ScreenTranslateBus {
+    internal val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    internal val _status = MutableStateFlow("")
+    val status: StateFlow<String> = _status.asStateFlow()
+
+    /** 螢幕上文字的語言（相機頁的「日→中／中→日」），服務執行中也可以改。 */
+    val source = MutableStateFlow(Lang.JA)
+}
+
+/**
+ * 螢幕畫面翻譯：擷取手機螢幕 → 文字辨識 → 翻譯 → 把譯文畫在其他 App 上面。
+ *
+ * 兩種方式（設定裡的 holdToTranslate，執行中可以切換）：
+ * - 即時翻譯：每隔一小段時間看一次螢幕，把譯文貼在原文的位置；畫面變了就拿掉重來。
+ * - 按住翻譯：按住浮動按鈕時暫停在當下的畫面並翻譯，放開就回到原本的畫面。
+ */
+class ScreenTranslateService : LifecycleService() {
+
+    private val g get() = App.graph
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var projection: MediaProjection? = null
+    private var capture: ScreenCapture? = null
+    private var windowContext: Context? = null
+    private var bubble: ScreenBubble? = null
+    private var liveWindow: ScreenOverlayWindow? = null
+    private var frozenWindow: ScreenOverlayWindow? = null
+    private var translator: BlockTranslator? = null
+
+    private var holdMode = false
+
+    // ── 即時翻譯（tracker 只在 worker 這條執行緒上讀寫）──
+    private val worker = Dispatchers.Default.limitedParallelism(1)
+    private val tracker = ScreenLiveTracker(thumbFactor = THUMB_FACTOR)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private var liveJob: Job? = null
+    private var paused = false
+
+    /** 上次更動螢幕上譯文的時間：要等它真的畫出來，下一張擷取到的畫面才會和我們的紀錄一致。 */
+    @Volatile
+    private var lastMutationAt = 0L
+
+    // ── 按住翻譯（都在主執行緒）──
+    private var holdJob: Job? = null
+    private var frozenBitmap: Bitmap? = null
+    private var holdBlocks: List<OcrBlock>? = null
+    private var bubbleDown = false
+    private var lastFrozenTouchAt = 0L
+
+    @Volatile
+    private var lastError: String? = null
+
+    private val maskPaint = Paint().apply { color = Color.rgb(128, 128, 128) }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        if (intent?.action != ACTION_START) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (capture != null) return START_NOT_STICKY
+
+        ScreenTranslateBus._status.value = ""
+        ensureChannel(this)
+        try {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+            )
+        } catch (e: Exception) {
+            return fail("無法啟動螢幕翻譯：${e.message}")
+        }
+        if (!AndroidSettings.canDrawOverlays(this)) {
+            return fail("需要先開啟「顯示在其他應用程式上層」權限，才能把譯文顯示在螢幕上")
+        }
+
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        val data = IntentCompat.getParcelableExtra(intent, EXTRA_DATA, Intent::class.java)
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        val p = data?.let { runCatching { mpm.getMediaProjection(resultCode, it) }.getOrNull() }
+            ?: return fail("沒有取得螢幕擷取授權")
+        p.registerCallback(
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopSelf()
+                }
+
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    reconfigure()
+                }
+            },
+            mainHandler,
+        )
+        projection = p
+
+        // 服務本身不是畫面元件，拿到的螢幕大小不一定會跟著旋轉更新；用專門給浮動視窗用的 Context
+        val wc = runCatching {
+            val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        }.getOrDefault(this)
+        windowContext = wc
+
+        val cap = ScreenCapture(p)
+        try {
+            val size = screenSize()
+            cap.start(size.width(), size.height(), wc.resources.configuration.densityDpi)
+        } catch (e: Exception) {
+            cap.close()
+            return fail("無法擷取螢幕畫面：${e.message}")
+        }
+        capture = cap
+
+        val tr = BlockTranslator(
+            lifecycleScope,
+            source = ScreenTranslateBus.source.value,
+            onError = { msg ->
+                lastError = msg
+                ScreenTranslateBus._status.value = msg
+            },
+        ) { text, from ->
+            g.translator.translate(text, from, from.other, purpose = Purpose.SCREEN).text
+        }
+        translator = tr
+
+        liveWindow = ScreenOverlayWindow(wc, passThrough = true)
+        frozenWindow = ScreenOverlayWindow(wc, passThrough = false) { onFrozenTouched() }
+        val b = ScreenBubble(
+            wc,
+            onHoldStart = { bubbleDown = true; startHold() },
+            onHoldEnd = { bubbleDown = false; endHold() },
+            onTap = ::togglePause,
+            onClose = { stopSelf() },
+        )
+        if (!b.show()) return fail("無法顯示浮動按鈕，請確認已開啟「顯示在其他應用程式上層」權限")
+        bubble = b
+
+        ScreenTranslateBus._running.value = true
+
+        lifecycleScope.launch {
+            g.settings.state.map { it.holdToTranslate }.distinctUntilChanged().collect { applyMode(it) }
+        }
+        lifecycleScope.launch {
+            ScreenTranslateBus.source.collect { lang ->
+                if (lang != tr.source) {
+                    tr.setSource(lang)
+                    endHold()
+                    restartLive()
+                }
+            }
+        }
+        lifecycleScope.launch {
+            tr.translations.collect {
+                wake.trySend(Unit)
+                if (frozenBitmap != null) renderHold()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun fail(message: String): Int {
+        ScreenTranslateBus._status.value = message
+        stopSelf()
+        return START_NOT_STICKY
+    }
+
+    private fun screenSize(): Rect =
+        (windowContext ?: this).getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+
+    // ── 模式切換 ───────────────────────────────────────────────
+
+    private fun applyMode(hold: Boolean) {
+        holdMode = hold
+        endHold()
+        paused = false
+        bubble?.setMode(hold)
+        bubble?.setPaused(false)
+        if (hold) stopLive() else startLive()
+        updateStatus()
+    }
+
+    private fun togglePause() {
+        if (holdMode) return
+        paused = !paused
+        bubble?.setPaused(paused)
+        if (paused) stopLive() else startLive()
+        updateStatus()
+    }
+
+    private fun updateStatus() {
+        ScreenTranslateBus._status.value = when {
+            holdMode -> "按住浮動按鈕「譯」：暫停畫面並翻譯；放開就回到原本的畫面"
+            paused -> "即時翻譯已暫停，點一下浮動按鈕「譯」繼續"
+            else -> "即時翻譯中：螢幕上的文字會自動翻譯，點一下浮動按鈕「譯」可以暫停"
+        }
+    }
+
+    /** 螢幕旋轉或大小改變：換成新的尺寸擷取，舊畫面上的譯文都不適用了。 */
+    private fun reconfigure() {
+        val cap = capture ?: return
+        val size = screenSize()
+        if (size.width() == cap.width && size.height() == cap.height) return
+        endHold()
+        cap.resize(size.width(), size.height(), (windowContext ?: this).resources.configuration.densityDpi)
+        bubble?.keepOnScreen()
+        restartLive()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 視窗的大小可能晚一點才更新，馬上檢查一次、稍後再檢查一次
+        reconfigure()
+        mainHandler.postDelayed(::reconfigure, 500)
+    }
+
+    // ── 即時翻譯 ───────────────────────────────────────────────
+
+    private fun startLive() {
+        if (liveJob != null || capture == null) return
+        liveWindow?.show()
+        liveJob = lifecycleScope.launch(worker) {
+            tracker.reset()
+            liveLoop()
+        }
+    }
+
+    private fun stopLive() {
+        liveJob?.cancel()
+        liveJob = null
+        liveWindow?.hide()
+        translator?.want(emptyList())
+    }
+
+    private fun restartLive() {
+        if (liveJob == null) return
+        stopLive()
+        startLive()
+    }
+
+    private suspend fun liveLoop() {
+        val cap = capture ?: return
+        val tr = translator ?: return
+        var lastSeq = -1L
+        var lastCycle = 0L
+        while (currentCoroutineContext().isActive) {
+            // 平常每隔一段時間看一次；有新的譯文回來時提早醒來貼上去
+            withTimeoutOrNull(LIVE_INTERVAL_MS) { wake.receive() }
+            (MIN_GAP_MS - (SystemClock.uptimeMillis() - lastCycle)).let { if (it > 0) delay(it) }
+            // 我們自己剛改過螢幕上的譯文：等它真的畫到螢幕上，才不會把自己的譯文當成原文
+            (SETTLE_MS - (SystemClock.uptimeMillis() - lastMutationAt)).let { if (it > 0) delay(it) }
+            lastCycle = SystemClock.uptimeMillis()
+
+            try {
+                val seq = cap.seq
+                val frame = if (seq != lastSeq) cap.snapshot() else null
+                if (frame != null) {
+                    lastSeq = seq
+                    if (!lookAt(frame, tr.source)) continue
+                } else {
+                    // 畫面沒有動：上次看到的文字都算穩定了
+                    tracker.onUnchanged()
+                }
+                val translations = tr.translations.value
+                if (tracker.place(translations)) pushLive()
+                tr.want(tracker.wanted(translations))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "即時翻譯這一輪失敗", e)
+            }
+        }
+    }
+
+    /**
+     * 處理一張新的螢幕畫面。回傳 false 代表這張畫面不能用（上面還蓋著剛拿掉的譯文），等下一輪。
+     */
+    private suspend fun lookAt(frame: Bitmap, source: Lang): Boolean {
+        if (tracker.checkShown { box -> crop(frame, box) }) {
+            frame.recycle()
+            pushLive()
+            return false
+        }
+        val extra = listOfNotNull(bubbleBox())
+        val (thumb, thumbWidth) = thumbnail(frame)
+        if (!tracker.needsOcr(thumb, thumbWidth, extra)) {
+            frame.recycle()
+            tracker.onUnchanged()
+            return true
+        }
+        mask(frame, tracker.masks(extra))
+        val width = frame.width
+        val height = frame.height
+        val blocks = try {
+            g.ocr.recognize(InputImage.fromBitmap(frame, 0), source)
+        } catch (e: CancellationException) {
+            // 辨識途中被取消：ML Kit 可能還在讀這張圖，不回收，交給 GC
+            throw e
+        } catch (e: Throwable) {
+            frame.recycle()
+            throw e
+        }
+        frame.recycle()
+        val texts = blocks.filter { wantsTranslation(it, source) }
+            .map { ScreenText(drawBox(it.box, width, height), it.text) }
+        tracker.onOcr(texts, thumb, thumbWidth, extra)
+        return true
+    }
+
+    /** 把目前該顯示的譯文畫到螢幕上。 */
+    private suspend fun pushLive() {
+        val items = tracker.shown.map { OverlayItem(it.box.toRect(), it.translation) }
+        withContext(Dispatchers.Main) { liveWindow?.takeIf { it.attached }?.view?.setContent(null, items) }
+        lastMutationAt = SystemClock.uptimeMillis()
+    }
+
+    // ── 按住翻譯 ───────────────────────────────────────────────
+
+    private fun startHold() {
+        if (!holdMode || frozenBitmap != null) return
+        reconfigure()
+        val cap = capture ?: return
+        val tr = translator ?: return
+        val win = frozenWindow ?: return
+        val frame = cap.snapshot()
+        if (frame == null) {
+            Toast.makeText(this, "還沒有取得螢幕畫面，請稍後再按一次", Toast.LENGTH_SHORT).show()
+            return
+        }
+        frozenBitmap = frame
+        holdBlocks = null
+        lastError = null
+        win.view.setContent(frame, emptyList(), "辨識文字中…")
+        if (!win.show()) {
+            endHold()
+            return
+        }
+        val source = tr.source
+        val button = bubbleBox()
+        holdJob = lifecycleScope.launch {
+            try {
+                val blocks = withContext(Dispatchers.Default) {
+                    // 辨識用的複本要把浮動按鈕遮掉，免得按鈕上的字也被當成畫面上的文字
+                    val copy = frame.copy(Bitmap.Config.ARGB_8888, true)
+                    mask(copy, listOfNotNull(button))
+                    g.ocr.recognize(InputImage.fromBitmap(copy, 0), source).also { copy.recycle() }
+                }
+                // 由上而下、由左而右翻譯
+                val sorted = blocks.filter { wantsTranslation(it, source) }
+                    .sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
+                holdBlocks = sorted
+                tr.want(sorted.map { it.text })
+                renderHold()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                holdBlocks = emptyList()
+                lastError = "文字辨識失敗：${e.message}"
+                renderHold()
+            }
+            // 保險：萬一沒有收到「放開」的事件，過一段時間自動回到原本的畫面
+            delay(HOLD_MAX_MS)
+            endHold()
+        }
+    }
+
+    private fun renderHold() {
+        val frame = frozenBitmap ?: return
+        val blocks = holdBlocks
+        val translations = translator?.translations?.value.orEmpty()
+        val items = blocks.orEmpty().mapNotNull { b ->
+            translations[b.text]?.let { OverlayItem(drawBox(b.box, frame.width, frame.height).toRect(), it) }
+        }
+        val error = lastError
+        val hint = when {
+            blocks == null -> "辨識文字中…"
+            blocks.isEmpty() -> error ?: "沒有找到可以翻譯的文字"
+            items.size == blocks.size -> "翻譯完成，放開按鈕回到畫面"
+            error != null -> "已翻譯 ${items.size}/${blocks.size}（$error）"
+            else -> "翻譯中 ${items.size}/${blocks.size}…"
+        }
+        frozenWindow?.view?.setContent(frame, items, hint)
+    }
+
+    /**
+     * 暫停畫面正常是放開按鈕時關掉。保險：萬一沒收到「放開」，點一下畫面也能關；
+     * 如果系統還認為按鈕被按著（可能是另一隻手指碰到畫面，也可能是漏掉了放開的事件），連點兩下才關。
+     */
+    private fun onFrozenTouched() {
+        val now = SystemClock.uptimeMillis()
+        if (!bubbleDown || now - lastFrozenTouchAt < DOUBLE_TAP_MS) {
+            bubbleDown = false
+            endHold()
+        }
+        lastFrozenTouchAt = now
+    }
+
+    private fun endHold() {
+        holdJob?.cancel()
+        holdJob = null
+        val frame = frozenBitmap ?: return
+        frozenBitmap = null
+        holdBlocks = null
+        frozenWindow?.hide()
+        frame.recycle()
+        translator?.want(emptyList())
+    }
+
+    // ── 影像處理的小工具 ─────────────────────────────────────────
+
+    /** 這塊文字要不要翻：要有日文或中文字（英數、時間、電量之類的不翻）。 */
+    private fun wantsTranslation(block: OcrBlock, source: Lang): Boolean {
+        if (!block.translatable) return false
+        return when (source) {
+            Lang.JA -> JA_OR_HAN.containsMatchIn(block.text)
+            else -> HAN.containsMatchIn(block.text)
+        }
+    }
+
+    /** 譯文實際畫出來的框：太小的字放大一點才看得到，並限制在畫面裡。 */
+    private fun drawBox(r: Rect, width: Int, height: Int): Box =
+        Box(r.left, r.top, maxOf(r.right, r.left + MIN_BOX_W), maxOf(r.bottom, r.top + MIN_BOX_H))
+            .clip(width, height)
+
+    private fun bubbleBox(): Box? =
+        bubble?.bounds?.takeIf { !it.isEmpty }?.let { Box(it.left, it.top, it.right, it.bottom).inflate(6) }
+
+    /** 取出畫面上某一塊的像素（大塊的只取四分之一，省記憶體）。 */
+    private fun crop(frame: Bitmap, box: Box): IntArray {
+        val c = box.clip(frame.width, frame.height)
+        if (c.isEmpty) return IntArray(0)
+        val w = c.width
+        val h = c.height
+        val px = IntArray(w * h)
+        frame.getPixels(px, 0, w, c.left, c.top, w, h)
+        if (px.size <= MAX_REF_PIXELS) return px
+        val sw = (w + 1) / 2
+        val sh = (h + 1) / 2
+        val out = IntArray(sw * sh)
+        for (y in 0 until sh) {
+            val row = y * 2 * w
+            for (x in 0 until sw) out[y * sw + x] = px[row + x * 2]
+        }
+        return out
+    }
+
+    /** 整張畫面的縮圖（每 [THUMB_FACTOR] 個像素取一個）。 */
+    private fun thumbnail(frame: Bitmap): Pair<IntArray, Int> {
+        val w = (frame.width / THUMB_FACTOR).coerceAtLeast(1)
+        val h = (frame.height / THUMB_FACTOR).coerceAtLeast(1)
+        val small = Bitmap.createScaledBitmap(frame, w, h, false)
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (small !== frame) small.recycle()
+        return px to w
+    }
+
+    /** 把我們自己蓋住的地方塗掉，辨識時才不會讀到自己的譯文。 */
+    private fun mask(frame: Bitmap, boxes: List<Box>) {
+        if (boxes.isEmpty()) return
+        val canvas = Canvas(frame)
+        for (b in boxes) {
+            canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), maskPaint)
+        }
+    }
+
+    private fun Box.toRect() = Rect(left, top, right, bottom)
+
+    // ── 服務的生命週期 ───────────────────────────────────────────
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        liveJob?.cancel()
+        liveJob = null
+        endHold()
+        liveWindow?.hide()
+        frozenWindow?.hide()
+        bubble?.remove()
+        bubble = null
+        capture?.close()
+        capture = null
+        runCatching { projection?.stop() }
+        projection = null
+        ScreenTranslateBus._running.value = false
+        // 正常執行過才清掉說明文字；啟動失敗的原因要留在畫面上給使用者看
+        if (translator != null) ScreenTranslateBus._status.value = ""
+        super.onDestroy()
+    }
+
+    private fun buildNotification(): Notification {
+        val open = PendingIntent.getActivity(
+            this, 10, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "camera"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stop = PendingIntent.getService(
+            this, 11, Intent(this, ScreenTranslateService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("螢幕翻譯已開啟")
+            .setContentText("用畫面上的浮動按鈕「譯」操作；按 ✕ 或這裡的「停止」關閉")
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(0, "停止", stop)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "ScreenTranslate"
+        const val ACTION_START = "tw.jptranslator.screen.START"
+        const val ACTION_STOP = "tw.jptranslator.screen.STOP"
+        const val EXTRA_RESULT_CODE = "resultCode"
+        const val EXTRA_DATA = "data"
+        private const val CHANNEL_ID = "screen-translate"
+        private const val NOTIFICATION_ID = 2003
+
+        /** 即時翻譯多久看一次螢幕。 */
+        private const val LIVE_INTERVAL_MS = 700L
+        private const val MIN_GAP_MS = 250L
+
+        /** 改動螢幕上的譯文後，等多久才相信擷取到的畫面已經包含這次改動。 */
+        private const val SETTLE_MS = 200L
+
+        /** 按住翻譯最久暫停多久（保險用）。 */
+        private const val HOLD_MAX_MS = 3 * 60_000L
+        private const val DOUBLE_TAP_MS = 600L
+        private const val THUMB_FACTOR = 4
+        private const val MAX_REF_PIXELS = 160_000
+        private const val MIN_BOX_W = 24
+        private const val MIN_BOX_H = 16
+
+        private val HAN = Regex("\\p{IsHan}")
+        private val JA_OR_HAN = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}]")
+
+        fun start(context: Context, resultCode: Int, data: Intent) {
+            val intent = Intent(context, ScreenTranslateService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_RESULT_CODE, resultCode)
+                .putExtra(EXTRA_DATA, data)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, ScreenTranslateService::class.java).setAction(ACTION_STOP))
+        }
+
+        private fun ensureChannel(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "螢幕翻譯", NotificationManager.IMPORTANCE_LOW),
+                )
+            }
+        }
+    }
+}

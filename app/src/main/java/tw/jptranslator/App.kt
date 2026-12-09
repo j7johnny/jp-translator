@@ -5,7 +5,13 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
@@ -21,6 +27,7 @@ import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.tts.Speaker
+import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelManager
 
 class App : Application() {
@@ -61,21 +68,68 @@ class AppGraph(val app: Application) {
     fun warmUp() {
         scope.launch { openCC.warmUp() }
         scope.launch { preloadModels() }
+        watchModelSelection()
     }
 
     suspend fun preloadModels() {
-        val s = settings.current
-        if (s.engineMode == EngineMode.CLOUD_ONLY) return
+        if (settings.current.engineMode == EngineMode.CLOUD_ONLY) return
         // 上次是在載入或使用模型時被關掉的：這次先不自動載入，避免一開 App 就又閃退
         if (NativeGuard.interrupted.isNotEmpty()) {
             Log.w("App", "上次在「${NativeGuard.interrupted.joinToString()}」時被關閉，略過預先載入")
             return
         }
-        translator.localModel()?.let { spec ->
-            runCatching {
-                llm.ensureLoaded(models.primaryFile(spec), spec.name, s.llmContext, s.llmThreads)
-            }.onFailure { Log.w("App", "預載翻譯模型失敗：${it.message}") }
-        }
+        loadSelectedLlm()
         asr.warmUp(null)
+    }
+
+    /** 載入目前選用的本地翻譯模型（已經載入就什麼都不做）。 */
+    private suspend fun loadSelectedLlm() {
+        val s = settings.current
+        val spec = translator.localModel() ?: return
+        runCatching {
+            llm.ensureLoaded(models.primaryFile(spec), spec.name, s.llmContext, s.llmThreads)
+        }.onFailure { Log.w("App", "預載翻譯模型失敗：${it.message}") }
+    }
+
+    /**
+     * 使用者換了模型、下載好新模型或改了執行緒設定時，馬上在背景載入，
+     * 畫面左上角立刻看得到「切換中／載入中」，而不是等到下一次翻譯才卡住。
+     */
+    @OptIn(FlowPreview::class)
+    private fun watchModelSelection() {
+        // 上次是在原生步驟中被關掉的：這次都等到真的要用時才載入（同 preloadModels）
+        if (NativeGuard.interrupted.isNotEmpty()) return
+        // 下載進度會一直更新 states，只在「已安裝的模型」有變時才重新檢查
+        val installed = models.states
+            .map { st -> st.filterValues { it is InstallState.Installed }.keys }
+            .distinctUntilChanged()
+
+        scope.launch {
+            combine(settings.state, installed) { s, _ ->
+                if (s.engineMode == EngineMode.CLOUD_ONLY) null
+                else translator.localModel()?.let { Triple(it.id, s.llmContext, s.llmThreads) }
+            }
+                .distinctUntilChanged()
+                .drop(1) // 啟動時那一次由 preloadModels() 處理
+                .debounce(600) // 拉動執行緒數的滑桿時不要每一格都重新載入
+                .collect { if (it != null) loadSelectedLlm() }
+        }
+
+        scope.launch {
+            var previous: Triple<String?, String?, Int>? = null
+            combine(settings.state, installed) { s, _ ->
+                Triple(asr.modelFor(Lang.JA)?.id, asr.modelFor(Lang.ZH)?.id, s.asrThreads)
+            }
+                .distinctUntilChanged()
+                .debounce(600)
+                .collect { now ->
+                    val old = previous
+                    previous = now
+                    if (old == null) return@collect // 啟動時那一次由 preloadModels() 處理
+                    val threadsChanged = now.third != old.third
+                    if (now.first != null && (threadsChanged || now.first != old.first)) asr.warmUp(Lang.JA)
+                    if (now.second != null && (threadsChanged || now.second != old.second)) asr.warmUp(Lang.ZH)
+                }
+        }
     }
 }

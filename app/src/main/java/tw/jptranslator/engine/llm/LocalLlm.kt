@@ -24,8 +24,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** 本地 LLM 的狀態，給 UI 顯示用。 */
 sealed interface LlmStatus {
     data object Idle : LlmStatus
-    data class Loading(val name: String) : LlmStatus
-    data class Ready(val name: String, val info: String) : LlmStatus
+
+    /**
+     * 正在載入 [name]。[previous] 是原本在記憶體裡的模型：
+     * null = 原本沒有載入任何模型；和 [name] 相同 = 同一個模型因為設定改變而重新載入；
+     * 其他 = 從 [previous] 切換過來。[since] 是開始的時間（毫秒）。
+     */
+    data class Loading(val name: String, val previous: String? = null, val since: Long = 0) : LlmStatus
+
+    /** [loadMs] 是載入花的時間，[at] 是載入完成的時間（毫秒）。 */
+    data class Ready(val name: String, val info: String, val loadMs: Long = 0, val at: Long = 0) : LlmStatus
     data class Error(val message: String) : LlmStatus
 }
 
@@ -62,10 +70,18 @@ class LocalLlm(private val context: Context) {
         val key = "${file.path}|$nCtx|$nThreads"
         if (handle != 0L && loadedKey == key) return@withContext
         ensureNative()
-        unloadLocked()
-        if (!file.exists()) throw LlmException("找不到模型檔：${file.name}")
-        _status.value = LlmStatus.Loading(displayName)
+        // 先公布「載入中／切換中」再卸載舊模型：釋放幾 GB 的記憶體也要時間，這段期間畫面上就要看得到
         val t0 = System.currentTimeMillis()
+        _status.value = LlmStatus.Loading(displayName, loadedName.takeIf { handle != 0L }, t0)
+        if (handle != 0L) {
+            LlamaNative.nativeFree(handle)
+            handle = 0L
+            loadedKey = null
+        }
+        if (!file.exists()) {
+            _status.value = LlmStatus.Error("找不到模型檔：${file.name}")
+            throw LlmException("找不到模型檔：${file.name}")
+        }
         val h = NativeGuard.step("llm", "載入翻譯模型 $displayName") {
             LlamaNative.nativeLoad(file.path, nCtx, nThreads)
         }
@@ -77,8 +93,9 @@ class LocalLlm(private val context: Context) {
         loadedKey = key
         loadedName = displayName
         val info = LlamaNative.nativeModelInfo(h)?.toString(Charsets.UTF_8).orEmpty()
-        Log.i(TAG, "載入 $displayName 花了 ${System.currentTimeMillis() - t0} ms：$info")
-        _status.value = LlmStatus.Ready(displayName, info)
+        val now = System.currentTimeMillis()
+        Log.i(TAG, "載入 $displayName 花了 ${now - t0} ms：$info")
+        _status.value = LlmStatus.Ready(displayName, info, now - t0, now)
     }
 
     suspend fun unload() = withContext(dispatcher) { unloadLocked() }

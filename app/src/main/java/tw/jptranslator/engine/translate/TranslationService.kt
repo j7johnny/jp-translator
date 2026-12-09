@@ -41,7 +41,7 @@ class TranslationService(
     private val cloud: CloudService,
     private val openCC: OpenCC,
 ) {
-    /** 相機會反覆看到同樣的文字，翻過的直接拿快取。 */
+    /** 相機與螢幕翻譯會反覆看到同樣的文字，翻過的直接拿快取。 */
     private val cache = LruCache<String, Translation>(500)
 
     fun cached(text: String, from: Lang, to: Lang): Translation? = cache.get(key(text, from, to))
@@ -69,7 +69,7 @@ class TranslationService(
         to: Lang,
         contextLines: List<ContextLine> = emptyList(),
         purpose: Purpose = Purpose.CONVERSATION,
-        useCache: Boolean = purpose == Purpose.SIGN,
+        useCache: Boolean = purpose == Purpose.SIGN || purpose == Purpose.SCREEN,
         onPartial: (String) -> Unit = {},
     ): Translation {
         val input = text.trim()
@@ -105,7 +105,7 @@ class TranslationService(
                     translateCloud(input, from, to, contextLines, purpose, onPartial)
                 }
                 if (result.text.isNotBlank()) {
-                    if (useCache || purpose == Purpose.SIGN) cache.put(key(input, from, to), result)
+                    if (useCache) cache.put(key(input, from, to), result)
                     return result
                 }
             } catch (e: CancellationException) {

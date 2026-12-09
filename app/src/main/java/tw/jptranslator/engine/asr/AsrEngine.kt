@@ -37,6 +37,14 @@ object AudioFormat {
 
 class AsrException(message: String) : Exception(message)
 
+/** 本地語音辨識模型的狀態，給 UI 顯示用（時間都是毫秒）。 */
+sealed interface AsrStatus {
+    data object Idle : AsrStatus
+    data class Loading(val name: String, val since: Long = 0) : AsrStatus
+    data class Ready(val name: String, val loadMs: Long = 0, val at: Long = 0) : AsrStatus
+    data class Error(val message: String) : AsrStatus
+}
+
 data class AsrResult(
     val text: String,
     /** 辨識出的語言；模型無法判斷時用呼叫端指定的語言或用文字猜。 */
@@ -65,9 +73,9 @@ class AsrEngine(
     /** [configLang] 是目前設定裡的語言（SenseVoice、Whisper 的語言寫在設定裡，換語言要 setConfig）。 */
     private class Loaded(val spec: ModelSpec, val recognizer: OfflineRecognizer, var configLang: String)
 
-    private val _loading = MutableStateFlow<String?>(null)
-    /** 正在載入的模型名稱（UI 顯示「載入中」用）。 */
-    val loading: StateFlow<String?> = _loading.asStateFlow()
+    private val _status = MutableStateFlow<AsrStatus>(AsrStatus.Idle)
+    /** 最近一次載入辨識模型的狀態（UI 顯示「載入中」用）。 */
+    val status: StateFlow<AsrStatus> = _status.asStateFlow()
 
     /**
      * 選擇適合的辨識模型。[lang] 為 null 代表要自動判斷語言，此時必須用能辨識兩種語言的模型。
@@ -208,9 +216,9 @@ class AsrEngine(
             val eldest = recognizers.keys.first()
             recognizers.remove(eldest)?.recognizer?.release()
         }
-        _loading.value = spec.name
+        val t0 = System.currentTimeMillis()
+        _status.value = AsrStatus.Loading(spec.name, t0)
         try {
-            val t0 = System.currentTimeMillis()
             val config = buildConfig(spec, threads)
             val rec = try {
                 NativeGuard.step("asr", "載入語音模型 ${spec.name}") {
@@ -223,13 +231,16 @@ class AsrEngine(
                 Log.e(TAG, "載入 ${spec.name} 失敗", t)
                 throw AsrException("無法載入 ${spec.name}（${t.javaClass.simpleName}: ${t.message}）")
             }
-            Log.i(TAG, "載入 ${spec.name} 花了 ${System.currentTimeMillis() - t0} ms")
+            val now = System.currentTimeMillis()
+            Log.i(TAG, "載入 ${spec.name} 花了 ${now - t0} ms")
             // buildConfig 一律從自動判斷語言開始
             val loaded = Loaded(spec, rec, configLang = "")
             recognizers[key] = loaded
+            _status.value = AsrStatus.Ready(spec.name, now - t0, now)
             return loaded
-        } finally {
-            _loading.value = null
+        } catch (e: Throwable) {
+            _status.value = AsrStatus.Error(e.message ?: "無法載入 ${spec.name}")
+            throw e
         }
     }
 
@@ -305,6 +316,7 @@ class AsrEngine(
     suspend fun releaseAll() = withContext(dispatcher) {
         recognizers.values.forEach { it.recognizer.release() }
         recognizers.clear()
+        _status.value = AsrStatus.Idle
     }
 
     companion object {

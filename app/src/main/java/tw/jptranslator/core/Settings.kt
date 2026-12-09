@@ -49,6 +49,12 @@ data class Settings(
     val subtitleFontSp: Int = 22,
     val subtitleShowOriginal: Boolean = true,
     val subtitleOpacity: Float = 0.75f,
+
+    /**
+     * 相機與螢幕翻譯的方式：false = 即時（畫面上的文字自動翻譯），
+     * true = 按住按鈕才暫停畫面並翻譯，放開就回到即時畫面。
+     */
+    val holdToTranslate: Boolean = false,
 ) {
     fun cloudKey(p: CloudProvider = cloudProvider): String = cloudKeys[p].orEmpty()
 
@@ -128,6 +134,7 @@ class SettingsStore(context: Context) {
             subtitleFontSp = prefs.getInt("subtitleFontSp", d.subtitleFontSp),
             subtitleShowOriginal = prefs.getBoolean("subtitleShowOriginal", d.subtitleShowOriginal),
             subtitleOpacity = prefs.getFloat("subtitleOpacity", d.subtitleOpacity),
+            holdToTranslate = prefs.getBoolean("holdToTranslate", d.holdToTranslate),
         )
     }
 
@@ -158,6 +165,7 @@ class SettingsStore(context: Context) {
             .putInt("subtitleFontSp", s.subtitleFontSp)
             .putBoolean("subtitleShowOriginal", s.subtitleShowOriginal)
             .putFloat("subtitleOpacity", s.subtitleOpacity)
+            .putBoolean("holdToTranslate", s.holdToTranslate)
             .apply()
     }
 }

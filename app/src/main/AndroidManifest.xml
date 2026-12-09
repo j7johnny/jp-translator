@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 影音字幕：浮在其他 App 上面的字幕視窗 -->
+    <!-- 影音字幕、螢幕翻譯：浮在其他 App 上面的字幕視窗與譯文 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -55,6 +55,12 @@
             android:name=".service.SubtitleService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
+
+        <!-- 螢幕畫面翻譯：擷取螢幕並把譯文顯示在其他 App 上面 -->
+        <service
+            android:name=".service.ScreenTranslateService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <service
             android:name=".models.DownloadService"
