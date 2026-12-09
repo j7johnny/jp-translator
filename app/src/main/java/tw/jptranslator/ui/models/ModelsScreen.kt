@@ -3,6 +3,9 @@ package tw.jptranslator.ui.models
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -26,8 +30,7 @@ import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,11 +62,11 @@ import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager.Companion.formatBytes
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
-import tw.jptranslator.ui.common.EngineStatusBar
 import tw.jptranslator.ui.common.Pill
 
+/** 模型管理。[kind]：這一頁列出翻譯模型還是語音辨識模型。 */
 @Composable
-fun ModelsScreen() {
+fun ModelsScreen(kind: ModelKind) {
     val context = LocalContext.current
     val g = App.graph
     val scope = rememberCoroutineScope()
@@ -97,26 +101,21 @@ fun ModelsScreen() {
 
     val currentLlm = remember(settings, states) { g.translator.localModel() }
 
-    Column(Modifier.fillMaxSize()) {
-        // 換模型後馬上看得到「切換中／載入中／已就緒」
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            EngineStatusBar()
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                (if (kind == ModelKind.LLM) "選一個當本地翻譯引擎，可以下載多個隨時切換。" else "日文、中文可以分別指定要用哪個模型。") +
+                    "下載後完全離線可用。手機剩餘空間：${formatBytes(free)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Text("模型", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    "模型下載到手機後，翻譯與語音辨識都可以完全離線使用。手機剩餘空間：${formatBytes(free)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
 
-            item { SectionTitle("翻譯模型（llama.cpp）", "選一個作為本地翻譯引擎；可以下載多個隨時切換。") }
+        if (kind == ModelKind.LLM) {
             if (llmStatus is LlmStatus.Ready || llmStatus is LlmStatus.Error) {
                 item {
                     val text = when (val s = llmStatus) {
@@ -131,6 +130,7 @@ fun ModelsScreen() {
                 ModelCard(
                     spec = spec,
                     state = states[spec.id] ?: InstallState.NotInstalled,
+                    inUse = spec.id == currentLlm?.id,
                     selectedContent = {
                         if (spec.id == currentLlm?.id) {
                             SelectedBadge("使用中")
@@ -153,37 +153,42 @@ fun ModelsScreen() {
                 )
             }
             item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("匯入自己的 GGUF 模型", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "可以從 Hugging Face 下載任何 llama.cpp 支援的 GGUF（建議 Q4_K_M，4B 以下），放到手機後從這裡匯入。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        val p = importProgress
-                        if (p != null) {
-                            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
-                            Text("複製中 ${(p * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                        } else {
-                            OutlinedButton(onClick = { importer.launch(arrayOf("*/*")) }) {
-                                Icon(Icons.Outlined.FileOpen, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("選擇 .gguf 檔案")
-                            }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.large)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(16.dp),
+                ) {
+                    Text("匯入自己的 GGUF 模型", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "可以從 Hugging Face 下載任何 llama.cpp 支援的 GGUF（建議 Q4_K_M，4B 以下），放到手機後從這裡匯入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val p = importProgress
+                    if (p != null) {
+                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                        Text("複製中 ${(p * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    } else {
+                        OutlinedButton(onClick = { importer.launch(arrayOf("*/*")) }) {
+                            Icon(Icons.Outlined.FileOpen, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("選擇 .gguf 檔案")
                         }
                     }
                 }
             }
-
-            item { SectionTitle("語音辨識模型（sherpa-onnx）", "可以分別指定日文、中文要用哪個模型。") }
+        } else {
             items(models.filter { it.kind == ModelKind.ASR }, key = { it.id }) { spec ->
                 ModelCard(
                     spec = spec,
                     state = states[spec.id] ?: InstallState.NotInstalled,
+                    inUse = settings.asrJaModelId == spec.id || settings.asrZhModelId == spec.id,
                     selectedContent = {
                         Text("用來辨識：", style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (Lang.JA in spec.languages) {
                                 Pill("日文", settings.asrJaModelId == spec.id, { g.settings.update { it.copy(asrJaModelId = spec.id) } })
@@ -198,13 +203,13 @@ fun ModelsScreen() {
                     onDelete = { confirmDelete = spec },
                 )
             }
-            item {
-                Text(
-                    "模型來源：Hugging Face（騰訊 HY-MT、阿里 Qwen、Google TranslateGemma、k2-fsa sherpa-onnx）。各模型依其授權條款使用。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-            }
+        }
+        item {
+            Text(
+                "模型來源：Hugging Face（騰訊 HY-MT、阿里 Qwen、Google TranslateGemma、k2-fsa sherpa-onnx）。各模型依其授權條款使用。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
         }
     }
 
@@ -230,14 +235,6 @@ fun ModelsScreen() {
 }
 
 @Composable
-private fun SectionTitle(title: String, subtitle: String) {
-    Column(Modifier.padding(top = 8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
 private fun SelectedBadge(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
@@ -250,60 +247,68 @@ private fun SelectedBadge(text: String) {
 private fun ModelCard(
     spec: ModelSpec,
     state: InstallState,
+    inUse: Boolean,
     selectedContent: @Composable () -> Unit,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = if (spec.recommended) {
-            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-        } else {
-            CardDefaults.cardColors()
-        },
+    val scheme = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.large
+    val using = inUse && state == InstallState.Installed
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (using) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainerLow)
+            .border(BorderStroke(if (using) 2.dp else 1.dp, if (using) scheme.primary else scheme.outlineVariant), shape)
+            .padding(16.dp),
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(spec.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (spec.recommended) {
-                    Icon(Icons.Outlined.Star, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                    Text("推薦", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(spec.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (spec.recommended) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(scheme.tertiaryContainer).padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Star, null, tint = scheme.onTertiaryContainer, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("推薦", style = MaterialTheme.typography.labelMedium, color = scheme.onTertiaryContainer)
                 }
             }
-            Text(
-                "${formatBytes(spec.totalBytes)}・" + spec.languages.joinToString("、") { it.label },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.outline,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(spec.description, style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(10.dp))
-            when (state) {
-                InstallState.NotInstalled -> Button(onClick = onDownload) {
-                    Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("下載")
+        }
+        Text(
+            "${formatBytes(spec.totalBytes)}・" + spec.languages.joinToString("、") { it.label },
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.outline,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(spec.description, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        when (state) {
+            InstallState.NotInstalled -> FilledTonalButton(onClick = onDownload) {
+                Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("下載")
+            }
+            is InstallState.Downloading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
+                    Text(
+                        "${formatBytes(state.downloaded)} / ${formatBytes(state.total)}（${(state.fraction * 100).toInt()}%）",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
-                is InstallState.Downloading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
-                        Text(
-                            "${formatBytes(state.downloaded)} / ${formatBytes(state.total)}（${(state.fraction * 100).toInt()}%）",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    IconButton(onClick = onCancel) { Icon(Icons.Outlined.Close, "取消下載") }
-                }
-                is InstallState.Failed -> Column {
-                    Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(4.dp))
-                    Button(onClick = onDownload) { Text("重試（會從中斷處繼續）") }
-                }
-                InstallState.Installed -> Row(verticalAlignment = Alignment.Bottom) {
-                    Column(Modifier.weight(1f)) { selectedContent() }
-                    IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "刪除") }
-                }
+                IconButton(onClick = onCancel) { Icon(Icons.Outlined.Close, "取消下載") }
+            }
+            is InstallState.Failed -> Column {
+                Text(state.message, color = scheme.error, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                Button(onClick = onDownload) { Text("重試（會從中斷處繼續）") }
+            }
+            InstallState.Installed -> Row(verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) { selectedContent() }
+                IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "刪除", tint = scheme.onSurfaceVariant) }
             }
         }
     }

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 在桌面長按 App 圖示出現的捷徑。「start」：打開分頁後直接開始；「tab」：只打開分頁。 -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_screen"
+        android:shortcutId="start_screen"
+        android:shortcutShortLabel="@string/shortcut_screen">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="tw.jptranslator.ui.MainActivity"
+            android:targetPackage="tw.jptranslator">
+            <extra
+                android:name="start"
+                android:value="screen" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_subtitles"
+        android:shortcutId="start_subtitles"
+        android:shortcutShortLabel="@string/shortcut_subtitles">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="tw.jptranslator.ui.MainActivity"
+            android:targetPackage="tw.jptranslator">
+            <extra
+                android:name="start"
+                android:value="subtitles" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_camera"
+        android:shortcutId="tab_camera"
+        android:shortcutShortLabel="@string/shortcut_camera">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="tw.jptranslator.ui.MainActivity"
+            android:targetPackage="tw.jptranslator">
+            <extra
+                android:name="tab"
+                android:value="camera" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_conversation"
+        android:shortcutId="tab_conversation"
+        android:shortcutShortLabel="@string/shortcut_conversation">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="tw.jptranslator.ui.MainActivity"
+            android:targetPackage="tw.jptranslator">
+            <extra
+                android:name="tab"
+                android:value="conversation" />
+        </intent>
+    </shortcut>
+</shortcuts>

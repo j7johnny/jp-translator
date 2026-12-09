@@ -203,6 +203,8 @@ class ScreenTranslateService : LifecycleService() {
             onHoldStart = { bubbleDown = true; startHold() },
             onHoldEnd = { bubbleDown = false; endHold() },
             onTap = ::togglePause,
+            // 設定一改，下面觀察 holdToTranslate 的地方就會套用新模式
+            onSwitchMode = { g.settings.update { it.copy(holdToTranslate = !it.holdToTranslate) } },
             onClose = { stopSelf() },
         )
         if (!b.show()) return fail("無法顯示浮動按鈕，請確認已開啟「顯示在其他應用程式上層」權限")
@@ -278,7 +280,7 @@ class ScreenTranslateService : LifecycleService() {
     private fun updateStatus() {
         ScreenTranslateBus._status.value = when {
             holdMode -> "按住浮動按鈕「譯」：暫停畫面並翻譯；放開就回到原本的畫面"
-            paused -> "即時翻譯已暫停，點一下浮動按鈕「譯」繼續"
+            paused -> "即時翻譯已暫停，點一下浮動按鈕繼續"
             else -> "即時翻譯中：螢幕上的文字會自動翻譯，點一下浮動按鈕「譯」可以暫停"
         }
     }
@@ -628,7 +630,7 @@ class ScreenTranslateService : LifecycleService() {
 
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(
-            this, 10, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "camera"),
+            this, 10, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "screen"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getService(

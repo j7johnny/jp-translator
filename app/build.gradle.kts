@@ -7,6 +7,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// 畫面截圖檢查（選用，開發介面時用）：
+//   ./gradlew :app:testDebugUnitTest -PvisualCheck --tests '*VisualCheck*'
+// 會把各個畫面畫成 PNG 放在 app/build/visual/。平常建置與 CI 不會用到這些相依套件。
+val visualCheck = providers.gradleProperty("visualCheck").isPresent
+
 // 發行版簽章（選用）：在專案根目錄的 keystore.properties 填 storeFile、storePassword、keyAlias、keyPassword
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -109,6 +114,11 @@ android {
         // 模型與字典不要再壓縮，讀取比較快
         noCompress += listOf("onnx", "txt")
     }
+
+    if (visualCheck) {
+        sourceSets["test"].java.srcDir("src/visualTest/java")
+        testOptions.unitTests.isIncludeAndroidResources = true
+    }
 }
 
 kotlin {
@@ -121,6 +131,7 @@ kotlin {
 tasks.withType<Test>().configureEach {
     inputs.files(fileTree("src/main/jniLibs"), rootProject.file("scripts/fetch-native-deps.sh"))
         .withPropertyName("nativeLibs")
+    if (visualCheck) systemProperty("roborazzi.test.record", "true")
 }
 
 dependencies {
@@ -131,6 +142,14 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    if (visualCheck) {
+        testImplementation("org.robolectric:robolectric:4.18.1")
+        testImplementation("io.github.takahirom.roborazzi:roborazzi:1.81.0")
+        testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.81.0")
+        testImplementation(composeBom)
+        testImplementation("androidx.compose.ui:ui-test-junit4")
+        debugImplementation("androidx.compose.ui:ui-test-manifest")
+    }
 
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.12.2")

@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">旅日翻譯</string>
+
+    <!-- 桌面長按 App 圖示的捷徑 -->
+    <string name="shortcut_screen">開始螢幕翻譯</string>
+    <string name="shortcut_subtitles">開始影音字幕</string>
+    <string name="shortcut_camera">相機翻譯</string>
+    <string name="shortcut_conversation">對話翻譯</string>
+
+    <!-- 快速設定面板的方塊 -->
+    <string name="tile_screen">螢幕翻譯</string>
+    <string name="tile_subtitles">影音字幕</string>
 </resources>

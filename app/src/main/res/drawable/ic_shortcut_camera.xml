@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面長按 App 圖示時的捷徑圖示 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#22407A"
+        android:pathData="M24,24 m-22,0 a22,22 0 1,0 44,0 a22,22 0 1,0 -44,0" />
+    <group
+        android:translateX="12"
+        android:translateY="12">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M8.5,4 L15.5,4 L17,6 L20,6 Q22,6 22,8 L22,18 Q22,20 20,20 L4,20 Q2,20 2,18 L2,8 Q2,6 4,6 L7,6 Z M12,9 A4,4 0 1,0 12,17 A4,4 0 1,0 12,9 Z" />
+    </group>
+</vector>

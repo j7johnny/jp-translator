@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 影音字幕：畫面下方有兩行字幕 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M4,4 L20,4 Q22,4 22,6 L22,18 Q22,20 20,20 L4,20 Q2,20 2,18 L2,6 Q2,4 4,4 Z M5,11.5 L9,11.5 L9,13.5 L5,13.5 Z M11,11.5 L19,11.5 L19,13.5 L11,13.5 Z M5,15 L14,15 L14,17 L5,17 Z M16,15 L19,15 L19,17 L16,17 Z" />
+</vector>

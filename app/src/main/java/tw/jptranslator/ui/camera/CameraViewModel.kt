@@ -14,6 +14,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,14 +38,7 @@ data class CloudPhoto(
     val height: Int,
 )
 
-/** 要翻譯的畫面從哪裡來。 */
-enum class VisionInput(val label: String) {
-    CAMERA("相機"),
-    SCREEN("螢幕"),
-}
-
 data class CameraUi(
-    val input: VisionInput = VisionInput.CAMERA,
     /** 照片上文字的語言（日→中 或 中→日） */
     val source: Lang = Lang.JA,
     val frozen: Bitmap? = null,
@@ -62,11 +58,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val g = App.graph
 
     private val _ui = MutableStateFlow(
-        CameraUi(
-            // 螢幕翻譯還開著時回到這一頁：直接顯示螢幕翻譯的控制畫面
-            input = if (ScreenTranslateBus.running.value) VisionInput.SCREEN else VisionInput.CAMERA,
-            source = ScreenTranslateBus.source.value,
-        ),
+        // 相機和螢幕翻譯共用同一個翻譯方向
+        CameraUi(source = ScreenTranslateBus.source.value),
     )
     val ui: StateFlow<CameraUi> = _ui.asStateFlow()
 
@@ -87,6 +80,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             blocks.translations.collect { t -> _ui.update { it.copy(translations = t) } }
         }
+        // 螢幕翻譯那邊換了方向：這裡跟著改
+        viewModelScope.launch {
+            ScreenTranslateBus.source.collect { setSource(it) }
+        }
+        // 「即時／按住」也可能是在螢幕翻譯的浮動按鈕上切換的，所以用觀察的，不只看這一頁的按鈕
+        viewModelScope.launch {
+            g.settings.state.map { it.holdToTranslate }.distinctUntilChanged().drop(1).collect { onHoldModeChanged() }
+        }
     }
 
     fun consumeMessage() = _ui.update { it.copy(message = null) }
@@ -101,19 +102,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value.frozen?.let { analyzeFrozen(it) }
     }
 
-    /** 選擇要翻譯相機畫面還是手機螢幕。 */
-    fun setInput(input: VisionInput) {
-        if (input == _ui.value.input) return
-        unfreeze()
-        _ui.update { it.copy(input = input, liveBlocks = emptyList()) }
-    }
-
     /** 切換「即時翻譯／按住翻譯」。 */
     fun setHoldToTranslate(on: Boolean) {
-        if (g.settings.current.holdToTranslate == on) return
-        g.settings.update { it.copy(holdToTranslate = on) }
+        if (g.settings.current.holdToTranslate != on) g.settings.update { it.copy(holdToTranslate = on) }
+    }
+
+    private fun onHoldModeChanged() {
         if (_ui.value.holding) unfreeze()
-        // 改成按住才翻譯：把即時模式貼在畫面上的譯文清掉
+        // 換模式：把即時模式貼在畫面上的譯文清掉
         previousTexts = emptySet()
         if (_ui.value.frozen == null) blocks.want(emptyList())
         _ui.update { it.copy(liveBlocks = emptyList()) }

@@ -2,6 +2,8 @@ package tw.jptranslator.ui.common
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -24,11 +27,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +42,8 @@ import tw.jptranslator.App
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.engine.asr.AsrStatus
 import tw.jptranslator.engine.llm.LlmStatus
+import tw.jptranslator.models.shortModelName
+import tw.jptranslator.ui.theme.stateColors
 
 enum class NoticeKind { LOADING, DONE, ERROR }
 
@@ -91,9 +98,11 @@ object EngineNotices {
 /**
  * 頁面左上角的引擎狀態。平常顯示目前會用本地哪個模型（或雲端）；
  * 模型正在載入、切換、剛載入完成或載入失敗時，換成醒目的兩行提示。
+ *
+ * [interactive]：點一下打開快速切換面板（換翻譯模式、翻譯模型、語音模型），不用跑到設定分頁。
  */
 @Composable
-fun EngineStatusBar(modifier: Modifier = Modifier) {
+fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) {
     val g = App.graph
     val settings by g.settings.state.collectAsState()
     val llm by g.llm.status.collectAsState()
@@ -102,6 +111,7 @@ fun EngineStatusBar(modifier: Modifier = Modifier) {
     val local = remember(settings, states) { g.translator.localModel() }
     val cloudOk = settings.cloudReady
     val localInUse = settings.engineMode != EngineMode.CLOUD_ONLY
+    var showSheet by remember { mutableStateOf(false) }
 
     // 載入中要一直更新秒數；「已就緒」的提示過幾秒要自己消失
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -114,55 +124,108 @@ fun EngineStatusBar(modifier: Modifier = Modifier) {
         }
     }
 
+    val click = if (interactive) Modifier.clickable(role = Role.Button, onClickLabel = "切換翻譯引擎") { showSheet = true } else Modifier
     val notice = EngineNotices.of(llm, asr, now, localInUse)
     if (notice != null) {
-        NoticeChip(notice, now, modifier)
-        return
-    }
-
-    val (icon, text) = when {
-        settings.engineMode == EngineMode.CLOUD_ONLY ->
-            Icons.Outlined.Cloud to if (cloudOk) "雲端・${settings.cloudLabel}" else "雲端（尚未設定 API Key）"
-        settings.engineMode == EngineMode.CLOUD_FIRST && cloudOk ->
-            Icons.Outlined.Cloud to "雲端優先・${settings.cloudLabel}"
-        local == null ->
-            if (cloudOk && settings.engineMode != EngineMode.LOCAL_ONLY) Icons.Outlined.Cloud to "尚未下載本地模型，使用雲端"
-            else Icons.Outlined.CloudOff to "尚未下載翻譯模型"
-        else -> Icons.Outlined.Memory to when (val s = llm) {
-            is LlmStatus.Ready -> "本地・${s.name}"
-            // 還沒載入（例如上次閃退後暫停自動載入）：第一次翻譯時才會載入
-            else -> "本地・${local.name}（尚未載入）"
+        NoticeChip(notice, now, modifier, click)
+    } else {
+        val ready = llm is LlmStatus.Ready && local != null && localInUse
+        val usable = when {
+            settings.engineMode == EngineMode.CLOUD_ONLY -> cloudOk
+            settings.engineMode == EngineMode.LOCAL_ONLY -> local != null
+            else -> local != null || cloudOk
+        }
+        val (icon, text) = when {
+            settings.engineMode == EngineMode.CLOUD_ONLY ->
+                Icons.Outlined.Cloud to if (cloudOk) "雲端・${settings.cloudLabel}" else "雲端（尚未設定 API Key）"
+            settings.engineMode == EngineMode.CLOUD_FIRST && cloudOk ->
+                Icons.Outlined.Cloud to "雲端優先・${settings.cloudLabel}"
+            local == null ->
+                if (cloudOk && settings.engineMode != EngineMode.LOCAL_ONLY) Icons.Outlined.Cloud to "尚未下載本地模型，使用雲端"
+                else Icons.Outlined.CloudOff to "尚未下載翻譯模型"
+            else -> Icons.Outlined.Memory to when (val s = llm) {
+                is LlmStatus.Ready -> "本地・${shortModelName(s.name)}"
+                // 還沒載入（例如上次閃退後暫停自動載入）：第一次翻譯時才會載入
+                else -> "本地・${local.shortName}（尚未載入）"
+            }
+        }
+        val scheme = MaterialTheme.colorScheme
+        Row(
+            modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (usable) scheme.surfaceContainerHigh else scheme.errorContainer)
+                .then(click)
+                .padding(start = 12.dp, end = if (interactive) 6.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                icon, null, Modifier.size(18.dp),
+                tint = when {
+                    !usable -> scheme.onErrorContainer
+                    ready -> stateColors.ok
+                    else -> scheme.onSurfaceVariant
+                },
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text,
+                Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (usable) scheme.onSurface else scheme.onErrorContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (interactive) {
+                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+            }
         }
     }
-    val ready = llm is LlmStatus.Ready && local != null && localInUse
-    Row(
-        modifier
-            .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            icon, null, Modifier.size(16.dp),
-            tint = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+
+    if (showSheet) EngineSheet(onDismiss = { showSheet = false })
+}
+
+/**
+ * 還沒有任何可用的翻譯引擎（沒下載模型、也沒設定雲端）時的提醒，附一顆直接去處理的按鈕。
+ * 有引擎可用時不顯示任何東西。
+ */
+@Composable
+fun EngineMissingNotice(modifier: Modifier = Modifier) {
+    val g = App.graph
+    val nav = LocalAppNav.current
+    val settings by g.settings.state.collectAsState()
+    val states by g.models.states.collectAsState()
+    val local = remember(settings, states) { g.translator.localModel() }
+    val cloudOk = settings.cloudReady
+    when {
+        settings.engineMode == EngineMode.CLOUD_ONLY -> if (!cloudOk) {
+            NoticeCard(
+                "目前是「只用雲端」，但還沒有填雲端 AI 的 API Key。",
+                modifier,
+                title = "還不能翻譯",
+                actionLabel = "去設定",
+                onAction = nav.openSettings,
+            )
+        }
+        local != null -> Unit
+        settings.engineMode == EngineMode.LOCAL_ONLY || !cloudOk -> NoticeCard(
+            "先下載一個翻譯模型（建議 Hy-MT3 1.8B，約 1.3 GB），之後完全離線可用。",
+            modifier,
+            title = "還不能翻譯",
+            actionLabel = "去下載",
+            onAction = nav.openModels,
         )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        else -> Unit
     }
 }
 
+/** 兩行的醒目提示：第一行是「正在做什麼」（載入中會加上經過的秒數），第二行是模型名稱或錯誤原因。 */
 @Composable
-private fun NoticeChip(notice: EngineNotice, now: Long, modifier: Modifier) {
+internal fun NoticeChip(notice: EngineNotice, now: Long, modifier: Modifier, click: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
+    val sc = stateColors
     val (bg, fg) = when (notice.kind) {
-        NoticeKind.LOADING -> scheme.primary to scheme.onPrimary
-        NoticeKind.DONE -> scheme.secondaryContainer to scheme.onSecondaryContainer
+        NoticeKind.LOADING -> sc.busyContainer to sc.onBusyContainer
+        NoticeKind.DONE -> sc.okContainer to sc.onOkContainer
         NoticeKind.ERROR -> scheme.errorContainer to scheme.onErrorContainer
     }
     Row(
@@ -170,13 +233,16 @@ private fun NoticeChip(notice: EngineNotice, now: Long, modifier: Modifier) {
             .animateContentSize()
             .clip(RoundedCornerShape(16.dp))
             .background(bg)
+            .then(click)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        when (notice.kind) {
-            NoticeKind.LOADING -> CircularProgressIndicator(Modifier.size(20.dp), color = fg, strokeWidth = 2.5.dp)
-            NoticeKind.DONE -> Icon(Icons.Outlined.CheckCircle, null, Modifier.size(20.dp), tint = fg)
-            NoticeKind.ERROR -> Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(20.dp), tint = fg)
+        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            when (notice.kind) {
+                NoticeKind.LOADING -> CircularProgressIndicator(Modifier.size(18.dp), color = sc.busy, strokeWidth = 2.5.dp)
+                NoticeKind.DONE -> Icon(Icons.Outlined.CheckCircle, null, Modifier.size(22.dp), tint = sc.ok)
+                NoticeKind.ERROR -> Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(22.dp), tint = scheme.error)
+            }
         }
         Spacer(Modifier.width(10.dp))
         Column {

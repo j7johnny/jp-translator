@@ -14,6 +14,13 @@ enum class EngineMode(val label: String, val description: String) {
     CLOUD_ONLY("只用雲端", "一律用雲端 AI（需要網路與 API Key）"),
 }
 
+/** 介面的深淺色。 */
+enum class ThemeMode(val label: String) {
+    SYSTEM("跟隨系統"),
+    LIGHT("淺色"),
+    DARK("深色"),
+}
+
 data class Settings(
     val engineMode: EngineMode = EngineMode.LOCAL_FIRST,
     /** 本地翻譯模型（模型清單的 id） */
@@ -49,12 +56,23 @@ data class Settings(
     val subtitleFontSp: Int = 22,
     val subtitleShowOriginal: Boolean = true,
     val subtitleOpacity: Float = 0.75f,
+    /** 字幕的聲音來源用麥克風（false＝手機播放的聲音） */
+    val subtitleUseMic: Boolean = false,
+    /** 字幕自動判斷中日文（false＝只有日文） */
+    val subtitleAutoLang: Boolean = false,
+    /** 已經把「螢幕翻譯」「影音字幕」加到快速設定面板（加了就不再顯示提示） */
+    val screenTileAdded: Boolean = false,
+    val subtitleTileAdded: Boolean = false,
 
     /**
      * 相機與螢幕翻譯的方式：false = 即時（畫面上的文字自動翻譯），
      * true = 按住按鈕才暫停畫面並翻譯，放開就回到即時畫面。
      */
     val holdToTranslate: Boolean = false,
+
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** 上次停留的分頁，下次打開 App 直接回到這裡 */
+    val lastTab: String = "camera",
 ) {
     fun cloudKey(p: CloudProvider = cloudProvider): String = cloudKeys[p].orEmpty()
 
@@ -134,7 +152,14 @@ class SettingsStore(context: Context) {
             subtitleFontSp = prefs.getInt("subtitleFontSp", d.subtitleFontSp),
             subtitleShowOriginal = prefs.getBoolean("subtitleShowOriginal", d.subtitleShowOriginal),
             subtitleOpacity = prefs.getFloat("subtitleOpacity", d.subtitleOpacity),
+            subtitleUseMic = prefs.getBoolean("subtitleUseMic", d.subtitleUseMic),
+            subtitleAutoLang = prefs.getBoolean("subtitleAutoLang", d.subtitleAutoLang),
+            screenTileAdded = prefs.getBoolean("screenTileAdded", d.screenTileAdded),
+            subtitleTileAdded = prefs.getBoolean("subtitleTileAdded", d.subtitleTileAdded),
             holdToTranslate = prefs.getBoolean("holdToTranslate", d.holdToTranslate),
+            themeMode = prefs.getString("themeMode", null)
+                ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
+            lastTab = prefs.getString("lastTab", d.lastTab)!!,
         )
     }
 
@@ -165,7 +190,13 @@ class SettingsStore(context: Context) {
             .putInt("subtitleFontSp", s.subtitleFontSp)
             .putBoolean("subtitleShowOriginal", s.subtitleShowOriginal)
             .putFloat("subtitleOpacity", s.subtitleOpacity)
+            .putBoolean("subtitleUseMic", s.subtitleUseMic)
+            .putBoolean("subtitleAutoLang", s.subtitleAutoLang)
+            .putBoolean("screenTileAdded", s.screenTileAdded)
+            .putBoolean("subtitleTileAdded", s.subtitleTileAdded)
             .putBoolean("holdToTranslate", s.holdToTranslate)
+            .putString("themeMode", s.themeMode.name)
+            .putString("lastTab", s.lastTab)
             .apply()
     }
 }

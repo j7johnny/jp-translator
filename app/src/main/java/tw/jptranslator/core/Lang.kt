@@ -14,6 +14,9 @@ enum class Lang(
 
     val other: Lang get() = if (this == JA) ZH else JA
 
+    /** 一個字的簡稱，用在很窄的地方（日→中）。 */
+    val short: String get() = if (this == JA) "日" else "中"
+
     companion object {
         private val KANA = Regex("[\\u3040-\\u30FF\\u31F0-\\u31FF\\uFF66-\\uFF9F]")
 

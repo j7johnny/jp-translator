@@ -52,7 +52,13 @@ data class ModelSpec(
     val custom: Boolean = false,
 ) {
     val totalBytes: Long get() = files.sumOf { it.size }
+
+    /** 位置不夠的地方用的短名稱（去掉後面括號裡的說明）。 */
+    val shortName: String get() = shortModelName(name)
 }
+
+/** 「Hy-MT3 1.8B（翻譯專用）」→「Hy-MT3 1.8B」 */
+fun shortModelName(name: String): String = name.substringBefore('（').trim().ifEmpty { name }
 
 /** 內建模型清單。檔案大小是 Hugging Face 上的實際大小，用來顯示進度與檢查下載是否完整。 */
 object ModelCatalog {

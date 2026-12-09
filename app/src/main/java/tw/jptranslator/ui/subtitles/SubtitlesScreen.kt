@@ -12,6 +12,9 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,19 +25,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -51,8 +50,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -60,17 +59,33 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
+import tw.jptranslator.service.QuickTiles
 import tw.jptranslator.service.SubtitleBus
+import tw.jptranslator.service.SubtitleLine
 import tw.jptranslator.service.SubtitleService
 import tw.jptranslator.service.SubtitleSource
-import tw.jptranslator.ui.common.EngineStatusBar
-import tw.jptranslator.ui.common.Pill
+import tw.jptranslator.ui.common.BigActionButton
+import tw.jptranslator.ui.common.ChoiceCard
+import tw.jptranslator.ui.common.GroupLabel
+import tw.jptranslator.ui.common.LocalAppNav
+import tw.jptranslator.ui.common.NoticeCard
+import tw.jptranslator.ui.common.ScreenHeader
+import tw.jptranslator.ui.common.SegmentedChoice
+import tw.jptranslator.ui.common.StateKind
+import tw.jptranslator.ui.common.StatePill
+import tw.jptranslator.ui.common.TipCard
+import tw.jptranslator.ui.common.findActivity
 import tw.jptranslator.ui.theme.forLang
+import tw.jptranslator.ui.theme.langColor
 
+/**
+ * 「字幕」分頁。[autoStart]：從捷徑或快速設定方塊進來時，打開這一頁就直接開始。
+ */
 @Composable
-fun SubtitlesScreen(onOpenModels: () -> Unit) {
+fun SubtitlesScreen(autoStart: Boolean = false, onAutoStartConsumed: () -> Unit = {}) {
     val context = LocalContext.current
     val g = App.graph
+    val nav = LocalAppNav.current
     val running by SubtitleBus.running.collectAsState()
     val status by SubtitleBus.status.collectAsState()
     val lines by SubtitleBus.lines.collectAsState()
@@ -78,8 +93,18 @@ fun SubtitlesScreen(onOpenModels: () -> Unit) {
     val settings by g.settings.state.collectAsState()
     val states by g.models.states.collectAsState()
 
-    var source by rememberSaveable { mutableStateOf(SubtitleSource.PLAYBACK) }
-    var autoLang by rememberSaveable { mutableStateOf(false) }
+    // 來源和語言記在設定裡：下次、或從快速設定方塊開始時，用的是上次的選擇
+    val source = if (settings.subtitleUseMic) SubtitleSource.MIC else SubtitleSource.PLAYBACK
+    val autoLang = settings.subtitleAutoLang
+    var showLook by rememberSaveable { mutableStateOf(false) }
+    // 從捷徑、快速設定方塊開始的：開始之後自動退到背景，回到原本在看的 App
+    var leaveAfterStart by remember { mutableStateOf(false) }
+    fun started() {
+        if (leaveAfterStart) {
+            leaveAfterStart = false
+            context.findActivity()?.moveTaskToBack(true)
+        }
+    }
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
 
     // 從系統設定回來時重新檢查懸浮視窗權限
@@ -96,7 +121,9 @@ fun SubtitlesScreen(onOpenModels: () -> Unit) {
     val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             SubtitleService.start(context, SubtitleSource.PLAYBACK, lang, result.resultCode, result.data)
+            started()
         } else {
+            leaveAfterStart = false
             Toast.makeText(context, "需要允許「螢幕錄製／投放」才能擷取手機播放的聲音（只會錄聲音，不會錄畫面）", Toast.LENGTH_LONG).show()
         }
     }
@@ -112,12 +139,14 @@ fun SubtitlesScreen(onOpenModels: () -> Unit) {
             projectionLauncher.launch(intent)
         } else {
             SubtitleService.start(context, SubtitleSource.MIC, lang)
+            started()
         }
     }
 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { launch() }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
+            leaveAfterStart = false
             Toast.makeText(context, "需要麥克風／錄音權限才能擷取聲音", Toast.LENGTH_LONG).show()
         } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -128,6 +157,7 @@ fun SubtitlesScreen(onOpenModels: () -> Unit) {
 
     fun start() {
         when {
+            !hasAsr -> nav.openSpeechModels()
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                 micPermission.launch(Manifest.permission.RECORD_AUDIO)
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
@@ -136,165 +166,235 @@ fun SubtitlesScreen(onOpenModels: () -> Unit) {
         }
     }
 
+    LaunchedEffect(autoStart) {
+        if (autoStart) {
+            onAutoStartConsumed()
+            if (!SubtitleBus.running.value) {
+                leaveAfterStart = hasAsr
+                start()
+            }
+        }
+    }
+
+    fun openOverlaySettings() {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+            )
+        }
+    }
+
     val listState = rememberLazyListState()
-    LaunchedEffect(lines.size, lines.lastOrNull()?.translation) {
-        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.size - 1)
+    LaunchedEffect(lines.size, lines.lastOrNull()?.translation, partial) {
+        val count = listState.layoutInfo.totalItemsCount
+        if (running && count > 0) listState.animateScrollToItem(count - 1)
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            EngineStatusBar()
-        }
+        ScreenHeader()
 
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item { Text("影音字幕", style = MaterialTheme.typography.headlineSmall) }
+
+            // 現在的狀態：聆聽中、出錯，或是還沒開始
+            item {
+                when {
+                    running && (status.isBlank() || status.startsWith("正在聽")) ->
+                        StatePill(StateKind.LIVE, status.ifBlank { "聆聽中…" }.removeSuffix("…") + "・切到其他 App 也會顯示字幕")
+                    status.isNotBlank() -> StatePill(StateKind.ERROR, status)
+                    else -> Text(
+                        "播放日文影音時，畫面上浮出中文字幕；字幕可以拖曳，點一下切換顯示原文。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             if (!running) {
-                item { Intro() }
                 if (!hasAsr) {
                     item {
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.WarningAmber, null)
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("還沒有日文語音辨識模型", fontWeight = FontWeight.Bold)
-                                    Text("建議下載 SenseVoice（239 MB）或日文專用的 ReazonSpeech。", style = MaterialTheme.typography.bodySmall)
-                                }
-                                TextButton(onClick = onOpenModels) { Text("去下載") }
+                        NoticeCard(
+                            "建議下載 SenseVoice（239 MB），或日文更準的 Parakeet 日文。",
+                            title = "還沒有日文語音辨識模型",
+                            actionLabel = "去下載",
+                            onAction = nav.openSpeechModels,
+                        )
+                    }
+                }
+                item { GroupLabel("聲音來源") }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ChoiceCard(
+                            Icons.Outlined.Smartphone,
+                            "手機聲音",
+                            "YouTube、TVer、Podcast 等任何 App 播放的聲音。",
+                            selected = source == SubtitleSource.PLAYBACK,
+                            onClick = { g.settings.update { it.copy(subtitleUseMic = false) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                        ChoiceCard(
+                            Icons.Outlined.Mic,
+                            "麥克風",
+                            "車站廣播、電視、導覽；禁止擷取聲音的 App（如 Netflix）也用這個。",
+                            selected = source == SubtitleSource.MIC,
+                            onClick = { g.settings.update { it.copy(subtitleUseMic = true) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                item { GroupLabel("語言") }
+                item {
+                    SegmentedChoice(
+                        listOf(false to "只有日文", true to "中日文自動判斷"),
+                        autoLang,
+                        { v -> g.settings.update { it.copy(subtitleAutoLang = v) } },
+                        Modifier.fillMaxWidth(),
+                        fill = true,
+                    )
+                }
+                if (!canOverlay) {
+                    item {
+                        NoticeCard(
+                            "要先開啟「顯示在其他應用程式上層」，字幕才能顯示在其他 App 上面；沒開的話只會顯示在這一頁。",
+                            title = "還缺一個權限",
+                            actionLabel = "去開啟",
+                            onAction = ::openOverlaySettings,
+                        )
+                    }
+                }
+            }
+
+            if (!running && !settings.subtitleTileAdded) {
+                item {
+                    TipCard(
+                        "加到快速設定面板：看影片時從上方往下拉，點一下就能開始或停止字幕。",
+                        actionLabel = "加入",
+                        onAction = {
+                            QuickTiles.requestAdd(context, screen = false) {
+                                g.settings.update { it.copy(subtitleTileAdded = true) }
+                            }
+                        },
+                        title = "更快開始",
+                    )
+                }
+            }
+
+            // 字幕外觀：平常收起來；執行中也可以調整，馬上看得到效果
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.large)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth().clickable { showLook = !showLook }, verticalAlignment = Alignment.CenterVertically) {
+                        Text("字幕外觀", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${settings.subtitleFontSp} sp・" + if (settings.subtitleShowOriginal) "含原文" else "只有中文",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Icon(
+                            if (showLook) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            if (showLook) "收起" else "展開",
+                            Modifier.padding(start = 4.dp).size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    AnimatedVisibility(showLook) {
+                        Column(Modifier.padding(top = 8.dp)) {
+                            Text("字幕大小：${settings.subtitleFontSp} sp", style = MaterialTheme.typography.bodyMedium)
+                            Slider(
+                                value = settings.subtitleFontSp.toFloat(),
+                                onValueChange = { v -> g.settings.update { it.copy(subtitleFontSp = v.toInt()) } },
+                                valueRange = 14f..40f,
+                                steps = 25,
+                            )
+                            Text("背景不透明度：${(settings.subtitleOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+                            Slider(
+                                value = settings.subtitleOpacity,
+                                onValueChange = { v -> g.settings.update { it.copy(subtitleOpacity = v) } },
+                                valueRange = 0.2f..1f,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("同時顯示日文原文", Modifier.weight(1f))
+                                Switch(settings.subtitleShowOriginal, { v -> g.settings.update { it.copy(subtitleShowOriginal = v) } })
                             }
                         }
                     }
                 }
-                item { OptionsCard(source, { source = it }, autoLang, { autoLang = it }, canOverlay, context) }
             }
+
             if (lines.isNotEmpty()) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("字幕紀錄", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        GroupLabel("字幕紀錄", Modifier.weight(1f))
                         TextButton(onClick = { SubtitleBus.clear() }) { Text("清除") }
                     }
                 }
             }
-            items(lines, key = { it.id }) { line ->
-                Column {
-                    if (settings.subtitleShowOriginal) {
-                        Text(line.source, style = MaterialTheme.typography.bodySmall.forLang(line.from), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text(
-                        line.translation.ifEmpty { "…" },
-                        style = MaterialTheme.typography.titleMedium.forLang(Lang.ZH),
-                        color = if (line.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
+            items(lines, key = { it.id }) { line -> SubtitleRow(line, settings.subtitleShowOriginal) }
             if (running && partial.isNotBlank()) {
                 item {
-                    Text(partial, style = MaterialTheme.typography.bodyMedium.forLang(Lang.JA), color = MaterialTheme.colorScheme.outline)
-                }
-            }
-        }
-
-        if (status.isNotBlank()) {
-            Text(
-                status,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-        }
-        Button(
-            onClick = { if (running) SubtitleService.stop(context) else start() },
-            modifier = Modifier.fillMaxWidth().padding(12.dp).height(56.dp),
-            enabled = running || hasAsr,
-            colors = if (running) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary) else ButtonDefaults.buttonColors(),
-        ) {
-            Icon(if (running) Icons.Outlined.Stop else Icons.Outlined.ClosedCaption, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (running) "停止字幕" else "開始字幕", style = MaterialTheme.typography.titleMedium)
-        }
-    }
-}
-
-@Composable
-private fun Intro() {
-    Column {
-        Text("影音即時中文字幕", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "開啟後切到 YouTube、TVer、Podcast 等任何 App 播放日文影音，畫面上會浮出中文字幕。" +
-                "字幕可以拖曳移動、點一下切換顯示原文。也可以改用麥克風，聽車站廣播、電視或導覽。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "註：部分 App 會禁止其他程式擷取聲音（例如 Netflix 等有版權保護的串流），這時請改用「麥克風」來源。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
-        )
-    }
-}
-
-@Composable
-private fun OptionsCard(
-    source: SubtitleSource,
-    onSource: (SubtitleSource) -> Unit,
-    autoLang: Boolean,
-    onAutoLang: (Boolean) -> Unit,
-    canOverlay: Boolean,
-    context: android.content.Context,
-) {
-    val g = App.graph
-    val settings by g.settings.state.collectAsState()
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("聲音來源", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SubtitleSource.entries.forEach { s -> Pill(s.label, s == source, { onSource(s) }) }
-            }
-            Text("語言", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("日文", !autoLang, { onAutoLang(false) })
-                Pill("自動判斷（中日混合）", autoLang, { onAutoLang(true) })
-            }
-            HorizontalDivider()
-            if (!canOverlay) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // 還沒說完的那一句（辨識到一半）
                     Text(
-                        "要在其他 App 上顯示字幕，需要開啟「顯示在其他應用程式上層」權限。沒開的話字幕只會顯示在這一頁。",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
+                        partial,
+                        style = MaterialTheme.typography.bodyMedium.forLang(Lang.JA),
+                        color = MaterialTheme.colorScheme.outline,
                     )
-                    TextButton(onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
-                            )
-                        }
-                    }) { Text("去開啟") }
                 }
             }
-            Text("字幕大小：${settings.subtitleFontSp} sp", style = MaterialTheme.typography.bodyMedium)
-            Slider(
-                value = settings.subtitleFontSp.toFloat(),
-                onValueChange = { v -> g.settings.update { it.copy(subtitleFontSp = v.toInt()) } },
-                valueRange = 14f..40f,
-                steps = 25,
-            )
-            Text("背景不透明度：${(settings.subtitleOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
-            Slider(
-                value = settings.subtitleOpacity,
-                onValueChange = { v -> g.settings.update { it.copy(subtitleOpacity = v) } },
-                valueRange = 0.2f..1f,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("同時顯示日文原文", Modifier.weight(1f))
-                Switch(settings.subtitleShowOriginal, { v -> g.settings.update { it.copy(subtitleShowOriginal = v) } })
+            item { Spacer(Modifier.height(4.dp)) }
+        }
+
+        BigActionButton(
+            text = when {
+                running -> "停止字幕"
+                !hasAsr -> "先下載語音辨識模型"
+                else -> "開始字幕"
+            },
+            icon = Icons.Outlined.ClosedCaption,
+            running = running,
+            onClick = { if (running) SubtitleService.stop(context) else start() },
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+        )
+    }
+}
+
+/** 一句字幕：左邊一條顏色標示原文的語言，譯文比原文大。 */
+@Composable
+private fun SubtitleRow(line: SubtitleLine, showOriginal: Boolean) {
+    Row(Modifier.fillMaxWidth()) {
+        Spacer(
+            Modifier
+                .padding(top = 4.dp)
+                .size(width = 3.dp, height = if (showOriginal) 40.dp else 22.dp)
+                .clip(MaterialTheme.shapes.extraSmall)
+                .background(langColor(line.from).copy(alpha = 0.7f)),
+        )
+        Column(Modifier.padding(start = 10.dp)) {
+            if (showOriginal) {
+                Text(
+                    line.source,
+                    style = MaterialTheme.typography.bodySmall.forLang(line.from),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
+            Text(
+                line.translation.ifEmpty { "翻譯中…" },
+                style = MaterialTheme.typography.titleMedium.forLang(Lang.ZH),
+                color = when {
+                    line.error -> MaterialTheme.colorScheme.error
+                    line.translation.isEmpty() -> MaterialTheme.colorScheme.outline
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+            )
         }
     }
 }

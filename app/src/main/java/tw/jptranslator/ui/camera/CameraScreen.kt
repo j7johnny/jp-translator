@@ -18,8 +18,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -37,7 +35,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -52,9 +49,9 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -82,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,9 +92,13 @@ import kotlinx.coroutines.delay
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
 import tw.jptranslator.ui.common.BigTextDialog
-import tw.jptranslator.ui.common.EngineStatusBar
-import tw.jptranslator.ui.common.Pill
+import tw.jptranslator.ui.common.DirectionSwitch
+import tw.jptranslator.ui.common.ScreenHeader
+import tw.jptranslator.ui.common.SegmentedChoice
+import tw.jptranslator.ui.common.StateKind
+import tw.jptranslator.ui.common.StatePill
 import tw.jptranslator.ui.theme.forLang
+import tw.jptranslator.ui.theme.stateColors
 
 /** 畫在影像上的一塊譯文。座標是影像像素。 */
 private data class Overlay(val box: Rect, val text: String, val number: Int? = null)
@@ -116,34 +118,38 @@ fun CameraScreen(vm: CameraViewModel) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // 狀態列可以用到右邊按鈕以外的全部寬度（載入中的說明比較長）
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { EngineStatusBar() }
-            Pill("日→中", ui.source == Lang.JA, { vm.setSource(Lang.JA) })
-            Pill("中→日", ui.source == Lang.ZH, { vm.setSource(Lang.ZH) })
-        }
-        // 翻譯哪裡的畫面、怎麼翻（字體放大時放不下可以左右滑）
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            VisionInput.entries.forEach { input ->
-                Pill(input.label, ui.input == input, { vm.setInput(input) })
-            }
-            Spacer(Modifier.width(8.dp))
-            Pill("即時翻譯", !holdMode, { vm.setHoldToTranslate(false) })
-            Pill("按住翻譯", holdMode, { vm.setHoldToTranslate(true) })
-        }
+        ScreenHeader { DirectionSwitch(ui.source, { vm.setSource(ui.source.other) }) }
+        CameraBody(vm, ui, holdMode)
+    }
+}
 
-        if (ui.input == VisionInput.SCREEN) {
-            ScreenTranslatePanel(holdMode, Modifier.weight(1f))
-        } else {
-            CameraBody(vm, ui, holdMode)
+/** 相機畫面上方那顆狀態標示要顯示什麼。 */
+private fun cameraState(ui: CameraUi, holdMode: Boolean): Pair<StateKind, String> {
+    val cloud = ui.cloud
+    return when {
+        ui.cloudBusy -> StateKind.BUSY to "雲端精翻中…已找到 ${ui.cloudProgress} 項"
+        ui.analyzing -> StateKind.BUSY to "辨識文字中…"
+        ui.frozen != null -> {
+            val total = ui.frozenBlocks.count { it.translatable }
+            val done = ui.frozenBlocks.count { it.translatable && it.text in ui.translations }
+            when {
+                cloud != null -> StateKind.DONE to "雲端精翻完成・${cloud.result.items.size} 項"
+                total == 0 -> StateKind.IDLE to if (ui.holding) "沒有找到文字，放開按鈕再試一次" else "沒有找到文字"
+                done < total -> StateKind.BUSY to "翻譯中 $done/$total"
+                ui.holding -> StateKind.DONE to "翻譯完成・放開按鈕回到即時畫面"
+                else -> StateKind.DONE to "翻譯完成・$total 段"
+            }
+        }
+        holdMode -> StateKind.IDLE to "對準文字，按住下方按鈕翻譯"
+        else -> {
+            val total = ui.liveBlocks.count { it.translatable }
+            val done = ui.liveBlocks.count { it.translatable && it.text in ui.translations }
+            when {
+                total == 0 -> StateKind.LIVE to "即時翻譯中・對準招牌或菜單"
+                // 即時模式一次最多翻 10 段（大的先翻）
+                done < minOf(total, 10) -> StateKind.BUSY to "翻譯中 $done/$total"
+                else -> StateKind.DONE to "已翻譯 $done 段"
+            }
         }
     }
 }
@@ -162,15 +168,29 @@ private fun ColumnScope.CameraBody(vm: CameraViewModel, ui: CameraUi, holdMode: 
 
     LaunchedEffect(Unit) { if (!hasPermission) permission.launch(Manifest.permission.CAMERA) }
 
-    Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
-        val frozen = ui.frozen
+    val frozen = ui.frozen
+    val showingPhoto = frozen != null && !ui.holding
+
+    Box(
+        Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color.Black),
+    ) {
         // 「按住翻譯」暫停畫面時相機不關，放開按鈕馬上就能回到即時畫面
         if (hasPermission && (frozen == null || ui.holding)) {
             LiveCamera(vm, ui, holdMode)
         } else if (frozen == null) {
-            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("需要相機權限才能翻譯畫面上的文字", color = Color.White)
+            Column(
+                Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Outlined.Camera, null, Modifier.size(40.dp), tint = Color.White.copy(alpha = 0.7f))
                 Spacer(Modifier.height(12.dp))
+                Text("需要相機權限才能翻譯畫面上的文字", color = Color.White, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(14.dp))
                 Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("允許使用相機") }
             }
         }
@@ -191,80 +211,79 @@ private fun ColumnScope.CameraBody(vm: CameraViewModel, ui: CameraUi, holdMode: 
                 }
             }
             Box(Modifier.fillMaxSize().background(Color.Black)) { ImageWithOverlays(frozen, overlays) }
-
-            // 目前進度（辨識中、翻譯中、可以放開了）
-            val translatable = ui.frozenBlocks.count { it.translatable }
-            val done = ui.frozenBlocks.count { it.translatable && it.text in ui.translations }
-            val (label, busy) = when {
-                ui.cloudBusy -> "雲端精翻中…已找到 ${ui.cloudProgress} 項" to true
-                ui.analyzing -> "辨識文字中…" to true
-                !ui.holding -> null to false
-                translatable == 0 -> "沒有找到文字，放開按鈕再試一次" to false
-                done < translatable -> "翻譯中 $done/$translatable…" to true
-                else -> "翻譯完成，放開按鈕回到即時畫面" to false
-            }
-            if (label != null) {
-                Surface(
-                    Modifier.align(Alignment.TopCenter).padding(12.dp),
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.7f),
-                ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (busy) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
+        }
+        // 目前在做什麼：每種狀態的顏色和圖示在各頁都一樣
+        if (hasPermission || frozen != null) {
+            val (kind, label) = cameraState(ui, holdMode)
+            StatePill(kind, label, Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 56.dp, end = 56.dp), onImage = true)
         }
     }
 
     // 拍照後的文字清單（按住翻譯時不顯示，畫面才不會跳動）
-    if (ui.frozen != null && !ui.holding) {
+    if (showingPhoto) {
         ResultList(ui, onClick = { src, dst -> big = src to dst }, onRetry = vm::retryFailed)
+    } else {
+        // 像相機 App 切換「照片／影片」一樣，快門上方切換翻譯方式
+        SegmentedChoice(
+            listOf(false to "即時翻譯", true to "按住翻譯"),
+            holdMode,
+            vm::setHoldToTranslate,
+            Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp),
+        )
     }
 
     Row(
-        Modifier.fillMaxWidth().padding(12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        IconButton(onClick = {
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }) { Icon(Icons.Outlined.PhotoLibrary, "從相簿選照片") }
-
-        when {
-            ui.frozen != null && !ui.holding -> FilledIconButton(
-                onClick = vm::unfreeze,
-                modifier = Modifier.size(68.dp),
-                shape = CircleShape,
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary),
-            ) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "回到即時翻譯", Modifier.size(30.dp)) }
-
-            holdMode -> HoldButton(
-                enabled = hasPermission,
-                onDown = { vm.holdStart(CameraHolder.capture?.invoke()) },
-                onUp = vm::holdEnd,
-            )
-
-            else -> FilledIconButton(
-                onClick = { CameraHolder.capture?.invoke()?.let(vm::freeze) },
-                modifier = Modifier.size(68.dp),
-                shape = CircleShape,
-                enabled = hasPermission,
-            ) { Icon(Icons.Outlined.Camera, "拍下來完整翻譯", Modifier.size(32.dp)) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            FilledTonalIconButton(
+                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                modifier = Modifier.size(52.dp),
+            ) { Icon(Icons.Outlined.PhotoLibrary, "從相簿選照片") }
         }
 
-        FilledTonalButton(
-            onClick = vm::cloudTranslate,
-            enabled = ui.frozen != null && !ui.holding && !ui.cloudBusy,
-            contentPadding = PaddingValues(horizontal = 12.dp),
+        // 中間的主按鈕外面有一圈，像相機的快門
+        Box(
+            Modifier.size(84.dp).border(3.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("雲端精翻")
+            when {
+                showingPhoto -> FilledIconButton(
+                    onClick = vm::unfreeze,
+                    modifier = Modifier.size(68.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                ) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "回到即時畫面", Modifier.size(30.dp)) }
+
+                holdMode -> HoldButton(
+                    enabled = hasPermission,
+                    onDown = { vm.holdStart(CameraHolder.capture?.invoke()) },
+                    onUp = vm::holdEnd,
+                )
+
+                else -> FilledIconButton(
+                    onClick = { CameraHolder.capture?.invoke()?.let(vm::freeze) },
+                    modifier = Modifier.size(68.dp),
+                    shape = CircleShape,
+                    enabled = hasPermission,
+                ) { Icon(Icons.Outlined.Camera, "拍下來完整翻譯", Modifier.size(32.dp)) }
+            }
+        }
+
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            FilledTonalButton(
+                onClick = vm::cloudTranslate,
+                enabled = showingPhoto && !ui.cloudBusy,
+                contentPadding = PaddingValues(horizontal = 14.dp),
+            ) {
+                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("雲端精翻")
+            }
         }
     }
 
@@ -282,7 +301,7 @@ private fun HoldButton(enabled: Boolean, onDown: () -> Unit, onUp: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val color = when {
         !enabled -> scheme.onSurface.copy(alpha = 0.12f)
-        pressed -> scheme.secondary
+        pressed -> stateColors.live
         else -> scheme.primary
     }
     val scale by animateFloatAsState(if (pressed) 1.14f else 1f, label = "hold")
@@ -316,7 +335,11 @@ private fun HoldButton(enabled: Boolean, onDown: () -> Unit, onUp: () -> Unit) {
             if (pressed) Icons.Outlined.Pause else Icons.Outlined.TouchApp,
             "按住暫停畫面並翻譯，放開繼續",
             Modifier.size(32.dp),
-            tint = if (enabled) scheme.onPrimary else scheme.onSurface.copy(alpha = 0.38f),
+            tint = when {
+                !enabled -> scheme.onSurface.copy(alpha = 0.38f)
+                pressed -> Color.White
+                else -> scheme.onPrimary
+            },
         )
     }
 }
@@ -373,25 +396,16 @@ private fun LiveCamera(vm: CameraViewModel, ui: CameraUi, holdMode: Boolean) {
         OverlayLayer(overlays, scale = 1f, offsetX = 0f, offsetY = 0f)
         IconButton(
             onClick = { torch = !torch; controller.enableTorch(torch) },
-            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f)),
         ) {
-            Icon(if (torch) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff, "手電筒", tint = Color.White)
-        }
-        if (ui.liveBlocks.isEmpty()) {
-            Text(
-                if (holdMode) {
-                    "把鏡頭對準文字，按住下方的按鈕暫停畫面並翻譯\n放開就回到即時畫面"
-                } else {
-                    "把鏡頭對準招牌、菜單或告示\n按下快門可以完整翻譯整張照片"
-                },
-                color = Color.White,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(16.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            Icon(
+                if (torch) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
+                if (torch) "關閉手電筒" else "開啟手電筒",
+                tint = if (torch) Color(0xFFFFC870) else Color.White,
             )
         }
     }
@@ -427,7 +441,7 @@ private fun OverlayLayer(overlays: List<Overlay>, scale: Float, offsetX: Float, 
                     .size(wDp, hDp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(Color.White.copy(alpha = 0.88f))
-                    .border(BorderStroke(1.dp, Color(0xFFC8102E).copy(alpha = 0.6f)), RoundedCornerShape(4.dp))
+                    .border(BorderStroke(1.dp, Color(0xFFC8361F).copy(alpha = 0.6f)), RoundedCornerShape(4.dp))
                     .padding(horizontal = 2.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {

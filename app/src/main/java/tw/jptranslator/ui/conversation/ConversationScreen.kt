@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AutoMode
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -45,13 +47,14 @@ import androidx.compose.material.icons.automirrored.outlined.TextSnippet
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,11 +76,16 @@ import androidx.core.content.ContextCompat
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.Phrase
 import tw.jptranslator.core.Phrases
+import tw.jptranslator.App
 import tw.jptranslator.ui.common.BigTextDialog
-import tw.jptranslator.ui.common.EngineStatusBar
 import tw.jptranslator.ui.common.LevelMeter
 import tw.jptranslator.ui.common.Pill
+import tw.jptranslator.ui.common.ScreenHeader
+import tw.jptranslator.ui.common.StateKind
+import tw.jptranslator.ui.common.StatePill
 import tw.jptranslator.ui.theme.forLang
+import tw.jptranslator.ui.theme.langColor
+import tw.jptranslator.ui.theme.stateColors
 
 private data class BigText(val text: String, val lang: Lang, val sub: String?, val subLang: Lang?)
 
@@ -85,6 +93,8 @@ private data class BigText(val text: String, val lang: Lang, val sub: String?, v
 @Composable
 fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncomingConsumed: () -> Unit) {
     val context = LocalContext.current
+    val g = App.graph
+    val settings by g.settings.state.collectAsState()
     val messages by vm.messages.collectAsState()
     val listen by vm.listen.collectAsState()
     val toast by vm.toast.collectAsState()
@@ -123,18 +133,27 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
 
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size, messages.lastOrNull()?.translation) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+        // 最後一項是「清除對話」，捲到最底才看得到最新的那一句
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size)
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // 狀態列可以用到右邊按鈕以外的全部寬度（載入中的說明比較長）
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { EngineStatusBar() }
-            IconButton(onClick = { showPhrases = true }) { Icon(Icons.AutoMirrored.Outlined.TextSnippet, "常用句") }
-            IconButton(onClick = { vm.clear() }, enabled = messages.isNotEmpty()) { Icon(Icons.Outlined.DeleteSweep, "清除對話") }
+        ScreenHeader {
+            // 說中文後要不要自動把日文念出來：常用，放在最上面一眼看得到
+            FilledTonalIconToggleButton(
+                checked = settings.autoSpeak,
+                onCheckedChange = { v ->
+                    g.settings.update { it.copy(autoSpeak = v) }
+                    if (!v) g.speaker.stop()
+                    Toast.makeText(context, if (v) "說中文後會自動念出日文" else "已關閉自動朗讀", Toast.LENGTH_SHORT).show()
+                },
+            ) {
+                Icon(
+                    if (settings.autoSpeak) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                    if (settings.autoSpeak) "自動朗讀：開" else "自動朗讀：關",
+                )
+            }
+            FilledTonalIconButton(onClick = { showPhrases = true }) { Icon(Icons.AutoMirrored.Outlined.TextSnippet, "常用句") }
         }
 
         LazyColumn(
@@ -144,7 +163,7 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (messages.isEmpty()) {
-                item { EmptyHint() }
+                item { EmptyHint(settings.autoSpeak) }
             }
             items(messages, key = { it.id }) { m ->
                 MessageBubble(
@@ -158,28 +177,41 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                     onRetry = { vm.retry(m) },
                 )
             }
+            if (messages.isNotEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { vm.clear() }) {
+                            Icon(Icons.Outlined.DeleteSweep, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("清除對話")
+                        }
+                    }
+                }
+            }
         }
 
-        // 收音狀態
+        // 收音狀態：朱色＝正在聽，琥珀色＝辨識中
         if (listen.mode != ListenMode.NONE) {
-            Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            val recognizing = listen.status?.startsWith("辨識中") == true
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(MaterialTheme.shapes.large)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                StatePill(if (recognizing) StateKind.BUSY else StateKind.LIVE, listen.status ?: "聆聽中…")
+                if (listen.partial.isNotBlank()) {
                     Text(
-                        listen.status ?: "",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        listen.partial,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 8.dp),
                     )
-                    if (listen.partial.isNotBlank()) {
-                        Text(
-                            listen.partial,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    LevelMeter(listen.level, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondary)
                 }
+                Spacer(Modifier.height(10.dp))
+                LevelMeter(listen.level, Modifier.fillMaxWidth(), color = stateColors.live)
             }
         }
 
@@ -191,12 +223,14 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                 modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 placeholder = { Text("輸入中文或日文") },
                 maxLines = 4,
+                shape = RoundedCornerShape(26.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
                     vm.submitTyped(input, null); input = ""
                 }),
             )
-            IconButton(onClick = { vm.submitTyped(input, null); input = "" }, enabled = input.isNotBlank()) {
+            Spacer(Modifier.width(6.dp))
+            FilledIconButton(onClick = { vm.submitTyped(input, null); input = "" }, enabled = input.isNotBlank()) {
                 Icon(Icons.AutoMirrored.Outlined.Send, "翻譯")
             }
         }
@@ -209,7 +243,7 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
         ) {
             TalkButton(
                 label = "說中文",
-                sub = "翻成日文",
+                sub = if (listen.mode == ListenMode.ZH) "按一下送出翻譯" else "翻成日文",
                 active = listen.mode == ListenMode.ZH,
                 lang = Lang.ZH,
                 modifier = Modifier.weight(1f),
@@ -223,8 +257,8 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                 Icon(Icons.Outlined.AutoMode, "自動對話")
             }
             TalkButton(
-                label = "日本語で話す",
-                sub = "中国語に翻訳",
+                label = "日本語",
+                sub = if (listen.mode == ListenMode.JA) "タップで翻訳" else "タップして話す",
                 active = listen.mode == ListenMode.JA,
                 lang = Lang.JA,
                 modifier = Modifier.weight(1f),
@@ -249,40 +283,66 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
 }
 
 @Composable
-private fun EmptyHint() {
-    Column(Modifier.fillMaxWidth().padding(top = 40.dp, start = 16.dp, end = 16.dp)) {
-        Text("面對面翻譯", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
+private fun EmptyHint(autoSpeak: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp, start = 4.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("面對面翻譯", style = MaterialTheme.typography.headlineSmall)
+        HintRow(Lang.ZH, "說中文", "按一下開始說，說完自動翻成日文" + if (autoSpeak) "並念給對方聽。" else "。（自動朗讀已關閉）")
+        HintRow(Lang.JA, "日本語", "請對方按這顆說日文，翻成中文給你看。")
+        HintRow(null, "自動對話", "中間的按鈕：雙方輪流說，自動判斷語言。")
         Text(
-            "• 按「說中文」說完一句話，會自動翻成日文並念出來\n" +
-                "• 請對方按「日本語で話す」說日文，會翻成中文\n" +
-                "• 中間的按鈕是自動對話：雙方輪流說，自動判斷語言\n" +
-                "• 按譯文旁的 ⛶ 可以放大、翻轉給對方看\n" +
-                "• 右上角有常用句，不用網路也能用",
-            style = MaterialTheme.typography.bodyLarge,
+            "點對話泡泡可以放大、翻轉給對方看；右上角有離線常用句和自動朗讀的開關。",
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
+/** 說明裡的一行：前面的色塊和下面對應按鈕的顏色一樣。 */
+@Composable
+private fun HintRow(lang: Lang?, title: String, body: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (lang == null) MaterialTheme.colorScheme.surfaceContainerHighest else langColor(lang)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (lang == null) {
+                Icon(Icons.Outlined.AutoMode, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text(
+                    lang.short,
+                    color = if (lang == Lang.JA) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Column(Modifier.padding(start = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall.forLang(lang ?: Lang.ZH))
+            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 @Composable
 private fun TalkButton(label: String, sub: String, active: Boolean, lang: Lang, modifier: Modifier, onClick: () -> Unit) {
-    val colors = if (lang == Lang.ZH) {
-        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-    } else {
-        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-    }
+    val color = langColor(lang)
     Button(
         onClick = onClick,
         modifier = modifier.height(64.dp),
-        colors = colors,
-        shape = RoundedCornerShape(18.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = color,
+            contentColor = if (lang == Lang.JA) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
+        ),
+        shape = RoundedCornerShape(20.dp),
         contentPadding = PaddingValues(horizontal = 8.dp),
     ) {
         Icon(if (active) Icons.Outlined.Stop else Icons.Outlined.Mic, null)
         Column(Modifier.padding(start = 6.dp)) {
             Text(
-                if (active) "說完了" else label,
+                if (active) (if (lang == Lang.JA) "完了" else "說完了") else label,
                 style = MaterialTheme.typography.titleMedium.forLang(lang),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -302,13 +362,15 @@ private fun MessageBubble(
     onRetry: () -> Unit,
 ) {
     val mine = m.from == Lang.ZH
-    val bg = if (mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer
-    val fg = if (mine) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+    val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer
+    val fg = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer
+    // 泡泡靠自己那一側的下角是尖的，看得出是誰說的
+    val shape = if (mine) RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp)
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(
             Modifier
-                .widthIn(max = 340.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .widthIn(max = 320.dp)
+                .clip(shape)
                 .background(bg)
                 .combinedClickable(onClick = onBig, onLongClick = onCopy)
                 .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),

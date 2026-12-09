@@ -22,7 +22,10 @@ import kotlin.math.abs
  *
  * - 「按住翻譯」：按住大按鈕 → [onHoldStart]，放開 → [onHoldEnd]。
  * - 「即時翻譯」：點一下大按鈕 → [onTap]（暫停／繼續）。
- * - 兩種模式都可以拖曳大按鈕移動位置；按下面的 ✕ → [onClose]。
+ * - 點大按鈕下面的標籤 → [onSwitchMode]（即時 ⇄ 按住），不用回到 App 裡切換。
+ * - 兩種模式都可以拖曳大按鈕移動位置；按最下面的 ✕ → [onClose]。
+ *
+ * 樣子像一顆朱色的印章：朱色＝待命／進行中，深朱＝按著，灰色＝暫停。
  */
 @SuppressLint("ClickableViewAccessibility")
 class ScreenBubble(
@@ -30,6 +33,7 @@ class ScreenBubble(
     private val onHoldStart: () -> Unit,
     private val onHoldEnd: () -> Unit,
     private val onTap: () -> Unit,
+    private val onSwitchMode: () -> Unit,
     private val onClose: () -> Unit,
 ) {
     private val wm = context.getSystemService(WindowManager::class.java)
@@ -60,15 +64,20 @@ class ScreenBubble(
         background = mainBg
     }
 
+    /** 目前的模式；點一下換另一種（後面的 ⇄ 提示可以點）。 */
     private val labelView = TextView(context).apply {
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        setPadding(dp(6), dp(1), dp(6), dp(2))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1
+        minHeight = dp(26)
+        setPadding(dp(8), dp(2), dp(8), dp(3))
         background = GradientDrawable().apply {
-            cornerRadius = dp(9).toFloat()
-            setColor(Color.argb(190, 0, 0, 0))
+            cornerRadius = dp(13).toFloat()
+            setColor(Color.argb(205, 20, 20, 22))
         }
+        setOnClickListener { onSwitchMode() }
     }
 
     private val closeView = TextView(context).apply {
@@ -91,7 +100,7 @@ class ScreenBubble(
         addView(
             labelView,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(3)
+                topMargin = dp(4)
             },
         )
         addView(closeView, LinearLayout.LayoutParams(dp(30), dp(30)).apply { topMargin = dp(6) })
@@ -215,10 +224,16 @@ class ScreenBubble(
     }
 
     private fun refreshLabel() {
-        labelView.text = when {
-            holdMode -> "按住翻譯"
-            paused -> "已暫停"
-            else -> "即時翻譯"
+        labelView.text = if (holdMode) "按住 ⇄" else "即時 ⇄"
+        labelView.contentDescription = if (holdMode) "目前是按住翻譯，點一下改成即時翻譯" else "目前是即時翻譯，點一下改成按住翻譯"
+        // 暫停時大按鈕上直接寫「暫停」，不用看下面的小字
+        val pausedNow = paused && !holdMode
+        mainView.text = if (pausedNow) "暫停" else "譯"
+        mainView.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (pausedNow) 15f else 22f)
+        mainView.contentDescription = when {
+            holdMode -> "按住翻譯畫面"
+            pausedNow -> "即時翻譯已暫停，點一下繼續"
+            else -> "即時翻譯中，點一下暫停"
         }
     }
 
@@ -231,8 +246,9 @@ class ScreenBubble(
 
     companion object {
         private const val ALPHA_IDLE = 0.82f
-        private val COLOR_IDLE = Color.rgb(200, 16, 46)
-        private val COLOR_PRESSED = Color.rgb(120, 0, 20)
-        private val COLOR_PAUSED = Color.rgb(110, 110, 110)
+        // 和 App 裡「進行中」的朱色一致
+        private val COLOR_IDLE = Color.rgb(200, 54, 31)
+        private val COLOR_PRESSED = Color.rgb(122, 31, 16)
+        private val COLOR_PAUSED = Color.rgb(104, 102, 98)
     }
 }
