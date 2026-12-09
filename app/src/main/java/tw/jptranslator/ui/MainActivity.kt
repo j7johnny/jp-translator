@@ -43,9 +43,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.jptranslator.App
 import tw.jptranslator.core.CrashReporter
+import tw.jptranslator.service.AppShortcuts
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.service.SubtitleBus
 import tw.jptranslator.ui.camera.CameraScreen
@@ -90,6 +92,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 有畫面了才開始在背景載入模型（見 App.onCreate 的說明）
+        App.graph.warmUp()
+        App.graph.scope.launch { AppShortcuts.publish(applicationContext) }
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
             val settings by App.graph.settings.state.collectAsState()
@@ -132,7 +137,9 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(EXTRA_TAB)?.let { requestedTab.value = it }
         intent.getStringExtra(EXTRA_START)?.let {
             requestedTab.value = it
-            requestedStart.value = it
+            // 只有 App 自己發的（方塊、捷徑，帶著這次安裝專屬的代碼）才直接開始；
+            // 其他 App 送來的 Intent 只會打開分頁，不能叫 App 自己開始收音或擷取
+            if (intent.getStringExtra(EXTRA_TOKEN) == App.graph.settings.launchToken) requestedStart.value = it
             // 同一個 Intent 之後又被送進來（例如畫面重建）時不要再開始一次
             intent.removeExtra(EXTRA_START)
         }
@@ -143,6 +150,9 @@ class MainActivity : ComponentActivity() {
 
         /** 值是分頁的 key（「screen」或「subtitles」）：打開那個分頁並直接開始。 */
         const val EXTRA_START = "start"
+
+        /** 搭配 [EXTRA_START]：值要等於 SettingsStore.launchToken 才會直接開始。 */
+        const val EXTRA_TOKEN = "token"
     }
 }
 
@@ -153,8 +163,11 @@ internal fun AppRoot(
     requestedStart: MutableStateFlow<String?>,
 ) {
     val g = App.graph
-    // 打開 App 時回到上次用的分頁
-    var tab by rememberSaveable { mutableStateOf(Tab.fromKey(g.settings.current.lastTab) ?: Tab.CAMERA) }
+    // 打開 App 時回到上次用的分頁；如果是被指定分頁叫起來的（通知、捷徑、方塊），一開始就停在那一頁，
+    // 不要先閃一下別的分頁（相機頁一出現就會要相機權限）
+    var tab by rememberSaveable {
+        mutableStateOf(Tab.fromKey(requestedTab.value) ?: Tab.fromKey(g.settings.current.lastTab) ?: Tab.CAMERA)
+    }
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.TRANSLATE_MODELS) }
     val requested by requestedTab.collectAsState()
     val start by requestedStart.collectAsState()

@@ -38,10 +38,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 桌面長按 App 圖示的捷徑 -->
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
             <!-- 從其他 App 分享文字過來翻譯 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -80,6 +76,10 @@
             <meta-data
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
+            <!-- 狀態由 App 主動通知系統更新；系統不用每次拉下面板就把 App 叫起來 -->
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
         </service>
         <service
             android:name=".service.SubtitleTileService"
@@ -92,6 +92,10 @@
             </intent-filter>
             <meta-data
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+            <!-- 狀態由 App 主動通知系統更新；系統不用每次拉下面板就把 App 叫起來 -->
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
                 android:value="true" />
         </service>
 

@@ -211,6 +211,7 @@ class ScreenTranslateService : LifecycleService() {
         bubble = b
 
         ScreenTranslateBus._running.value = true
+        g.warmUp()
 
         lifecycleScope.launch {
             g.settings.state.map { it.holdToTranslate }.distinctUntilChanged().collect { applyMode(it) }
@@ -247,8 +248,10 @@ class ScreenTranslateService : LifecycleService() {
         Toast.makeText(this, "螢幕翻譯：$message", Toast.LENGTH_SHORT).show()
     }
 
+    /** 開始失敗：原因留在螢幕頁上；使用者這時可能已經回到別的 App，所以也跳一則短訊息。 */
     private fun fail(message: String): Int {
         ScreenTranslateBus._status.value = message
+        Toast.makeText(this, "螢幕翻譯：$message", Toast.LENGTH_LONG).show()
         stopSelf()
         return START_NOT_STICKY
     }

@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 
 /** 翻譯引擎的使用順序。 */
 enum class EngineMode(val label: String, val description: String) {
@@ -113,6 +114,13 @@ class SettingsStore(context: Context) {
     private val _state = MutableStateFlow(load())
     val state: StateFlow<Settings> = _state.asStateFlow()
     val current: Settings get() = _state.value
+
+    /**
+     * 這次安裝專屬的隨機代碼。快速設定方塊、桌面捷徑的 Intent 會帶著它，
+     * 主畫面看到正確的代碼才會「打開就直接開始」；其他 App 送來的 Intent 不知道代碼，只能打開分頁。
+     */
+    val launchToken: String = prefs.getString("launchToken", null)
+        ?: UUID.randomUUID().toString().also { prefs.edit().putString("launchToken", it).apply() }
 
     fun update(transform: (Settings) -> Settings) {
         val next = transform(_state.value)

@@ -29,6 +29,8 @@ import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelManager
+import tw.jptranslator.service.QuickTiles
+import java.util.concurrent.atomic.AtomicBoolean
 
 class App : Application() {
     override fun onCreate() {
@@ -36,7 +38,9 @@ class App : Application() {
         CrashReporter.install(this)
         NativeGuard.init(this)
         graph = AppGraph(this)
-        graph.warmUp()
+        // 這裡不預先載入模型：行程也可能只是為了快速設定面板的方塊而啟動，
+        // 那時載入 1 GB 以上的模型只會拖慢正在用的其他 App。等有畫面或服務時才 warmUp()
+        QuickTiles.watch(this, graph.scope)
     }
 
     companion object {
@@ -64,8 +68,14 @@ class AppGraph(val app: Application) {
     val ocr = OcrEngine()
     val speaker = Speaker(app, settings)
 
-    /** 背景預先載入字典與模型，第一次翻譯時不用等。 */
+    private val warmedUp = AtomicBoolean(false)
+
+    /**
+     * 在背景預先載入字典與模型（第一次翻譯時不用等），之後跟著設定自動換模型。
+     * 只有第一次呼叫有作用；由真的會用到翻譯的地方呼叫（主畫面、字幕與螢幕翻譯服務）。
+     */
     fun warmUp() {
+        if (!warmedUp.compareAndSet(false, true)) return
         scope.launch { openCC.warmUp() }
         scope.launch { preloadModels() }
         watchModelSelection()

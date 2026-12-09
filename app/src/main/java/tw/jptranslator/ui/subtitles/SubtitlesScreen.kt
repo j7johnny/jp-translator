@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -48,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -170,7 +172,8 @@ fun SubtitlesScreen(autoStart: Boolean = false, onAutoStartConsumed: () -> Unit 
         if (autoStart) {
             onAutoStartConsumed()
             if (!SubtitleBus.running.value) {
-                leaveAfterStart = hasAsr
+                // 沒有懸浮視窗權限時字幕只會顯示在這一頁，那就留在 App 裡
+                leaveAfterStart = hasAsr && Settings.canDrawOverlays(context)
                 start()
             }
         }
@@ -185,9 +188,21 @@ fun SubtitlesScreen(autoStart: Boolean = false, onAutoStartConsumed: () -> Unit 
     }
 
     val listState = rememberLazyListState()
+    // 有新字幕時自動捲到最下面；但使用者自己往上捲（例如要調字幕外觀）之後就不要一直拉回來，
+    // 等他捲回最下面才繼續跟
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        // 只有手指真的拖動清單才算「使用者往上捲」；自動捲動被下一句字幕打斷不算
+        listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) follow = false }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { !listState.isScrollInProgress && !listState.canScrollForward }
+            .collect { restingAtBottom -> if (restingAtBottom) follow = true }
+    }
+    LaunchedEffect(running) { if (running) follow = true }
     LaunchedEffect(lines.size, lines.lastOrNull()?.translation, partial) {
         val count = listState.layoutInfo.totalItemsCount
-        if (running && count > 0) listState.animateScrollToItem(count - 1)
+        if (running && follow && count > 0) listState.animateScrollToItem(count - 1)
     }
 
     Column(Modifier.fillMaxSize()) {

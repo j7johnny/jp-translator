@@ -12,6 +12,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import android.provider.Settings as AndroidSettings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -106,21 +107,16 @@ class SubtitleService : LifecycleService() {
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(source), type)
         } catch (e: Exception) {
-            SubtitleBus._status.value = "無法啟動字幕服務：${e.message}"
-            stopSelf()
-            return START_NOT_STICKY
+            return fail("無法啟動字幕服務：${e.message}")
         }
+        App.graph.warmUp()
 
         val audio: Flow<FloatArray> = if (source == SubtitleSource.PLAYBACK) {
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
             val data = IntentCompat.getParcelableExtra(intent, EXTRA_DATA, Intent::class.java)
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val p = data?.let { runCatching { mpm.getMediaProjection(resultCode, it) }.getOrNull() }
-            if (p == null) {
-                SubtitleBus._status.value = "沒有取得螢幕錄製授權，無法擷取聲音"
-                stopSelf()
-                return START_NOT_STICKY
-            }
+            if (p == null) return fail("沒有取得螢幕錄製授權，無法擷取聲音")
             p.registerCallback(
                 object : MediaProjection.Callback() {
                     override fun onStop() {
@@ -145,6 +141,14 @@ class SubtitleService : LifecycleService() {
         SubtitleBus._running.value = true
         SubtitleBus._status.value = "正在聽${source.label}…"
         pipelineJob = lifecycleScope.launch { runPipeline(audio, lang) }
+        return START_NOT_STICKY
+    }
+
+    /** 開始失敗：原因留在字幕頁上；使用者這時可能已經回到別的 App，所以也跳一則短訊息。 */
+    private fun fail(message: String): Int {
+        SubtitleBus._status.value = message
+        Toast.makeText(this, "影音字幕：$message", Toast.LENGTH_LONG).show()
+        stopSelf()
         return START_NOT_STICKY
     }
 
@@ -235,7 +239,8 @@ class SubtitleService : LifecycleService() {
         projection = null
         SubtitleBus._running.value = false
         SubtitleBus._partial.value = ""
-        // 不清掉 status：停止的原因（例如沒有授權、模型載入失敗）要留在畫面上給使用者看
+        // 正常聆聽中停止的就清掉說明；停止的原因（例如沒有授權、模型載入失敗）要留在畫面上給使用者看
+        if (SubtitleBus._status.value.startsWith("正在聽")) SubtitleBus._status.value = ""
         super.onDestroy()
     }
 
