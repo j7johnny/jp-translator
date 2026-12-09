@@ -23,8 +23,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         ndk {
             // ROG Phone 9（Snapdragon 8 Elite）只需要 64 位元 ARM
@@ -115,6 +115,12 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+// SherpaVersionTest 會檢查原生函式庫的版本；函式庫或下載腳本改了就要重跑
+tasks.withType<Test>().configureEach {
+    inputs.files(fileTree("src/main/jniLibs"), rootProject.file("scripts/fetch-native-deps.sh"))
+        .withPropertyName("nativeLibs")
 }
 
 dependencies {

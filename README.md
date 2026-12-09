@@ -189,7 +189,7 @@ APK 在 `app/build/outputs/apk/release/`。沒有 `keystore.properties` 時會�
 ├── .github/workflows/android.yml     測試、建置、簽章、發佈到 Releases
 └── app/src/main/
     ├── cpp/                          llama.cpp 的 JNI（llama_jni.cpp）
-    ├── java/com/k2fsa/sherpa/onnx/   sherpa-onnx 官方 Kotlin API（原封不動）
+    ├── java/com/k2fsa/sherpa/onnx/   sherpa-onnx 官方 Kotlin API（原封不動，必須和 .so 同一版，見該資料夾的 README）
     └── java/tw/jptranslator/
         ├── App.kt                    共用元件（AppGraph）
         ├── core/                     設定、雲端服務商清單、語言、OpenCC、台灣用語對照、常用句
