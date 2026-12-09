@@ -102,6 +102,8 @@ private val Dark = darkColorScheme(
 @Immutable
 data class StateColors(
     val live: Color,
+    /** 放在 [live] 上面的文字、圖示（深色主題的朱色比較亮，要用深色字） */
+    val onLive: Color,
     val liveContainer: Color,
     val onLiveContainer: Color,
     val busy: Color,
@@ -114,6 +116,7 @@ data class StateColors(
 
 private val LightState = StateColors(
     live = Color(0xFFC8361F),
+    onLive = Color.White,
     liveContainer = Color(0xFFFFDAD2),
     onLiveContainer = Color(0xFF3F0700),
     busy = Color(0xFF8A5300),
@@ -126,6 +129,7 @@ private val LightState = StateColors(
 
 private val DarkState = StateColors(
     live = Color(0xFFFF8A70),
+    onLive = Color(0xFF4A0E04),
     liveContainer = Color(0xFF5E2A20),
     onLiveContainer = Color(0xFFFFDAD2),
     busy = Color(0xFFFFB95C),

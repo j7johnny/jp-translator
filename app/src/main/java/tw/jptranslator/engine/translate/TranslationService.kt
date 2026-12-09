@@ -89,9 +89,9 @@ class TranslationService(
         if (order.isEmpty()) {
             throw TranslateException(
                 when (s.engineMode) {
-                    EngineMode.LOCAL_ONLY -> "請先到「模型」頁下載翻譯模型"
+                    EngineMode.LOCAL_ONLY -> "請先到「設定 → 翻譯模型」下載翻譯模型"
                     EngineMode.CLOUD_ONLY -> "請先到「設定」輸入雲端服務的 API Key"
-                    else -> "請先到「模型」頁下載翻譯模型，或到「設定」輸入雲端服務的 API Key"
+                    else -> "請先到「設定 → 翻譯模型」下載翻譯模型，或到「設定 → 一般設定」輸入雲端服務的 API Key"
                 },
             )
         }

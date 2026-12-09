@@ -372,7 +372,7 @@ fun BigActionButton(
         enabled = enabled,
         shape = RoundedCornerShape(20.dp),
         colors = if (running) {
-            ButtonDefaults.buttonColors(containerColor = sc.live, contentColor = Color.White)
+            ButtonDefaults.buttonColors(containerColor = sc.live, contentColor = sc.onLive)
         } else {
             ButtonDefaults.buttonColors()
         },

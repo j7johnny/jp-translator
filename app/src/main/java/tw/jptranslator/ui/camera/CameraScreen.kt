@@ -337,7 +337,7 @@ private fun HoldButton(enabled: Boolean, onDown: () -> Unit, onUp: () -> Unit) {
             Modifier.size(32.dp),
             tint = when {
                 !enabled -> scheme.onSurface.copy(alpha = 0.38f)
-                pressed -> Color.White
+                pressed -> stateColors.onLive
                 else -> scheme.onPrimary
             },
         )

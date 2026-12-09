@@ -58,7 +58,7 @@ import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.ui.MainActivity
 
-/** 螢幕翻譯服務的狀態，給 App 內的相機頁顯示。 */
+/** 螢幕翻譯服務的狀態，給 App 內的「螢幕」分頁顯示。 */
 object ScreenTranslateBus {
     internal val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
@@ -66,7 +66,7 @@ object ScreenTranslateBus {
     internal val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status.asStateFlow()
 
-    /** 螢幕上文字的語言（相機頁的「日→中／中→日」），服務執行中也可以改。 */
+    /** 螢幕上文字的語言（相機、螢幕頁右上角的「日 → 中」），服務執行中也可以改。 */
     val source = MutableStateFlow(Lang.JA)
 }
 

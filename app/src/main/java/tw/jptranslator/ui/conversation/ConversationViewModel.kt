@@ -90,9 +90,9 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!g.asr.hasLocalModel(lang) && !g.settings.current.cloudAsrEnabled) {
             _toast.value = if (lang == null) {
-                "自動模式需要能同時辨識中日文的語音模型，請先到「模型」頁下載 SenseVoice 或 Qwen3-ASR"
+                "自動模式需要能同時辨識中日文的語音模型，請先到「設定 → 語音模型」下載 SenseVoice 或 Qwen3-ASR"
             } else {
-                "請先到「模型」頁下載${lang.label}語音辨識模型"
+                "請先到「設定 → 語音模型」下載${lang.label}語音辨識模型"
             }
             return
         }
