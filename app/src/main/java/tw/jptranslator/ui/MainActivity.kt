@@ -24,12 +24,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
+import tw.jptranslator.core.CrashReporter
+import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.camera.CameraScreen
 import tw.jptranslator.ui.conversation.ConversationScreen
 import tw.jptranslator.ui.models.ModelsScreen
@@ -96,6 +102,19 @@ private fun AppRoot(incoming: MutableStateFlow<String?>, requestedTab: MutableSt
         requested?.let { key ->
             Tab.entries.firstOrNull { it.key == key }?.let { tab = it }
             requestedTab.value = null
+        }
+    }
+
+    // 上次意外關閉的原因：顯示一次，讓使用者可以複製給開發者
+    val context = LocalContext.current
+    var crashes by remember { mutableStateOf<List<CrashReporter.Report>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        crashes = withContext(Dispatchers.IO) { runCatching { CrashReporter.unseen(context) }.getOrDefault(emptyList()) }
+    }
+    if (crashes.isNotEmpty()) {
+        CrashReportDialog(crashes, title = "上次 App 意外關閉") {
+            CrashReporter.markSeen(context)
+            crashes = emptyList()
         }
     }
 

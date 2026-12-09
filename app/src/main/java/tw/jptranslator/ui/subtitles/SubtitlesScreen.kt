@@ -270,9 +270,11 @@ private fun OptionsCard(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+                            )
+                        }
                     }) { Text("去開啟") }
                 }
             }

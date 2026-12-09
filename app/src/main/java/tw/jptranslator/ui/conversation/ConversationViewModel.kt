@@ -122,7 +122,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 _toast.value = e.message ?: "無法收音"
             } finally {
                 if (listenJob == coroutineContext[Job]) _listen.value = ListenState()
@@ -169,7 +169,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                     t.text
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     updateMessage(id) { it.copy(pending = false, error = e.message ?: "翻譯失敗") }
                     null
                 }
@@ -201,9 +201,12 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
 
     fun speak(text: String, lang: Lang) {
         viewModelScope.launch {
-            if (!g.speaker.speak(text, lang)) {
+            // 只有真的沒有語音資料時才提示；念到一半被打斷不算
+            if (!g.speaker.isAvailable(lang)) {
                 _toast.value = "手機沒有${lang.label}語音，請到系統設定 → 文字轉語音 下載語音資料"
+                return@launch
             }
+            g.speaker.speak(text, lang)
         }
     }
 

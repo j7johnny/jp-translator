@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.core.ASR_PRESETS
@@ -132,7 +133,9 @@ internal fun CloudSection(s: Settings) {
                         try {
                             modelList = g.cloud.listModels(s.cloudConfig(p))
                             if (modelList.isNullOrEmpty()) testResult = "沒有找到可用的模型"
-                        } catch (e: Exception) {
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
                             testResult = "✗ ${e.message}"
                         }
                         loadingModels = false
@@ -148,7 +151,9 @@ internal fun CloudSection(s: Settings) {
                         testResult = try {
                             val out = g.cloud.test(s.cloudConfig(p))
                             "✓ 連線成功：ありがとうございます → ${g.openCC.s2twp(out)}"
-                        } catch (e: Exception) {
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
                             "✗ ${e.message}"
                         }
                         testing = false

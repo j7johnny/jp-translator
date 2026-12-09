@@ -6,6 +6,7 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -132,24 +133,29 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
             return
         }
         setState(spec.id, InstallState.Downloading(0, spec.totalBytes))
-        val job = scope.launch(Dispatchers.IO) {
+        // 先登記再啟動（LAZY），結束時只移除自己這一筆，而且在更新狀態之前移除：
+        // 下載服務看到狀態改變時，才不會以為還有下載在進行而一直不結束
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
             try {
                 var base = 0L
                 for (f in spec.files) {
                     downloadFile(spec, f, base)
                     base += f.size
                 }
+                jobs.remove(spec.id, self)
                 setState(spec.id, InstallState.Installed)
             } catch (e: CancellationException) {
-                setState(spec.id, InstallState.NotInstalled)
+                // cancel() 已經更新過狀態；這裡只處理其他原因的取消
+                if (jobs.remove(spec.id, self)) setState(spec.id, InstallState.NotInstalled)
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                jobs.remove(spec.id, self)
                 setState(spec.id, InstallState.Failed(e.message ?: "下載失敗"))
-            } finally {
-                jobs.remove(spec.id)
             }
         }
         jobs[spec.id] = job
+        job.start()
         DownloadService.start(context)
     }
 

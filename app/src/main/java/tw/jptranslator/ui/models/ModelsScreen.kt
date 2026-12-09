@@ -47,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
@@ -74,13 +76,17 @@ fun ModelsScreen() {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             importProgress = 0f
-            scope.launch {
+            val appContext = context.applicationContext
+            // 用 App 層級的 scope：匯入幾 GB 的檔案要一段時間，切換分頁不應該中斷
+            g.scope.launch(Dispatchers.Main) {
                 try {
                     val spec = g.models.importGguf(uri, null) { p -> importProgress = p }
                     g.settings.update { it.copy(llmModelId = spec.id) }
-                    Toast.makeText(context, "已匯入 ${spec.name}（${spec.promptStyle.label}格式）", Toast.LENGTH_LONG).show()
-                } catch (e: Exception) {
-                    Toast.makeText(context, e.message ?: "匯入失敗", Toast.LENGTH_LONG).show()
+                    Toast.makeText(appContext, "已匯入 ${spec.name}（${spec.promptStyle.label}格式）", Toast.LENGTH_LONG).show()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Toast.makeText(appContext, e.message ?: "匯入失敗", Toast.LENGTH_LONG).show()
                 } finally {
                     importProgress = null
                 }

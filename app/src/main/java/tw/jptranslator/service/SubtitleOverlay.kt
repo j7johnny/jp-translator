@@ -131,8 +131,8 @@ class SubtitleOverlay(
                 else -> false
             }
         }
-        wm.addView(root, params)
-        attached = true
+        // 權限可能在檢查之後才被關掉，加不上去就只在 App 裡顯示字幕
+        attached = runCatching { wm.addView(root, params) }.isSuccess
     }
 
     /** 螢幕旋轉時重新計算寬度與位置。 */

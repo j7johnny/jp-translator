@@ -2,12 +2,15 @@ package tw.jptranslator
 
 import android.app.Application
 import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.engine.asr.AsrEngine
@@ -23,6 +26,8 @@ import tw.jptranslator.models.ModelManager
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        CrashReporter.install(this)
+        NativeGuard.init(this)
         graph = AppGraph(this)
         graph.warmUp()
     }
@@ -35,7 +40,11 @@ class App : Application() {
 
 /** 整個 App 共用的元件（簡單的手動依賴注入）。 */
 class AppGraph(val app: Application) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** 背景工作的錯誤只記錄，不讓整個 App 閃退。 */
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> Log.e("App", "背景工作失敗", e) },
+    )
 
     val settings = SettingsStore(app)
     val models = ModelManager(app, scope)
@@ -57,6 +66,11 @@ class AppGraph(val app: Application) {
     suspend fun preloadModels() {
         val s = settings.current
         if (s.engineMode == EngineMode.CLOUD_ONLY) return
+        // 上次是在載入或使用模型時被關掉的：這次先不自動載入，避免一開 App 就又閃退
+        if (NativeGuard.interrupted.isNotEmpty()) {
+            Log.w("App", "上次在「${NativeGuard.interrupted.joinToString()}」時被關閉，略過預先載入")
+            return
+        }
         translator.localModel()?.let { spec ->
             runCatching {
                 llm.ensureLoaded(models.primaryFile(spec), spec.name, s.llmContext, s.llmThreads)

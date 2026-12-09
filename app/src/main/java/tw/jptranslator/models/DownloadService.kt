@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -28,10 +29,17 @@ class DownloadService : LifecycleService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         ensureChannel(this)
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, buildNotification("準備下載模型…", 0, 0),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+        try {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_ID, buildNotification("準備下載模型…", 0, 0),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } catch (e: Exception) {
+            // 例如 Android 15 的資料同步時數用完：不當前景服務，下載仍會在 App 開著時繼續
+            Log.w("DownloadService", "無法成為前景服務：${e.message}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (watching) return START_NOT_STICKY
         watching = true
         val manager = App.graph.models
@@ -59,7 +67,13 @@ class DownloadService : LifecycleService() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(text: String, progress: Int, max: Int): Notification {
+    /** Android 15：資料同步類前景服務每天最多 6 小時，時間到要自己停止，否則系統會讓 App 閃退。 */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w("DownloadService", "前景服務時間已用完，停止服務（下載會在 App 開著時繼續）")
+        stopSelf()
+    }
+
+        private fun buildNotification(text: String, progress: Int, max: Int): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

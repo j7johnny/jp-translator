@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -44,10 +46,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tw.jptranslator.App
 import tw.jptranslator.BuildConfig
+import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
+import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.common.Pill
 
 @Composable
@@ -56,7 +62,11 @@ fun SettingsScreen() {
     val context = LocalContext.current
     val s by g.settings.state.collectAsState()
     var showLicenses by remember { mutableStateOf(false) }
-    val systemInfo = remember { g.llm.systemInfo() }
+    var showCrashes by remember { mutableStateOf(false) }
+    var crashes by remember { mutableStateOf<List<CrashReporter.Report>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+    // 第一次呼叫會載入 llama.cpp 的原生函式庫，放到背景執行緒，避免卡住畫面
+    val systemInfo by produceState("") { value = withContext(Dispatchers.IO) { g.llm.systemInfo() } }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -149,7 +159,27 @@ fun SettingsScreen() {
                 if (systemInfo.isNotBlank()) {
                     Text(systemInfo, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                 }
-                TextButton(onClick = { showLicenses = !showLicenses }) { Text(if (showLicenses) "隱藏開放原始碼授權" else "開放原始碼授權") }
+                Row {
+                    TextButton(onClick = { showLicenses = !showLicenses }) { Text(if (showLicenses) "隱藏開放原始碼授權" else "開放原始碼授權") }
+                    TextButton(onClick = {
+                        scope.launch {
+                            crashes = withContext(Dispatchers.IO) { runCatching { CrashReporter.all(context) }.getOrDefault(emptyList()) }
+                            showCrashes = true
+                        }
+                    }) { Text("當機紀錄") }
+                }
+                if (showCrashes) {
+                    if (crashes.isEmpty()) {
+                        AlertDialog(
+                            onDismissRequest = { showCrashes = false },
+                            title = { Text("當機紀錄") },
+                            text = { Text("目前沒有當機紀錄。") },
+                            confirmButton = { TextButton(onClick = { showCrashes = false }) { Text("好") } },
+                        )
+                    } else {
+                        CrashReportDialog(crashes, title = "當機紀錄（${crashes.size} 筆）") { showCrashes = false }
+                    }
+                }
                 if (showLicenses) {
                     Text(LICENSES, style = MaterialTheme.typography.bodySmall)
                 }

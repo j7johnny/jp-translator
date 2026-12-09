@@ -6,8 +6,11 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -15,6 +18,7 @@
 
 #include "chat.h"
 #include "common.h"
+#include "ggml.h"
 #include "llama.h"
 #include "sampling.h"
 
@@ -48,6 +52,21 @@ struct Session {
         if (model) llama_model_free(model);
     }
 };
+
+// llama.cpp / ggml 中止（GGML_ASSERT 失敗等）時，先把原因寫進檔案再結束，
+// 讓 App 下次啟動時可以顯示給使用者（Android 上 stderr 看不到）。
+char g_abort_path[1024] = {0};
+
+void on_ggml_abort(const char * message) {
+    __android_log_write(ANDROID_LOG_FATAL, "llama.cpp", message ? message : "(null)");
+    if (g_abort_path[0] == '\0' || !message) return;
+    int fd = open(g_abort_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return;
+    const size_t n = strlen(message);
+    ssize_t ignored = write(fd, message, n);
+    (void) ignored;
+    close(fd);
+}
 
 void android_log(ggml_log_level level, const char * text, void * /*user*/) {
     int prio = ANDROID_LOG_DEBUG;
@@ -96,7 +115,11 @@ Session * from_handle(jlong handle) {
 extern "C" {
 
 JNIEXPORT void JNICALL
-Java_tw_jptranslator_engine_llm_LlamaNative_nativeInit(JNIEnv * env, jobject /*thiz*/, jstring jlib_dir) {
+Java_tw_jptranslator_engine_llm_LlamaNative_nativeInit(JNIEnv * env, jobject /*thiz*/, jstring jlib_dir,
+                                                       jstring jabort_file) {
+    const std::string abort_file = to_string(env, jabort_file);
+    snprintf(g_abort_path, sizeof(g_abort_path), "%s", abort_file.c_str());
+    ggml_set_abort_callback(on_ggml_abort);
     llama_log_set(android_log, nullptr);
     const std::string lib_dir = to_string(env, jlib_dir);
     LOGI("載入 ggml 後端：%s", lib_dir.c_str());

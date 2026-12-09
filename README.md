@@ -39,7 +39,7 @@ Silero VAD 切句 ──► 語音辨識（sherpa-onnx，本地）──► 翻�
 
 | 元件 | 技術 | 授權 |
 |---|---|---|
-| 本地翻譯 | [llama.cpp](https://github.com/ggml-org/llama.cpp) b13044，CPU 後端在執行時自動選擇最適合的 ARM 指令集（armv8.0～armv9.2，8 Elite 會用 i8mm/dotprod） | MIT |
+| 本地翻譯 | [llama.cpp](https://github.com/ggml-org/llama.cpp) b13044，CPU 後端在執行時自動選擇最適合的 ARM 指令集（armv8.0～armv9.2，8 Elite 會用 i8mm/dotprod）；依官方 Android 建議不使用 OpenMP，改用 ggml 內建執行緒池 | MIT |
 | 本地語音辨識、VAD | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.3 + ONNX Runtime、Silero VAD | Apache-2.0 / MIT |
 | 文字辨識 | Google ML Kit Text Recognition v2（日文、中文模型內建在 APK） | ML Kit 條款 |
 | 簡轉繁 | [OpenCC](https://github.com/BYVoid/OpenCC) 字典（s2twp），Kotlin 實作 | Apache-2.0 |
@@ -176,7 +176,8 @@ APK 在 `app/build/outputs/apk/release/`。沒有 `keystore.properties` 時會�
 ## 注意事項
 
 - **有些 App 禁止擷取聲音**（例如 Netflix 等有版權保護的串流），字幕會收不到聲音，這時改用「麥克風」來源。
-- 本地模型第一次載入需要幾秒；App 啟動時會在背景預先載入。
+- 本地模型第一次載入需要幾秒；App 啟動時會在背景預先載入。如果上次是在載入或使用模型時閃退，下次開啟會先暫停預載，避免一開就又閃退。
+- **App 閃退時：** 重新打開會自動跳出「上次 App 意外關閉」的紀錄（也可以在 設定 → 當機紀錄 查看），按「複製」或「分享」傳給開發者。紀錄包含 Java 錯誤堆疊、原生程式當機的 tombstone 摘要、被系統關閉的原因（記憶體不足、ANR），以及當時正在載入或使用哪個模型。
 - ROG Phone 9 建議設定：翻譯 6 執行緒、語音 4 執行緒（預設值）。開著 X 模式效能最好。
 - Hy-MT3 7B 需要 12 GB 以上記憶體的機型。
 - API Key 只存在手機上這個 App 的私有空間，只會送到對應服務商的網址。

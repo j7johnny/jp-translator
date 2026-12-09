@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tw.jptranslator.core.CrashReporter
+import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.models.Sampling
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -36,17 +38,23 @@ class LlmException(message: String) : Exception(message)
 class LocalLlm(private val context: Context) {
 
     private val dispatcher = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "local-llm").apply { priority = Thread.MAX_PRIORITY }
+        // 不用最高優先權：llama.cpp 的工作執行緒會繼承，並在 token 之間忙等，會搶走畫面與收音的 CPU
+        Thread(r, "local-llm")
     }.asCoroutineDispatcher()
 
     private var handle = 0L
+    private val cancelLock = Any()
     private var loadedKey: String? = null
+    private var loadedName = ""
 
     private val _status = MutableStateFlow<LlmStatus>(LlmStatus.Idle)
     val status: StateFlow<LlmStatus> = _status.asStateFlow()
 
     private fun ensureNative() {
-        LlamaNative.init(context.applicationInfo.nativeLibraryDir)
+        LlamaNative.init(
+            context.applicationInfo.nativeLibraryDir,
+            CrashReporter.nativeAbortFile(context).path,
+        )
     }
 
     /** 確認指定的模型已載入；換模型或改了設定時會先卸載舊的。 */
@@ -58,13 +66,16 @@ class LocalLlm(private val context: Context) {
         if (!file.exists()) throw LlmException("找不到模型檔：${file.name}")
         _status.value = LlmStatus.Loading(displayName)
         val t0 = System.currentTimeMillis()
-        val h = LlamaNative.nativeLoad(file.path, nCtx, nThreads)
+        val h = NativeGuard.step("llm", "載入翻譯模型 $displayName") {
+            LlamaNative.nativeLoad(file.path, nCtx, nThreads)
+        }
         if (h == 0L) {
             _status.value = LlmStatus.Error("無法載入 $displayName")
             throw LlmException("無法載入模型 $displayName（檔案可能損毀，或格式不支援）")
         }
         handle = h
         loadedKey = key
+        loadedName = displayName
         val info = LlamaNative.nativeModelInfo(h)?.toString(Charsets.UTF_8).orEmpty()
         Log.i(TAG, "載入 $displayName 花了 ${System.currentTimeMillis() - t0} ms：$info")
         _status.value = LlmStatus.Ready(displayName, info)
@@ -106,18 +117,22 @@ class LocalLlm(private val context: Context) {
             val job = coroutineContext[Job]
             // 協程被取消時（使用者換頁、開始下一句），通知原生端停止。
             // 原生呼叫會佔住這條執行緒，所以用另一個子協程等待取消。
+            // finished 與 nativeCancel 用同一把鎖：產生結束後就不會再對這個 handle 呼叫取消
+            // （否則可能在模型被釋放之後才寫入，或誤取消下一句）
             val finished = AtomicBoolean(false)
             val watcher = launch(Dispatchers.Default) {
                 try {
                     awaitCancellation()
                 } finally {
-                    if (!finished.get()) LlamaNative.nativeCancel(h)
+                    synchronized(cancelLock) {
+                        if (!finished.get()) LlamaNative.nativeCancel(h)
+                    }
                 }
             }
             try {
                 runGenerate(h, prompt, sampling, maxTokens, job, onText, stop)
             } finally {
-                finished.set(true)
+                synchronized(cancelLock) { finished.set(true) }
                 watcher.cancel()
             }
         }
@@ -134,14 +149,16 @@ class LocalLlm(private val context: Context) {
     ): String {
         val bytes = ByteArrayOutputStream()
         val t0 = System.nanoTime()
-        val n = LlamaNative.nativeGenerate(
-            h, prompt.toByteArray(), maxTokens,
-            sampling.temperature, sampling.topK, sampling.topP, sampling.minP, sampling.repeatPenalty,
-        ) { piece ->
-            bytes.write(piece)
-            val text = decodeComplete(bytes.toByteArray())
-            onText(text)
-            job?.isActive != false && !stop(text)
+        val n = NativeGuard.step("llm", "用 $loadedName 翻譯") {
+            LlamaNative.nativeGenerate(
+                h, prompt.toByteArray(), maxTokens,
+                sampling.temperature, sampling.topK, sampling.topP, sampling.minP, sampling.repeatPenalty,
+            ) { piece ->
+                bytes.write(piece)
+                val text = decodeComplete(bytes.toByteArray())
+                onText(text)
+                job?.isActive != false && !stop(text)
+            }
         }
         when {
             n == LlamaNative.ERR_CANCELLED -> throw CancellationException("已取消")

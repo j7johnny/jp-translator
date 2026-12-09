@@ -96,7 +96,7 @@ class TranslationService(
             )
         }
 
-        var lastError: Exception? = null
+        var lastError: Throwable? = null
         for (useLocal in order) {
             try {
                 val result = if (useLocal) {
@@ -110,7 +110,7 @@ class TranslationService(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 lastError = e
             }
         }

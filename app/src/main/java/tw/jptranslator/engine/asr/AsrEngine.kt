@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.core.TaiwanTerms
@@ -170,7 +171,7 @@ class AsrEngine(
                     stream.setOption("language", if (lang == Lang.JA) "Japanese" else "Chinese")
                 }
                 stream.acceptWaveform(samples, AudioFormat.SAMPLE_RATE)
-                rec.decode(stream)
+                NativeGuard.step("asr", "用 ${spec.name} 辨識語音") { rec.decode(stream) }
                 val r = rec.getResult(stream)
                 val detected = when {
                     spec.languages.size == 1 -> spec.languages.first()
@@ -212,9 +213,15 @@ class AsrEngine(
             val t0 = System.currentTimeMillis()
             val config = buildConfig(spec, threads)
             val rec = try {
-                OfflineRecognizer(assetManager = null, config = config)
+                NativeGuard.step("asr", "載入語音模型 ${spec.name}") {
+                    OfflineRecognizer(assetManager = null, config = config)
+                }
             } catch (e: IllegalArgumentException) {
                 throw AsrException("無法載入 ${spec.name}，請刪除後重新下載")
+            } catch (t: Throwable) {
+                // 原生函式庫載入失敗（UnsatisfiedLinkError 等）不是 Exception，轉成一般錯誤避免閃退
+                Log.e(TAG, "載入 ${spec.name} 失敗", t)
+                throw AsrException("無法載入 ${spec.name}（${t.javaClass.simpleName}: ${t.message}）")
             }
             Log.i(TAG, "載入 ${spec.name} 花了 ${System.currentTimeMillis() - t0} ms")
             // buildConfig 一律從自動判斷語言開始

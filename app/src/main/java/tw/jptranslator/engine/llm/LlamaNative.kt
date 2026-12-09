@@ -12,14 +12,20 @@ internal object LlamaNative {
     private var initialized = false
 
     @Synchronized
-    fun init(nativeLibDir: String) {
+    fun init(nativeLibDir: String, abortFile: String) {
         if (initialized) return
-        System.loadLibrary("llama-jni")
-        nativeInit(nativeLibDir)
+        // 載入失敗是 Error（UnsatisfiedLinkError），一般的 catch (Exception) 接不到，會讓 App 閃退
+        try {
+            System.loadLibrary("llama-jni")
+        } catch (t: Throwable) {
+            throw IllegalStateException("無法載入本地翻譯引擎（${t.message}）", t)
+        }
+        nativeInit(nativeLibDir, abortFile)
         initialized = true
     }
 
-    external fun nativeInit(nativeLibDir: String)
+    /** [abortFile]：llama.cpp 中止（GGML_ASSERT）前把原因寫進這個檔案，下次啟動時顯示。 */
+    external fun nativeInit(nativeLibDir: String, abortFile: String)
     external fun nativeSystemInfo(): ByteArray
     external fun nativeLoad(path: String, nCtx: Int, nThreads: Int): Long
     external fun nativeFree(handle: Long)

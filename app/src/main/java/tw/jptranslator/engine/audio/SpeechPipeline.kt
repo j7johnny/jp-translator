@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.AsrResult
 import tw.jptranslator.engine.asr.AudioFormat
@@ -61,12 +62,16 @@ class SpeechPipeline(
     private val assets: AssetManager,
     private val asr: AsrEngine,
 ) {
-    fun run(
-        audio: Flow<FloatArray>,
-        tuning: VadTuning,
-        lang: () -> Lang?,
-    ): Flow<SpeechEvent> = channelFlow {
-        val vad = Vad(
+
+    /** 建立 Silero VAD。原生函式庫載入失敗是 Error，轉成 IOException 讓呼叫端顯示錯誤而不是閃退。 */
+    private fun createVad(tuning: VadTuning): Vad = try {
+        NativeGuard.step("vad", "啟動語音偵測（Silero VAD）") { newVad(tuning) }
+    } catch (t: Throwable) {
+        throw java.io.IOException("無法啟動語音偵測（${t.javaClass.simpleName}: ${t.message}）", t)
+    }
+
+    private fun newVad(tuning: VadTuning): Vad =
+        Vad(
             assetManager = assets,
             config = VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
@@ -81,6 +86,13 @@ class SpeechPipeline(
                 numThreads = 1,
             ),
         )
+
+    fun run(
+        audio: Flow<FloatArray>,
+        tuning: VadTuning,
+        lang: () -> Lang?,
+    ): Flow<SpeechEvent> = channelFlow {
+        val vad = createVad(tuning)
         val busy = AtomicBoolean(false)
         val segments = Channel<FloatArray>(Channel.UNLIMITED)
 

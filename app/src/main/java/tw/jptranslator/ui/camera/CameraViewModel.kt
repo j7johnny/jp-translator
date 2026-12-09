@@ -60,6 +60,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private var previousTexts: Set<String> = emptySet()
     @Volatile private var liveBusy = false
     private var cloudJob: Job? = null
+    private var analyzeJob: Job? = null
 
     init {
         // 翻譯工作：一次翻一塊，翻完再看畫面上還有什麼沒翻
@@ -75,7 +76,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     _ui.update { it.copy(translations = it.translations + (next to t.text)) }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     failed += next
                     _ui.update { it.copy(message = e.message) }
                 }
@@ -116,7 +117,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(liveBlocks = blocks) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 frame.recycle()
                 liveBusy = false
@@ -126,14 +127,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 拍下目前畫面（或從相簿選的照片），完整辨識並翻譯所有文字。 */
     fun freeze(bitmap: Bitmap) {
-        _ui.value.frozen?.takeIf { it != bitmap }?.recycle()
+        // 舊照片不手動 recycle：辨識或雲端精翻可能還在用它，交給 GC 回收
+        cloudJob?.cancel()
         _ui.update { it.copy(frozen = bitmap, frozenBlocks = emptyList(), liveBlocks = emptyList(), cloud = null) }
         analyzeFrozen(bitmap)
     }
 
     private fun analyzeFrozen(bitmap: Bitmap) {
         _ui.update { it.copy(analyzing = true) }
-        viewModelScope.launch(Dispatchers.Default) {
+        analyzeJob?.cancel()
+        analyzeJob = viewModelScope.launch(Dispatchers.Default) {
             try {
                 val blocks = g.ocr.recognize(InputImage.fromBitmap(bitmap, 0), _ui.value.source)
                 // 由上而下、由左而右排好，清單比較好讀
@@ -147,8 +150,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 wanted.value = sorted.filter { it.translatable }.map { it.text }
             } catch (e: CancellationException) {
+                _ui.update { it.copy(analyzing = false) }
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 _ui.update { it.copy(analyzing = false, message = "文字辨識失敗：${e.message}") }
             }
         }
@@ -178,6 +182,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun unfreeze() {
         cloudJob?.cancel()
+        analyzeJob?.cancel()
         _ui.update { it.copy(frozen = null, frozenBlocks = emptyList(), cloud = null, cloudBusy = false) }
         wanted.value = emptyList()
         previousTexts = emptySet()
@@ -220,7 +225,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 _ui.update { it.copy(cloudBusy = false) }
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 _ui.update { it.copy(cloudBusy = false, message = e.message ?: "雲端翻譯失敗") }
             }
         }
@@ -228,6 +233,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retryFailed() {
         failed.clear()
-        wanted.value = wanted.value.toList()
+        // StateFlow 遇到相同內容不會通知，先清空再放回去，翻譯工作才會醒來重試
+        val current = wanted.value
+        wanted.value = emptyList()
+        wanted.value = current
     }
 }

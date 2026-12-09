@@ -22,7 +22,9 @@ set(GGML_SYSTEM_ARCH "ARM" CACHE STRING "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
 set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
-set(GGML_OPENMP ON CACHE BOOL "" FORCE)
+# 不用 OpenMP：llama.cpp 官方 Android 文件與 Snapdragon 建置都關閉它，
+# 改用 ggml 自己的執行緒池（大小核手機上比較穩定，也不會在 token 之間忙等耗電）
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
 # KleidiAI 需要在編譯時從 GitHub 下載原始碼，預設關閉；可用 -PllamaKleidiai=true 開啟
 if(NOT DEFINED GGML_CPU_KLEIDIAI)

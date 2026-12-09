@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import tw.jptranslator.core.Lang
 import tw.jptranslator.ui.common.BigTextDialog
@@ -246,11 +248,15 @@ private fun LiveCamera(vm: CameraViewModel, ui: CameraUi) {
             CameraHolder.capture = null
         }
     }
-    // 每隔一段時間取一張預覽畫面做文字辨識
-    LaunchedEffect(previewView) {
-        while (true) {
-            delay(800)
-            previewView.bitmap?.let(vm::processLiveFrame)
+    // 每隔一段時間取一張預覽畫面做文字辨識（App 在背景時暫停）
+    LaunchedEffect(previewView, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(800)
+                // 預覽還沒排版好（寬或高是 0）時 CameraX 會丟例外；記憶體不足也只略過這一張
+                val frame = runCatching { previewView.bitmap }.getOrNull()
+                if (frame != null) vm.processLiveFrame(frame)
+            }
         }
     }
 

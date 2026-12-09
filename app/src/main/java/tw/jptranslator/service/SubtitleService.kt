@@ -96,6 +96,7 @@ class SubtitleService : LifecycleService() {
         val source = SubtitleSource.entries.getOrNull(intent.getIntExtra(EXTRA_SOURCE, 0)) ?: SubtitleSource.PLAYBACK
         val lang = Lang.fromCode(intent.getStringExtra(EXTRA_LANG))
 
+        SubtitleBus._status.value = ""
         ensureChannel(this)
         val type = if (source == SubtitleSource.PLAYBACK) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
@@ -176,7 +177,7 @@ class SubtitleService : LifecycleService() {
                     upsert(SubtitleLine(id, from, text, t.text, done = true))
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     upsert(SubtitleLine(id, from, text, "（${e.message ?: "翻譯失敗"}）", done = true, error = true))
                 }
             }
@@ -200,7 +201,7 @@ class SubtitleService : LifecycleService() {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             SubtitleBus._status.value = "字幕停止：${e.message}"
         } finally {
             queue.close()
@@ -234,7 +235,7 @@ class SubtitleService : LifecycleService() {
         projection = null
         SubtitleBus._running.value = false
         SubtitleBus._partial.value = ""
-        SubtitleBus._status.value = ""
+        // 不清掉 status：停止的原因（例如沒有授權、模型載入失敗）要留在畫面上給使用者看
         super.onDestroy()
     }
 

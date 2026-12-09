@@ -43,7 +43,8 @@ class Speaker(context: Context, private val settings: SettingsStore) {
 
             override fun onError(utteranceId: String, errorCode: Int) = finish(utteranceId, false)
 
-            override fun onStop(utteranceId: String, interrupted: Boolean) = finish(utteranceId, false)
+            // 被新的一句或使用者打斷不是錯誤
+            override fun onStop(utteranceId: String, interrupted: Boolean) = finish(utteranceId, true)
         })
     }
 
@@ -63,7 +64,7 @@ class Speaker(context: Context, private val settings: SettingsStore) {
         return localesFor(lang).any { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
     }
 
-    /** 念出文字，念完才回傳；被取消時立即停止。回傳 false 代表無法念出。 */
+    /** 念出文字，念完才回傳；被取消時立即停止。回傳 false 代表無法念出（沒有語音或語音引擎出錯）。 */
     suspend fun speak(text: String, lang: Lang): Boolean {
         if (text.isBlank() || !ready.await()) return false
         val locale = localesFor(lang).firstOrNull { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
@@ -85,7 +86,7 @@ class Speaker(context: Context, private val settings: SettingsStore) {
 
     fun stop() {
         tts.stop()
-        pending.keys.toList().forEach { finish(it, false) }
+        pending.keys.toList().forEach { finish(it, true) }
         _speaking.value = false
     }
 }
