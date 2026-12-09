@@ -127,10 +127,13 @@ class ScreenLiveTracker(
         return changed
     }
 
-    /** 要排隊翻譯的文字：大的（通常是標題、對話）先翻。 */
-    fun wanted(translations: Map<String, String>): List<String> =
+    /**
+     * 要排隊翻譯的文字：大的（通常是標題、對話）先翻。
+     * [skip] 是剛剛翻譯失敗的文字：先讓給其他文字，不要一直佔著名額。
+     */
+    fun wanted(translations: Map<String, String>, skip: Set<String> = emptySet()): List<String> =
         candidates.asSequence()
-            .filter { it.text !in translations }
+            .filter { it.text !in translations && it.text !in skip }
             .sortedByDescending { it.box.area }
             .map { it.text }
             .distinct()

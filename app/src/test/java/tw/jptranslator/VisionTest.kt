@@ -204,6 +204,8 @@ class VisionTest {
 
         // 一次只排幾塊，大的先翻
         assertEquals(listOf("大きい文字", "中くらい"), tracker.wanted(emptyMap()))
+        // 剛剛翻譯失敗的先讓給其他文字，不要一直佔著名額
+        assertEquals(listOf("中くらい", "設定"), tracker.wanted(emptyMap(), skip = setOf("大きい文字")))
 
         // 譯文和原文一樣（手機介面本來就是中文）：不貼，也不再排隊
         val translations = mapOf("設定" to "設定", "大きい文字" to "大字")
@@ -243,12 +245,14 @@ class VisionTest {
             assertEquals(mapOf("a" to "A", "c" to "C"), tr.translations.value)
             assertEquals(listOf("ja:a", "ja:b", "ja:c"), calls.toList())
             assertEquals(listOf("壞掉了"), errors.toList())
+            assertEquals(setOf("b"), tr.failedTexts)
 
             // 失敗的再試一次
             failB = false
             tr.retryFailed()
             withTimeout(5000) { tr.translations.first { it.size == 3 } }
             assertEquals("B", tr.translations.value["b"])
+            assertTrue(tr.failedTexts.isEmpty())
 
             // 換方向：之前的結果清掉，用新的語言重翻
             tr.setSource(Lang.ZH)

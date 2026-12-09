@@ -37,6 +37,9 @@ class BlockTranslator(
     private val wanted = MutableStateFlow(Request())
     private val failed: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** 翻譯失敗、暫時不會再試的文字；呼叫 [retryFailed] 之後才會再試。 */
+    val failedTexts: Set<String> get() = failed
+
     /** 文字的語言。 */
     @Volatile
     var source: Lang = source

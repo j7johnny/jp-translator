@@ -115,10 +115,11 @@ class ScreenCapture(private val projection: MediaProjection) {
         val w = img.width
         val h = img.height
         val src = plane.buffer
+        // 同一張影像可能被讀第二次，先倒回開頭
+        src.rewind()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val tightRow = w * plane.pixelStride
         if (plane.rowStride == tightRow && src.remaining() >= tightRow * h) {
-            src.rewind()
             bmp.copyPixelsFromBuffer(src)
         } else {
             // 每一列後面有補齊用的空白：一列一列複製，把空白去掉

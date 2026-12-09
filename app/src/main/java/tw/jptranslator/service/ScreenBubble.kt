@@ -136,6 +136,8 @@ class ScreenBubble(
         var startY = 0
         var dragging = false
         var down = false
+        // 按下時的模式：按著的途中模式被切換，這次手勢仍照按下時的模式收尾
+        var holdGesture = false
         mainView.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -143,8 +145,9 @@ class ScreenBubble(
                     startX = params.x; startY = params.y
                     dragging = false
                     down = true
+                    holdGesture = holdMode
                     setPressed(true)
-                    if (holdMode) onHoldStart()
+                    if (holdGesture) onHoldStart()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -152,10 +155,10 @@ class ScreenBubble(
                     val dx = e.rawX - downX
                     val dy = e.rawY - downY
                     // 按住翻譯時手指難免會抖，要拖得比較遠才算是想移動按鈕
-                    val slop = dp(if (holdMode) 28 else 10)
+                    val slop = dp(if (holdGesture) 28 else 10)
                     if (!dragging && (abs(dx) > slop || abs(dy) > slop)) {
                         dragging = true
-                        if (holdMode) onHoldEnd()
+                        if (holdGesture) onHoldEnd()
                     }
                     if (dragging) moveTo(startX + dx.toInt(), startY + dy.toInt())
                     true
@@ -165,7 +168,8 @@ class ScreenBubble(
                     down = false
                     setPressed(false)
                     if (!dragging) {
-                        if (holdMode) onHoldEnd() else if (e.actionMasked == MotionEvent.ACTION_UP) onTap()
+                        if (holdGesture) onHoldEnd()
+                        else if (!holdMode && e.actionMasked == MotionEvent.ACTION_UP) onTap()
                     }
                     true
                 }
