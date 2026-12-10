@@ -297,6 +297,11 @@ class LocalLlm(
         val cfg = config()
         val result = run(handle, cfg.parallel) { queue.peekFirst().let { it is Gen && it.model == model } }
         if (result != null) _perf.value = result
+        // 原生程式一個請求都沒拿就回來了（不該發生）：這個請求要以錯誤結束，不然會一直重試、空轉
+        if (queue.peekFirst() === head) {
+            queue.pollFirst()
+            head.fail(LlmException("本地模型無法執行"))
+        }
     }
 
     /**

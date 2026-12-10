@@ -32,10 +32,12 @@ object TextLayout {
         group.lines.any(::isColumn) && group.lines.all { isColumn(it) || it.text.length == 1 }
 
     /**
-     * 整理辨識結果：直排的塊把欄由右到左排好；[merge] 時再把屬於同一個對話框的塊合併。
-     * 橫排的塊原樣保留。回傳的順序：直排（合併後）在原本第一塊的位置。
+     * 整理辨識結果：把屬於同一個對話框的直排文字合併成一塊，欄由右到左排好。橫排的塊原樣保留。
+     * 回傳的順序：直排（合併後）在原本第一塊的位置。
+     * [merge] 關掉時完全不動，保留文字辨識原本的分塊和順序（合併或排序出錯時的退路）。
      */
     fun arrange(groups: List<TextGroup>, merge: Boolean = true): List<TextGroup> {
+        if (!merge) return groups
         val vertical = groups.map { it.lines.isNotEmpty() && isVertical(it) }
         val parent = IntArray(groups.size) { it }
         fun find(i: Int): Int {
@@ -49,15 +51,13 @@ object TextLayout {
             }
             return r
         }
-        if (merge) {
-            for (i in groups.indices) {
-                if (!vertical[i]) continue
-                for (j in i + 1 until groups.size) {
-                    if (vertical[j] && sameBubble(groups[i], groups[j])) {
-                        val a = find(i)
-                        val b = find(j)
-                        if (a != b) parent[max(a, b)] = min(a, b)
-                    }
+        for (i in groups.indices) {
+            if (!vertical[i]) continue
+            for (j in i + 1 until groups.size) {
+                if (vertical[j] && sameBubble(groups[i], groups[j])) {
+                    val a = find(i)
+                    val b = find(j)
+                    if (a != b) parent[max(a, b)] = min(a, b)
                 }
             }
         }
@@ -69,22 +69,50 @@ object TextLayout {
             }
             if (find(i) != i) continue
             val lines = groups.indices.filter { vertical[it] && find(it) == i }.flatMap { groups[it].lines }
-            // 直排由右到左讀；同一欄位置（上下兩段）的由上到下
-            out += TextGroup(lines.sortedWith(compareBy({ -(it.box.left + it.box.right) }, { it.box.top })))
+            out += TextGroup(readingOrder(lines))
         }
         return out
     }
 
     /**
-     * 兩塊直排文字是不是同一個對話框：左右緊鄰（間隔小於大約一欄的寬度），
-     * 而且上下大部分重疊。不同的對話框之間隔著框線和留白，間隔會比較大。
+     * 直排的讀法：欄由右到左；同一欄（辨識時被拆成上下幾段，例如句尾的「！」自己一段）由上到下。
+     * 是不是同一欄看左右有沒有重疊，不能直接比中心點：上下兩段的中心常常差個一兩個像素。
+     */
+    internal fun readingOrder(lines: List<TextLine>): List<TextLine> {
+        val columns = ArrayList<MutableList<TextLine>>()
+        // 先放寬的（完整的一欄），窄的（單獨的標點）才知道要歸到哪一欄
+        for (line in lines.sortedByDescending { it.box.width }) {
+            val column = columns.firstOrNull { sameColumn(it.first(), line) }
+            if (column != null) column += line else columns += mutableListOf(line)
+        }
+        return columns
+            .sortedByDescending { it.first().box.left + it.first().box.right }
+            .flatMap { column -> column.sortedBy { it.box.top } }
+    }
+
+    private fun sameColumn(a: TextLine, b: TextLine): Boolean {
+        val overlap = min(a.box.right, b.box.right) - max(a.box.left, b.box.left)
+        return overlap * 2 >= min(a.box.width, b.box.width)
+    }
+
+    /** 這一塊裡「一欄」的寬度（取中間值），大約就是字的大小；沒有完整的一欄時是 null。 */
+    private fun columnWidth(group: TextGroup): Int? {
+        val widths = group.lines.filter(::isColumn).map { it.box.width }.sorted()
+        return if (widths.isEmpty()) null else widths[widths.size / 2]
+    }
+
+    /**
+     * 兩塊直排文字是不是同一個對話框：字差不多大、左右緊鄰（間隔小於大約一欄的寬度），
+     * 而且上下大部分重疊。不同的對話框之間隔著框線和留白，間隔會比較大；
+     * 旁邊的小字（註解、振假名）字的大小差很多，不算同一句話。
      */
     internal fun sameBubble(a: TextGroup, b: TextGroup): Boolean {
-        val widths = (a.lines + b.lines).filter(::isColumn).map { it.box.width }.sorted()
-        if (widths.isEmpty()) return false
-        val column = widths[widths.size / 2]
+        val wa = columnWidth(a) ?: return false
+        val wb = columnWidth(b) ?: return false
+        val small = min(wa, wb)
+        if (max(wa, wb) * 10 > small * 16) return false
         val gap = max(a.box.left, b.box.left) - min(a.box.right, b.box.right)
-        if (gap * 10 > column * 8) return false
+        if (gap * 10 > small * 8) return false
         val overlap = min(a.box.bottom, b.box.bottom) - max(a.box.top, b.box.top)
         return overlap * 2 >= min(a.box.height, b.box.height)
     }

@@ -13,7 +13,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,21 +120,23 @@ class VisualCheckTest(private val dark: Boolean) {
         (field.get(target) as MutableStateFlow<T>).value = value
     }
 
-    private fun shot(name: String, content: @Composable () -> Unit) {
+    private fun shot(name: String, before: () -> Unit = {}, content: @Composable () -> Unit) {
         val mode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
         g.settings.update { it.copy(themeMode = mode) }
         rule.mainClock.autoAdvance = false
         rule.setContent { JpTranslatorTheme(mode) { Surface(Modifier.fillMaxSize()) { content() } } }
         rule.mainClock.advanceTimeBy(600)
+        before()
+        rule.mainClock.advanceTimeBy(600)
         rule.onRoot().captureRoboImage(File(out, "$name-${if (dark) "dark" else "light"}.png").path)
     }
 
     /** 整個 App（含下方分頁列），停在指定的分頁。 */
-    private fun app(name: String, tab: String) {
+    private fun app(name: String, tab: String, before: () -> Unit = {}) {
         // 「video」不是分頁，是字幕分頁裡的子頁：要像通知那樣用「指定分頁」打開
         val requested = if (tab == "video") "video" else null
         g.settings.update { it.copy(lastTab = if (tab == "video") "subtitles" else tab) }
-        shot(name) { AppRoot(MutableStateFlow(null), MutableStateFlow(requested), MutableStateFlow(null)) }
+        shot(name, before) { AppRoot(MutableStateFlow(null), MutableStateFlow(requested), MutableStateFlow(null)) }
     }
 
     private fun signPhoto(): Bitmap {
@@ -199,6 +204,25 @@ class VisualCheckTest(private val dark: Boolean) {
         g.settings.update { it.copy(holdToTranslate = true) }
         ScreenTranslateBus._running.value = true
         app("2-screen-running", "screen")
+    }
+
+    /** 螢幕頁最下面的「速度」展開後的樣子。 */
+    @Test
+    fun screenSpeed() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        ScreenTranslateBus._running.value = true
+        ScreenTranslateBus._timing.value = ScreenTranslateBus.Timing(lookMs = 38, ocrMs = 212, blocks = 14, translated = 14, firstMs = 640, totalMs = 3900)
+        setField<LlmPerf?>(g.llm, "_perf", LlmPerf(230, 310, 3700, 3900, 70, 4, 14))
+        try {
+            app("2-screen-speed", "screen") {
+                rule.onNodeWithText("速度").performScrollTo().performClick()
+                rule.mainClock.advanceTimeBy(600)
+                rule.onNodeWithText("複製這些數字").performScrollTo()
+            }
+        } finally {
+            ScreenTranslateBus._timing.value = ScreenTranslateBus.Timing()
+            setField<LlmPerf?>(g.llm, "_perf", null)
+        }
     }
 
     @Test

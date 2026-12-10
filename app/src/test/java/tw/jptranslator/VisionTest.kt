@@ -353,10 +353,75 @@ class VisionTest {
         assertEquals(listOf("逃げろ！", "早く"), merged[1].lines.map { it.text })
         assertEquals(caption, merged[2])
 
-        // 不合併時只整理每一塊裡面欄的順序
-        val plain = TextLayout.arrange(bubble + other + caption, merge = false)
-        assertEquals(5, plain.size)
-        assertEquals(listOf("言ってるのか", "？"), plain[2].lines.map { it.text })
+        // 關掉合併時完全不動：保留文字辨識原本的分塊和順序
+        assertEquals(bubble + other + caption, TextLayout.arrange(bubble + other + caption, merge = false))
+    }
+
+    @Test
+    fun verticalColumnSplitIntoPiecesIsReadTopToBottom() {
+        // 同一欄被拆成上下兩段，下面那段（句尾的「！」）的中心偏右了幾個像素：還是要接在後面
+        val body = TextLine("逃げろ", Box(200, 100, 230, 190))
+        val mark = TextLine("！", Box(204, 195, 230, 225))
+        val next = TextLine("早く行け", Box(160, 100, 190, 220))
+        val out = TextLayout.arrange(listOf(TextGroup(listOf(mark, next, body))))
+        assertEquals(listOf("逃げろ", "！", "早く行け"), out.single().lines.map { it.text })
+    }
+
+    @Test
+    fun verticalMergeIgnoresSmallTextBesideTheBubble() {
+        val bubble = TextGroup(listOf(TextLine("そうだな", Box(300, 100, 340, 260))))
+        // 旁邊的小字（字只有一半大）：就算靠得很近也不是同一句話
+        val aside = TextGroup(listOf(TextLine("ちいさい", Box(275, 100, 293, 172))))
+        // 振假名：緊貼在右邊的一小欄
+        val ruby = TextGroup(listOf(TextLine("ふり", Box(342, 110, 356, 138))))
+        assertFalse(TextLayout.sameBubble(bubble, aside))
+        assertFalse(TextLayout.sameBubble(bubble, ruby))
+        // 字差不多大（假名的欄比漢字窄一點）還是會合併
+        val kana = TextGroup(listOf(TextLine("ですよね", Box(256, 100, 290, 250))))
+        assertTrue(TextLayout.sameBubble(bubble, kana))
+    }
+
+    @Test
+    fun blockTranslatorDropsOffScreenBlocksOnlyWhenSlotsAreNeeded(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val started = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val cancelled = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val gate = CompletableDeferred<Unit>()
+        val tr = BlockTranslator(scope, Lang.JA, parallel = { 2 }) { text, _ ->
+            started += text
+            try {
+                gate.await()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                cancelled += text
+                throw e
+            }
+            text.uppercase()
+        }
+        try {
+            tr.want(listOf("a", "b"))
+            withTimeout(5000) { while (started.size < 2) delay(5) }
+
+            // 畫面換成只有一塊新的：名額滿了，停掉一塊舊的讓位就夠了，另一塊繼續翻完
+            tr.want(listOf("c"))
+            withTimeout(5000) { while ("c" !in started) delay(5) }
+            assertEquals(1, cancelled.size)
+
+            // 沒有新的在等：舊的不用停
+            tr.want(emptyList())
+            delay(100)
+            assertEquals(1, cancelled.size)
+
+            gate.complete(Unit)
+            val survivor = listOf("a", "b").single { it !in cancelled }
+            withTimeout(5000) { tr.translations.first { it.size == 2 } }
+            assertEquals(mapOf(survivor to survivor.uppercase(), "c" to "C"), tr.translations.value)
+            // 被讓位的那一塊不算失敗：回到畫面上會再翻一次
+            assertTrue(tr.failedTexts.isEmpty())
+            tr.want(cancelled.toList())
+            withTimeout(5000) { tr.translations.first { it.size == 3 } }
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

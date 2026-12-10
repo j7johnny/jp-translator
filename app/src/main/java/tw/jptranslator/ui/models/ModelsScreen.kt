@@ -223,10 +223,12 @@ fun ModelsScreen(kind: ModelKind) {
                 TextButton(onClick = {
                     confirmDelete = null
                     scope.launch {
-                        // 刪的是正在用的翻譯模型才需要卸載；刪完會自動改載入其他已下載的模型
-                        if (spec.kind == ModelKind.ASR) g.asr.releaseAll()
-                        else if (spec.id == currentLlm?.id) g.llm.unload()
+                        // 先刪檔案再卸載：反過來的話，排隊中的翻譯會在刪除之前又把它載回來。
+                        // 已經載入的模型在卸載之前還能照常用（檔案的內容要等沒人用了才真的消失）。
+                        val wasCurrent = spec.kind != ModelKind.ASR && spec.id == currentLlm?.id
                         g.models.delete(spec)
+                        if (spec.kind == ModelKind.ASR) g.asr.releaseAll()
+                        else if (wasCurrent) g.llm.unload()
                     }
                 }) { Text("刪除") }
             },

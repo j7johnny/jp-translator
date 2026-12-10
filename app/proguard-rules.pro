@@ -3,8 +3,9 @@
 
 # ── llama.cpp JNI ───────────────────────────────────────────
 -keep class tw.jptranslator.engine.llm.LlamaNative { *; }
--keep interface tw.jptranslator.engine.llm.LlamaNative$TokenCallback { *; }
--keep class * implements tw.jptranslator.engine.llm.LlamaNative$TokenCallback { *; }
+# 原生程式用名稱找回呼的方法（next / onToken / onDone）
+-keep interface tw.jptranslator.engine.llm.LlamaNative$* { *; }
+-keep class * implements tw.jptranslator.engine.llm.LlamaNative$RunCallback { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 
 # ── Anthropic Java SDK（用 Jackson 反射序列化）──────────────────

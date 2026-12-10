@@ -2,6 +2,11 @@ package tw.jptranslator.engine.translate
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +60,9 @@ class BlockTranslator(
     /** 正在翻的文字：每一塊只會有一個工作在翻。 */
     private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** 正在翻的文字 → 它的工作（要讓位時用來單獨取消）。 */
+    private val running = ConcurrentHashMap<String, Job>()
+
     // ── 計時：一輪 = 從開始有東西要翻，到全部翻完 ──
     private val roundLock = Any()
     private var roundActive = 0
@@ -106,6 +114,27 @@ class BlockTranslator(
     /** 目前畫面上想翻譯的文字（排在前面的先翻）。 */
     fun want(texts: List<String>) {
         wanted.update { it.copy(texts = texts) }
+        makeRoom()
+    }
+
+    /**
+     * 名額滿了、畫面上又有新的文字在等：把「畫面上已經沒有」的那幾塊停掉，讓位給看得到的。
+     * 名額還夠的時候不停：讓它翻完記起來，文字辨識的結果在兩種寫法之間跳動時才不會一直重來。
+     */
+    private fun makeRoom() {
+        if (running.isEmpty()) return
+        val texts = wanted.value.texts
+        val waiting = texts.count(::available)
+        if (waiting == 0) return
+        val keep = texts.toHashSet()
+        var free = parallel().coerceIn(1, MAX_PARALLEL) - inFlight.size
+        for ((text, job) in running) {
+            if (free >= waiting) break
+            if (text !in keep && job.isActive) {
+                job.cancel()
+                free++
+            }
+        }
     }
 
     /** 換翻譯方向：之前的結果都不適用了。 */
@@ -137,18 +166,25 @@ class BlockTranslator(
                     var ok = false
                     roundBegin()
                     try {
-                        val text = translate(next, src)
+                        // 包成一個可以單獨取消的工作：畫面捲走時 makeRoom() 只停這一塊，不影響其他塊
+                        val text = coroutineScope {
+                            val work = async { translate(next, src) }
+                            running[next] = work
+                            work.await()
+                        }
                         // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了
                         if (src == this@BlockTranslator.source) {
                             _translations.update { old -> trim(old) + (next to text) }
                             ok = true
                         }
                     } catch (e: CancellationException) {
-                        throw e
+                        // 整個翻譯器被關掉就結束；只是這一塊被讓位的話，回去拿下一塊
+                        if (!currentCoroutineContext().isActive) throw e
                     } catch (e: Throwable) {
                         failed += next
                         e.message?.let(onError)
                     } finally {
+                        running -= next
                         inFlight -= next
                         roundEnd(ok)
                     }

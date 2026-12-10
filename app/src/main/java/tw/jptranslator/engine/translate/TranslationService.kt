@@ -65,6 +65,21 @@ class TranslationService(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
+    /**
+     * 畫面上很多塊文字一起翻時，同時送幾塊。本地模型照設定（幾句一起算比較快）；
+     * 會先用雲端的時候最多 [CLOUD_PARALLEL] 塊，一次送太多容易被服務商限流。
+     */
+    fun blockParallel(): Int {
+        val s = settings.current
+        if (s.llmParallel <= CLOUD_PARALLEL) return s.llmParallel
+        val localFirst = when (s.engineMode) {
+            EngineMode.LOCAL_ONLY, EngineMode.LOCAL_FIRST -> localModel() != null
+            EngineMode.CLOUD_FIRST -> !cloudAvailable()
+            EngineMode.CLOUD_ONLY -> false
+        }
+        return if (localFirst) s.llmParallel else minOf(s.llmParallel, CLOUD_PARALLEL)
+    }
+
     suspend fun translate(
         text: String,
         from: Lang,
@@ -199,6 +214,9 @@ class TranslationService(
     }
 
     companion object {
+        /** 用雲端翻畫面上的多塊文字時，最多同時送幾塊。 */
+        const val CLOUD_PARALLEL = 4
+
         /** 測速用的句子：招牌、廣播、對話、漫畫台詞，長短都有。 */
         val BENCH_TEXTS = listOf(
             "まもなく、3番線に電車が参ります。危ないですから、黄色い線の内側までお下がりください。",
