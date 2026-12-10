@@ -232,7 +232,8 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun startRun() {
+    /** only：v0.6 遠端「/probe try、run」在閒置時只跑指定的項目（代號＋額外參數）。 */
+    private fun startRun(only: List<Pair<String, org.json.JSONObject?>>? = null) {
         if (runner != null) return
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -265,7 +266,7 @@ class MainActivity : Activity() {
                 } else appendLog("GitHub 測試計畫：$err（照畫面上的設定跑）")
             }
             val f = try {
-                r.runAll(o)
+                if (only != null) r.runOnly(o, only) else r.runAll(o)
             } catch (e: Throwable) {
                 appendLog("!! 主程式例外：$e")
                 null
@@ -382,17 +383,34 @@ class MainActivity : Activity() {
             Remote.setLive(applicationContext, on)
             return "即時通知 Claude：${if (on) "開" else "關"}（App 的勾選框下次開啟時會更新）"
         }
+        if (cmd == "info") return Info.run(applicationContext, args)
         val act = current ?: this
         val r = act.runner
         if (r != null) return r.command(cmd, args)
+        fun canStart() = when {
+            !Remote.settings.remoteStart -> "App 沒有允許遠端開始（設定裡的勾選框）"
+            !visible -> "App 不在螢幕上，不能開始（子行程的畫面要從看得到的主畫面開）"
+            else -> null
+        }
         return when (cmd) {
-            "start" -> when {
-                !Remote.settings.remoteStart -> "App 沒有允許遠端開始（設定裡的勾選框）"
-                !visible -> "App 不在螢幕上，不能開始（子行程的畫面要從看得到的主畫面開）"
-                else -> { act.runOnUiThread { act.startRun() }; "開始測試（照畫面上的勾選＋GitHub 測試計畫）" }
+            "try", "run", "rerun" -> {
+                val only = if (cmd == "try") args.firstOrNull()?.let { listOf(it to parseParams(args.drop(1))) }
+                else args.map { it to null }
+                when {
+                    only.isNullOrEmpty() -> "用法：/probe try <代號> 參數=值 …，或 /probe run <代號…>"
+                    else -> canStart() ?: run {
+                        act.runOnUiThread { act.startRun(only) }
+                        "開始只跑：${only.joinToString { (id, p) -> id + (p?.let { "（$it）" } ?: "") }}"
+                    }
+                }
+            }
+            "start" -> canStart() ?: run {
+                act.runOnUiThread { act.startRun() }
+                "開始測試（照畫面上的勾選＋GitHub 測試計畫）"
             }
             "status" -> "目前沒有在測試（App 開著，${SysInfo.thermalLine(applicationContext)}）"
-            else -> "目前沒有在測試；可用 /probe start（需要在 App 裡允許）"
+            "help" -> "目前沒有在測試。指令：start、run <代號…>、try <代號> 參數=值 …、info …、status、live on|off"
+            else -> "目前沒有在測試；可用 /probe start、run、try（需要在 App 裡允許遠端開始）、info"
         }
     }
 

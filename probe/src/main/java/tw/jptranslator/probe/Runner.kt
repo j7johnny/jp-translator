@@ -123,14 +123,50 @@ class Runner(
     @Volatile var plan: Remote.Plan? = null
     private var planErr: String? = null
     private val extraSkip: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val rerunQueue = ConcurrentLinkedQueue<String>()
+    /** 要插隊跑的項目：代號＋額外參數（/probe rerun、/probe try）。 */
+    private val rerunQueue = ConcurrentLinkedQueue<Pair<String, org.json.JSONObject?>>()
     private val executed = ConcurrentHashMap<String, Job>()
+    /** 試跑時列出的全部項目（還沒輪到的也能用 /probe try 先跑）。 */
+    private val plannedJobs = ConcurrentHashMap<String, Job>()
+    private fun lookup(id: String) = executed[id] ?: plannedJobs[id]
     private var rerunCount = 0
 
     fun stop() {
         stopped = true
         paused = false
         workerPid.takeIf { it > 0 }?.let { Process.killProcess(it) }
+    }
+
+    /**
+     * v0.6：只跑指定的幾項（/probe try、/probe run 在閒置時）：先試跑流程取得每一項的設定，再依序跑，跑完寫結果檔。
+     * requests：代號＋額外參數。
+     */
+    suspend fun runOnly(o: Options, requests: List<Pair<String, org.json.JSONObject?>>): File {
+        planning = true
+        restCounter = 0
+        runCatching { body(o, Models.dir(context)) }.onFailure { onLine("!! 試跑流程時發生例外：$it") }
+        planning = false
+        planned.clear()
+        runStart = System.currentTimeMillis()
+        KeepAliveService.start(context)
+        try {
+            for ((id, p) in requests) {
+                val job = plannedJobs[id]
+                if (job == null) { Remote.important("不認得的代號：$id"); continue }
+                planned += Planned("$id#t", job.title, estimate(job))
+            }
+            for ((id, p) in requests) {
+                if (cancelled) break
+                val job = plannedJobs[id] ?: continue
+                runOne(job.copy(id = "$id#t", title = job.title + if (p != null) "（試跑）" else ""), force = true, extra = p)
+                drainReruns()
+            }
+        } finally {
+            KeepAliveService.stop(context)
+        }
+        val f = writeReport(o, started = runStart)
+        Remote.important("指定項目跑完（${requests.joinToString { it.first }}，共 ${fmtDur(((System.currentTimeMillis() - runStart) / 1000).toInt())}）；結果檔：${f.name}")
+        return f
     }
 
     /** 跑完回傳結果檔。 */
@@ -518,7 +554,9 @@ class Runner(
             "- `/probe unskip <代號…>`\n" +
             "- `/probe pause`：這一項做完後暫停；`/probe resume`：繼續\n" +
             "- `/probe reload`：馬上重讀 GitHub 上的測試計畫（平常每一項開始前都會重讀）\n" +
-            "- `/probe rerun <代號…>`：在下一項之前重跑（套用測試計畫裡最新的個別參數；被略過的項目也可以）\n" +
+            "- `/probe rerun <代號…>`：在下一項之前重跑（套用測試計畫裡最新的個別參數；還沒輪到、被略過的項目也可以）\n" +
+            "- `/probe try <代號> 參數=值 …`：用指定參數插隊跑一次，例如 `/probe try cpu-Q4_0 cfgThreads=5,6 cfgPoll=-1,-1 cfgPin=1,1 cfgPrio=0,0`；閒置時也可以（要允許遠端開始）\n" +
+            "- `/probe info freq|thermal|mem|cpu|process|models|logcat [行數]|last|part <代號>`：查手機狀態或上一個結果檔\n" +
             "- `/probe live on|off`：即時通知 Claude（重要事件貼到草稿 PR）\n" +
             "- `/probe start`：App 閒置時開始測試（要在 App 裡允許）"
     }
@@ -543,7 +581,7 @@ class Runner(
             if (it.id == cur) maxOf(it.est - elapsedCur, 5) else it.est
         }
         if (cur != null && planned.none { it.id == cur }) remaining += maxOf(currentEst - elapsedCur, 5)
-        remaining += rerunQueue.sumOf { id -> executed[id]?.let { estimate(it) } ?: 0 }
+        remaining += rerunQueue.sumOf { (id, _) -> lookup(id)?.let { estimate(it) } ?: 0 }
         val elapsed = ((now - runStart) / 1000).toInt()
         val fraction = if (elapsed + remaining <= 0) 0 else (1000L * elapsed / (elapsed + remaining)).toInt()
         val finish = SimpleDateFormat("HH:mm", Locale.US).format(Date(now + remaining * 1000L))
@@ -626,11 +664,20 @@ class Runner(
             if (p != null) { plan = p; planErr = null; "已重讀測試計畫：${p.describe()}" } else "重讀失敗：$err（沿用原本的計畫）"
         }
         "rerun", "run" -> {
-            val known = args.filter { executed.containsKey(it) }
+            val known = args.filter { lookup(it) != null }
             val unknown = args - known.toSet()
-            known.forEach { rerunQueue += it }
+            known.forEach { rerunQueue += it to null }
             (if (known.isNotEmpty()) "下一項之前會跑：${known.joinToString()}" else "") +
-                (if (unknown.isNotEmpty()) "；這些代號還沒輪到或不存在：${unknown.joinToString()}（還沒輪到的可以用測試計畫的 only／params）" else "")
+                (if (unknown.isNotEmpty()) "；不認得的代號：${unknown.joinToString()}" else "")
+        }
+        "try" -> {
+            val id = args.firstOrNull()
+            val p = parseParams(args.drop(1))
+            when {
+                id == null -> "用法：/probe try <代號> 參數=值 …"
+                lookup(id) == null -> "不認得的代號：$id"
+                else -> { rerunQueue += id to p; "下一項之前會跑 $id，參數：$p" }
+            }
         }
         "help" -> HELP
         else -> "不認得的指令「$cmd」。\n$HELP"
@@ -671,10 +718,11 @@ class Runner(
 
     private suspend fun drainReruns() {
         while (!cancelled) {
-            val id = rerunQueue.poll() ?: break
-            val job = executed[id] ?: continue
+            val (id, extra) = rerunQueue.poll() ?: break
+            val job = lookup(id) ?: continue
             rerunCount++
-            runOne(job.copy(id = "$id#r$rerunCount", title = "${job.title}（重跑 #$rerunCount）"), force = true)
+            val tag = if (extra != null) "試跑" else "重跑"
+            runOne(job.copy(id = "$id#r$rerunCount", title = "${job.title}（$tag #$rerunCount）"), force = true, extra = extra)
         }
     }
 
@@ -707,13 +755,14 @@ class Runner(
     private suspend fun run(job: Job): Bundle? {
         if (planning) {
             planned += Planned(job.id, job.title, estimate(job))
+            plannedJobs[job.id] = job
             return fakeResult(job)
         }
         drainReruns()
         return runOne(job, force = false)
     }
 
-    private suspend fun runOne(job0: Job, force: Boolean): Bundle? {
+    private suspend fun runOne(job0: Job, force: Boolean, extra: org.json.JSONObject? = null): Bundle? {
         refreshPlan()
         waitWhilePaused()
         executed.putIfAbsent(job0.id.substringBefore('#'), job0)
@@ -725,7 +774,10 @@ class Runner(
             return null
         }
         val args = Bundle(job0.args)
-        val override = plan?.params(job0.id)
+        var override = plan?.params(job0.id)
+        if (extra != null && extra.length() > 0) {
+            override = (override ?: org.json.JSONObject()).also { o -> extra.keys().forEach { o.put(it, extra.get(it)) } }
+        }
         if (override != null) Remote.applyParams(args, override)
         val job = job0.copy(args = args)
         currentId = job.id
@@ -918,7 +970,7 @@ class Runner(
         // 回報到 GitHub：失敗、閃退、逾時、有「!!」警告的是重要事件
         val report = "[${job.id}] ${job.title}：$status（${sec} 秒）$note\n" +
             Remote.excerpt(runCatching { part.readText() }.getOrDefault(""))
-        if (status != "完成" || alerts.isNotEmpty()) Remote.important(report) else Remote.routine(report)
+        if (status != "完成" || alerts.isNotEmpty() || job.id.contains('#')) Remote.important(report) else Remote.routine(report)
         return result
     }
 
@@ -926,7 +978,7 @@ class Runner(
     private fun remainingAfterCurrent(): Int {
         val cur = currentId
         return planned.filter { it.id != cur && it.id !in doneIds && allowed(it.id) }.sumOf { it.est } +
-            rerunQueue.sumOf { id -> executed[id]?.let { estimate(it) } ?: 0 }
+            rerunQueue.sumOf { (id, _) -> lookup(id)?.let { estimate(it) } ?: 0 }
     }
 
     /** 子行程不正常結束：查系統記錄的結束原因，並附上它的 logcat。 */
@@ -984,4 +1036,24 @@ class Runner(
         parts.forEach { out.appendText(runCatching { it.readText() }.getOrElse { e -> "（讀不到 ${it.name}：$e）\n" }) }
         return out
     }
+}
+
+/** 「參數=值」轉成 JSON：整數、小數、true/false、逗號分隔的整數陣列，其他當字串。 */
+fun parseParams(words: List<String>): org.json.JSONObject? {
+    if (words.isEmpty()) return null
+    val o = org.json.JSONObject()
+    for (w in words) {
+        val k = w.substringBefore('=', "").trim()
+        val v = w.substringAfter('=', "").trim()
+        if (k.isEmpty()) continue
+        when {
+            v.toIntOrNull() != null -> o.put(k, v.toInt())
+            v.toDoubleOrNull() != null -> o.put(k, v.toDouble())
+            v == "true" || v == "false" -> o.put(k, v == "true")
+            v.contains(',') && v.split(',').all { it.trim().toIntOrNull() != null } ->
+                o.put(k, org.json.JSONArray(v.split(',').map { it.trim().toInt() }))
+            else -> o.put(k, v)
+        }
+    }
+    return o
 }

@@ -41,4 +41,4 @@
 ## 指令
 
 在結果 issue（#1）或草稿 PR（#2）留言，開頭是 `/probe`，只接受 repo 擁有者的帳號，App 每 30 秒讀一次：
-`status`、`stop`、`skip [代號…]`、`unskip 代號…`、`pause`、`resume`、`reload`、`rerun 代號…`、`live on|off`、`start`、`help`。
+`status`、`stop`、`skip [代號…]`、`unskip 代號…`、`pause`、`resume`、`reload`、`rerun 代號…`、`try 代號 參數=值 …`、`run 代號…`、`info …`、`live on|off`、`start`、`help`（0.6.0 起有 try／run／info）。
