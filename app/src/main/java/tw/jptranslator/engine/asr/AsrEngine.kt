@@ -27,9 +27,10 @@ import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.core.TaiwanTerms
 import tw.jptranslator.models.AsrArch
-import tw.jptranslator.models.ModelCatalog
-import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelManager
+import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.ModelSpec
 import java.util.concurrent.Executors
 
@@ -62,6 +63,7 @@ data class AsrResult(
  */
 class AsrEngine(
     private val models: ModelManager,
+    private val chooser: ModelChooser,
     private val settings: SettingsStore,
     private val openCC: OpenCC,
     private val cloudAsr: CloudAsr,
@@ -70,7 +72,10 @@ class AsrEngine(
         Thread(r, "asr").apply { priority = Thread.MAX_PRIORITY - 1 }
     }.asCoroutineDispatcher()
 
-    /** 最多同時留兩個辨識器在記憶體（例如日文用 ReazonSpeech、中文用 SenseVoice）。 */
+    /**
+     * 同時留在記憶體裡的辨識器（例如日文用 Parakeet、中文用 SenseVoice，影片轉字幕再用 Whisper），
+     * 上限見 [MAX_LOADED]、[MAX_LOADED_BYTES]，最久沒用的先卸。
+     */
     private val recognizers = LinkedHashMap<String, Loaded>(4, 0.75f, true)
 
     /** [configLang] 是目前設定裡的語言（SenseVoice、Whisper 的語言寫在設定裡，換語言要 setConfig）。 */
@@ -81,25 +86,26 @@ class AsrEngine(
     val status: StateFlow<AsrStatus> = _status.asStateFlow()
 
     /**
-     * 選擇適合的辨識模型。[lang] 為 null 代表要自動判斷語言，此時必須用能辨識兩種語言的模型。
+     * [useCase] 要用的辨識模型（指定的，或照那種用法的偏好自動挑的）。
+     * [lang] 為 null 代表要自動判斷語言，此時必須用能辨識兩種語言、而且會自己判斷語言的模型：
+     * 日文那一格指定的符合就用它，再來是中文那一格指定的，都沒有就自動挑。
      */
-    fun modelFor(lang: Lang?): ModelSpec? {
-        val s = settings.current
-        // 設定的模型不在時照備用順位找，不照畫面上的排列順序（見 ModelCatalog.fallbackRank）
-        val installed = models.installedModels(ModelKind.ASR).sortedBy { ModelCatalog.fallbackRank(it.id) }
-        fun pick(id: String?) = installed.firstOrNull { it.id == id }
-        return when (lang) {
-            Lang.JA -> pick(s.asrJaModelId)?.takeIf { Lang.JA in it.languages }
-                ?: installed.firstOrNull { Lang.JA in it.languages }
-            Lang.ZH -> pick(s.asrZhModelId)?.takeIf { Lang.ZH in it.languages }
-                ?: installed.firstOrNull { Lang.ZH in it.languages }
-            null -> listOfNotNull(pick(s.asrZhModelId), pick(s.asrJaModelId))
-                .firstOrNull { it.languages.size > 1 && it.autoDetect }
-                ?: installed.firstOrNull { it.languages.size > 1 && it.autoDetect }
+    fun modelFor(lang: Lang?, useCase: UseCase = UseCase.CONVERSATION): ModelSpec? = when (lang) {
+        Lang.JA -> chooser.choose(useCase, ModelSlot.ASR_JA).spec
+        Lang.ZH -> chooser.choose(useCase, ModelSlot.ASR_ZH).spec
+        null -> {
+            val both = { s: ModelSpec -> s.languages.size > 1 && s.autoDetect }
+            val ja = chooser.choose(useCase, ModelSlot.ASR_JA, both)
+            val zh = chooser.choose(useCase, ModelSlot.ASR_ZH, both)
+            when {
+                ja.pinned -> ja.spec
+                zh.pinned -> zh.spec
+                else -> ja.spec ?: zh.spec
+            }
         }
     }
 
-    fun hasLocalModel(lang: Lang?): Boolean = modelFor(lang) != null
+    fun hasLocalModel(lang: Lang?, useCase: UseCase = UseCase.CONVERSATION): Boolean = modelFor(lang, useCase) != null
 
     private fun cloudEnabled(): Boolean {
         val s = settings.current
@@ -107,17 +113,22 @@ class AsrEngine(
     }
 
     /** 預先載入常用的辨識模型，第一次說話時就不用等。 */
-    suspend fun warmUp(lang: Lang?) {
-        val spec = modelFor(lang) ?: return
+    suspend fun warmUp(lang: Lang?, useCase: UseCase = UseCase.CONVERSATION) {
+        val spec = modelFor(lang, useCase) ?: return
         runCatching { withContext(dispatcher) { recognizer(spec) } }
     }
 
     /**
      * 辨識一段語音。[partial] 為 true 時是說話途中的即時預覽，只用本地模型、不做雲端備援。
      */
-    suspend fun transcribe(samples: FloatArray, lang: Lang?, partial: Boolean = false): AsrResult {
+    suspend fun transcribe(
+        samples: FloatArray,
+        lang: Lang?,
+        partial: Boolean = false,
+        useCase: UseCase = UseCase.CONVERSATION,
+    ): AsrResult {
         val s = settings.current
-        val local = modelFor(lang)
+        val local = modelFor(lang, useCase)
         // 慢的模型（例如 Whisper）不做即時預覽，免得預覽卡住整句的正式辨識
         if (partial && local != null && !local.livePreview) return AsrResult("", lang ?: Lang.JA, "", 0)
         val useCloudFirst = !partial && cloudEnabled() &&
@@ -233,9 +244,11 @@ class AsrEngine(
         val threads = settings.current.asrThreads.coerceIn(1, 8)
         val key = "${spec.id}|$threads"
         recognizers[key]?.let { return it }
-        // 換掉執行緒設定不同的舊辨識器，並限制同時載入的數量
+        // 換掉執行緒設定不同的舊辨識器，並限制同時載入的數量與大小（最久沒用的先卸）
         recognizers.keys.filter { it.startsWith("${spec.id}|") }.forEach { recognizers.remove(it)?.recognizer?.release() }
-        while (recognizers.size >= 2) {
+        while (recognizers.isNotEmpty() &&
+            (recognizers.size >= MAX_LOADED || recognizers.values.sumOf { it.spec.totalBytes } + spec.totalBytes > MAX_LOADED_BYTES)
+        ) {
             val eldest = recognizers.keys.first()
             recognizers.remove(eldest)?.recognizer?.release()
         }
@@ -362,6 +375,12 @@ class AsrEngine(
 
     companion object {
         private const val TAG = "AsrEngine"
+
+        /** 最多同時留幾個辨識器（各種用法的日文、中文模型可能都不一樣）。 */
+        private const val MAX_LOADED = 3
+
+        /** 加起來最大多少（照模型檔的大小算）；一個自己就超過時還是可以載入，只是會先把其他的卸掉。 */
+        private const val MAX_LOADED_BYTES = 3L * 1024 * 1024 * 1024
 
         private val CJK_GAP =
             Regex("(?<=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。，！？])\\s+(?=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。，！？])")

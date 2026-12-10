@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.engine.llm.LlmPerf
 
@@ -70,7 +71,7 @@ class Benchmark(
 
     fun start() {
         if (job?.isActive == true) return
-        val model = translator.localModel()
+        val model = translator.localModel(UseCase.CONVERSATION)
         if (model == null) {
             _state.value = BenchState(error = "還沒有下載本地翻譯模型")
             return

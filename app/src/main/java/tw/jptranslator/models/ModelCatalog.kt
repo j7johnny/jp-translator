@@ -468,10 +468,14 @@ object ModelCatalog {
     /** 內建的文字辨識（ML Kit）的 id，也是設定的預設值。 */
     const val OCR_BUILT_IN = "mlkit"
 
-    /** PP-OCR 模型資料夾裡的檔名：偵測模型、辨識模型、辨識模型的設定（裡面有字表）。 */
+    /** PP-OCR 模型資料夾裡的檔名：偵測模型、辨識模型、字表（官方版寫在辨識模型的設定 rec.yml 裡；漫畫版是一行一個字的 keys.txt）。 */
     const val OCR_DET = "det.onnx"
     const val OCR_REC = "rec.onnx"
     const val OCR_KEYS = "rec.yml"
+    const val OCR_KEYS_TXT = "keys.txt"
+
+    /** PP-OCRv6 漫畫版（偵測、後處理的參數和官方版不同，見 PaddleParams.MANGA）。 */
+    const val OCR_MANGA = "pp-ocrv6-manga"
 
     /** Hugging Face 上固定在某一個版本的檔案（模型和字表要是同一版，不能跟著 main 變）。 */
     private fun pinned(repo: String, commit: String, remote: String, local: String, size: Long) =
@@ -491,15 +495,34 @@ object ModelCatalog {
             files = emptyList(),
         ),
         ModelSpec(
+            id = OCR_MANGA,
+            kind = ModelKind.OCR,
+            name = "PP-OCRv6 漫畫版（最推薦）",
+            publisher = "Kellenok（以百度 PP-OCRv6 為基礎，用漫畫資料集 Manga109-s 再訓練）",
+            released = "2026 年 11 月",
+            speed = "快・一張畫面約 0.4 秒",
+            description = "專門為漫畫、動畫畫面調過的 PP-OCRv6：直排的對話框一欄一欄讀，連手寫的狀聲詞也讀得到，橫排的招牌菜單也一樣好。" +
+                "實測 6 頁公開的漫畫測試頁，字元正確率 94～96%（官方版 84～92%），例如「すごいのハッケン!!」「働き者の母親を持つと」官方版會讀錯；" +
+                "合成的菜單照片、車站告示、App 畫面都是 100%；實機錄影的那頁漫畫每一欄都對。" +
+                "找字的模型比官方版小很多，整張比官方版快三成左右。授權是 Apache-2.0。",
+            recommended = true,
+            files = listOf(
+                pinned("Kellenok/PP-OCRv6_manga", "d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a", "det/manga_det.onnx", OCR_DET, 1_816_958),
+                pinned("Kellenok/PP-OCRv6_manga", "d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a", "rec/manga_rec.onnx", OCR_REC, 21_334_702),
+                pinned("Kellenok/PP-OCRv6_manga", "d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a", "ppocrv6_dict.txt", OCR_KEYS_TXT, 76_327),
+            ),
+        ),
+        ModelSpec(
             id = "pp-ocrv6-small",
             kind = ModelKind.OCR,
-            name = "PP-OCRv6 small（直排漫畫比較準）",
+            name = "PP-OCRv6 small（官方版）",
             publisher = "中國 百度 PaddlePaddle",
             released = "2026 年 6 月",
-            speed = "中等・一張畫面約 0.7 秒",
+            speed = "中等・一張畫面約 0.6 秒",
             description = "先把每一行（直排是每一欄）框出來再一行一行讀，適合漫畫、遊戲、小說這類直排的字，橫排也能讀。" +
                 "實測用同一段實機錄影的畫面：ML Kit 讀錯的那幾個對話框每一欄都讀對，連續幾張畫面的結果也一致" +
                 "（即時模式比較不會跳來跳去）；偵測時把畫面縮小一半仍然讀得到。比 ML Kit 慢，手機上的速度和耗電還沒有實測；" +
+                "後來找到的漫畫版在同樣的測試裡更準、更快，一般用漫畫版就好；這個留給想比較的人。" +
                 "載入或執行失敗時會自動改回 ML Kit。授權是 Apache-2.0。",
             files = listOf(
                 pinned("PaddlePaddle/PP-OCRv6_small_det_onnx", "28fe5895c24fd108c19eb3e8479f4ab385fbfc62", "inference.onnx", OCR_DET, 9_880_512),
@@ -528,7 +551,7 @@ object ModelCatalog {
         // 1.3.0 新增
         "x-asr-zh-en", "fire-red-asr2-aed", "cohere-transcribe",
         // 文字辨識：內建的永遠在，排第一
-        OCR_BUILT_IN, "pp-ocrv6-small",
+        OCR_BUILT_IN, "pp-ocrv6-small", OCR_MANGA,
     )
 
     /** 備用順位，數字小的先用；不在清單裡的（自己匯入的模型）排最後。 */

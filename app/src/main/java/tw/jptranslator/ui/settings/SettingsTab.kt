@@ -13,12 +13,13 @@ import tw.jptranslator.ui.common.ScreenHeader
 import tw.jptranslator.ui.common.SegmentedChoice
 import tw.jptranslator.ui.models.ModelsScreen
 
-/** 「設定」分頁裡的四個子頁。 */
+/** 「設定」分頁裡的五個子頁。 */
 enum class SettingsPage(val label: String) {
-    TRANSLATE_MODELS("翻譯模型"),
-    SPEECH_MODELS("語音模型"),
-    OCR_MODELS("文字辨識"),
-    GENERAL("一般設定"),
+    USES("用途"),
+    TRANSLATE_MODELS("翻譯"),
+    SPEECH_MODELS("語音"),
+    OCR_MODELS("辨識"),
+    GENERAL("一般"),
 }
 
 /** 「設定」分頁：模型管理和一般設定放在一起，上面一排切換。 */
@@ -36,6 +37,7 @@ fun SettingsTab(page: SettingsPage, onPage: (SettingsPage) -> Unit) {
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (page) {
+                SettingsPage.USES -> UsesScreen()
                 SettingsPage.TRANSLATE_MODELS -> ModelsScreen(ModelKind.LLM)
                 SettingsPage.SPEECH_MODELS -> ModelsScreen(ModelKind.ASR)
                 SettingsPage.OCR_MODELS -> ModelsScreen(ModelKind.OCR)

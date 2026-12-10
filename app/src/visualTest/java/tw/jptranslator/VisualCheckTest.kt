@@ -59,6 +59,8 @@ import tw.jptranslator.ui.AppRoot
 import tw.jptranslator.ui.camera.CameraUi
 import tw.jptranslator.ui.camera.CameraViewModel
 import tw.jptranslator.ui.common.EngineSheetContent
+import tw.jptranslator.models.UseCase
+import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.ui.conversation.ConversationViewModel
 import tw.jptranslator.ui.conversation.ListenMode
 import tw.jptranslator.ui.conversation.ListenState
@@ -115,10 +117,23 @@ class VisualCheckTest(private val dark: Boolean) {
         g.models.refreshStates()
         // 背景會試著載入（沒有原生函式庫所以一定失敗），等它結束再蓋掉狀態
         Thread.sleep(1500)
-        val llm = g.translator.localModel()
+        val llm = g.translator.localModel(UseCase.CONVERSATION)
         setField(g.llm, "_status", if (llm != null && llmReady) LlmStatus.Ready(llm.name, "", 3200, 1) else LlmStatus.Idle)
+        // 對話用的模型「已經在記憶體裡」（狀態列顯示綠色）
+        if (llm != null && llmReady) setLoaded(llm.name)
         setField(g.asr, "_status", AsrStatus.Idle)
     }
+
+    /** 假裝這些翻譯模型已經載入（LocalLlm 用來回答 isReady 的快照也一起改）。 */
+    private fun setLoaded(vararg names: String) {
+        setField(g.llm, "_loaded", names.toList())
+        val keys = names.mapNotNull { n -> g.models.models.value.firstOrNull { it.name == n } }
+            .map { "${g.models.primaryFile(it).path}|${g.settings.current.llmContext}|${if (g.settings.current.llmGpu) 99 else 0}" }
+            .toSet()
+        g.llm.javaClass.getDeclaredField("readyKeys").apply { isAccessible = true }.set(g.llm, keys)
+    }
+
+    private fun nameOf(id: String) = g.models.models.value.first { it.id == id }.name
 
     @Suppress("UNCHECKED_CAST")
     private fun <T> setField(target: Any, name: String, value: T) {
@@ -353,10 +368,19 @@ class VisualCheckTest(private val dark: Boolean) {
         app("4-conversation-talking", "conversation")
     }
 
+    /** 設定 → 用途：每種用法自動挑到的模型，有的已經在記憶體裡、有的建議下載。 */
+    @Test
+    fun settingsUses() {
+        fakeModels("hy-mt3-1.8b", "galtransl-v4-4b", "plamo-3-translate-0.8b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
+        g.settings.update { it.withPinned(UseCase.CAMERA, ModelSlot.LLM, "plamo-3-translate-0.8b") }
+        setLoaded(nameOf("hy-mt3-1.8b"), nameOf("galtransl-v4-4b"))
+        app("5-settings-uses", "settings")
+    }
+
     @Test
     fun settingsModels() {
-        fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "sensevoice")
-        app("5-settings-models", "settings")
+        fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "galtransl-v4-4b", "sensevoice")
+        shot("5-settings-models") { SettingsTab(SettingsPage.TRANSLATE_MODELS) {} }
     }
 
     @Test
@@ -374,8 +398,7 @@ class VisualCheckTest(private val dark: Boolean) {
     /** 文字辨識引擎：PP-OCRv6 已下載並選用。 */
     @Test
     fun settingsOcr() {
-        fakeModels("hy-mt3-1.8b", "sensevoice", "pp-ocrv6-small")
-        g.settings.update { it.copy(ocrModelId = "pp-ocrv6-small") }
+        fakeModels("hy-mt3-1.8b", "sensevoice", "pp-ocrv6-manga")
         shot("5-settings-ocr") { SettingsTab(SettingsPage.OCR_MODELS) {} }
     }
 
@@ -390,7 +413,16 @@ class VisualCheckTest(private val dark: Boolean) {
     fun engineSheet() {
         fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
         check(g.models.installedModels(ModelKind.LLM).size == 2)
-        shot("6-engine-sheet") { EngineSheetContent {} }
+        shot("6-engine-sheet") { EngineSheetContent(UseCase.CONVERSATION) {} }
+    }
+
+    /** 螢幕翻譯：最適合的 GalTransl 在背景載入，這段時間先用已經載入的 Hy-MT3 翻。 */
+    @Test
+    fun engineSheetBackgroundLoad() {
+        fakeModels("hy-mt3-1.8b", "galtransl-v4-4b", "sensevoice", "pp-ocrv6-manga")
+        setLoaded(nameOf("hy-mt3-1.8b"))
+        setField(g.llm, "_status", LlmStatus.Loading(nameOf("galtransl-v4-4b"), nameOf("hy-mt3-1.8b"), System.currentTimeMillis() - 2300, background = true))
+        shot("6-engine-sheet-screen") { EngineSheetContent(UseCase.SCREEN) {} }
     }
 
     @Test

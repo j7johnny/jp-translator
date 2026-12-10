@@ -5,6 +5,10 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import tw.jptranslator.models.ModePlan
+import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.UseCase
 import java.util.UUID
 
 /** 翻譯引擎的使用順序。 */
@@ -32,12 +36,18 @@ enum class AppStyle(val label: String, val blurb: String) {
 
 data class Settings(
     val engineMode: EngineMode = EngineMode.LOCAL_FIRST,
-    /** 本地翻譯模型（模型清單的 id） */
-    val llmModelId: String? = null,
-    /** 辨識日文用的語音模型 */
-    val asrJaModelId: String = "sensevoice",
-    /** 辨識中文用的語音模型 */
-    val asrZhModelId: String = "sensevoice",
+    /**
+     * 各種用法指定的模型：「用法.項目」（見 [ModePlan.key]）→ 模型清單的 id。
+     * 沒有寫在這裡的就是「自動」：照那種用法偏好的順序，用已經下載的裡面最適合的。
+     */
+    val modeModels: Map<String, String> = emptyMap(),
+    /**
+     * 記憶體裡同時留幾個翻譯模型（各種用法的模型不同時，留著就不用每次切換都重新載入）。
+     * 0 = 依手機的記憶體自動決定；1 = 只留一個（舊版的行為）。
+     */
+    val llmKeepLoaded: Int = 0,
+    /** 換模型時在背景載入，載入期間先用手上已經載入的模型翻（關掉就是舊版的行為：等載完才翻）。 */
+    val llmBackgroundLoad: Boolean = true,
     val llmThreads: Int = 6,
     val llmContext: Int = 4096,
     /** 本地模型同時翻幾句（連續批次）。一次只算一句時大部分時間花在讀記憶體，幾句一起算總速度快很多。 */
@@ -84,14 +94,21 @@ data class Settings(
     val holdToTranslate: Boolean = false,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
-    /** 相機與螢幕翻譯用哪一套文字辨識（模型清單的 id）；預設是內建的 ML Kit。 */
-    val ocrModelId: String = "mlkit",
 
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val style: AppStyle = AppStyle.WAFU,
     /** 上次停留的分頁，下次打開 App 直接回到這裡 */
     val lastTab: String = "camera",
 ) {
+    /** [useCase] 的 [slot] 指定的模型 id；null 是自動。 */
+    fun pinned(useCase: UseCase, slot: ModelSlot): String? = modeModels[ModePlan.key(useCase, slot)]
+
+    /** 指定（[id] 給 null 是改回自動）。 */
+    fun withPinned(useCase: UseCase, slot: ModelSlot, id: String?): Settings {
+        val key = ModePlan.key(useCase, slot)
+        return copy(modeModels = if (id == null) modeModels - key else modeModels + (key to id))
+    }
+
     fun cloudKey(p: CloudProvider = cloudProvider): String = cloudKeys[p].orEmpty()
 
     fun cloudModelId(p: CloudProvider = cloudProvider): String =
@@ -150,9 +167,9 @@ class SettingsStore(context: Context) {
         return Settings(
             engineMode = prefs.getString("engineMode", null)
                 ?.let { runCatching { EngineMode.valueOf(it) }.getOrNull() } ?: d.engineMode,
-            llmModelId = prefs.getString("llmModelId", null),
-            asrJaModelId = prefs.getString("asrJaModelId", d.asrJaModelId)!!,
-            asrZhModelId = prefs.getString("asrZhModelId", d.asrZhModelId)!!,
+            modeModels = loadModeModels(),
+            llmKeepLoaded = prefs.getInt("llmKeepLoaded", d.llmKeepLoaded),
+            llmBackgroundLoad = prefs.getBoolean("llmBackgroundLoad", d.llmBackgroundLoad),
             llmThreads = prefs.getInt("llmThreads", d.llmThreads),
             llmContext = prefs.getInt("llmContext", d.llmContext),
             llmParallel = prefs.getInt("llmParallel", d.llmParallel),
@@ -185,7 +202,6 @@ class SettingsStore(context: Context) {
             subtitleTileAdded = prefs.getBoolean("subtitleTileAdded", d.subtitleTileAdded),
             holdToTranslate = prefs.getBoolean("holdToTranslate", d.holdToTranslate),
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
-            ocrModelId = prefs.getString("ocrModelId", d.ocrModelId)!!,
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
             style = prefs.getString("style", null)
@@ -194,8 +210,40 @@ class SettingsStore(context: Context) {
         )
     }
 
+    /**
+     * 各種用法指定的模型。第一次從舊版（整個 App 共用一個模型）升級上來時搬一次：
+     * 舊版選的如果是自己匯入的模型，就替每種用法都指定它（「自動」不會挑自己匯入的模型）；
+     * 選的是內建的模型就不搬，全部改成自動——新版會替每種用法各挑最適合的。
+     */
+    private fun loadModeModels(): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (u in UseCase.entries) {
+            for (slot in ModePlan.slots(u)) {
+                val key = ModePlan.key(u, slot)
+                prefs.getString("mode.$key", null)?.takeIf { it.isNotBlank() }?.let { out[key] = it }
+            }
+        }
+        if (!prefs.getBoolean("modeModelsMigrated", false)) {
+            val old = prefs.getString("llmModelId", null)
+            if (old != null && ModelCatalog.builtIn.none { it.id == old }) {
+                for (u in UseCase.entries) out.putIfAbsent(ModePlan.key(u, ModelSlot.LLM), old)
+            }
+        }
+        return out
+    }
+
     private fun save(s: Settings) {
         val e = prefs.edit()
+        for (u in UseCase.entries) {
+            for (slot in ModePlan.slots(u)) {
+                val key = ModePlan.key(u, slot)
+                val id = s.modeModels[key]
+                if (id == null) e.remove("mode.$key") else e.putString("mode.$key", id)
+            }
+        }
+        // 舊版的「整個 App 共用一個模型」已經搬過了（見 loadModeModels）
+        e.putBoolean("modeModelsMigrated", true)
+            .remove("llmModelId").remove("asrJaModelId").remove("asrZhModelId").remove("ocrModelId")
         for (p in CloudProvider.entries) {
             e.putString("cloudKey_${p.name}", s.cloudKeys[p].orEmpty())
             e.putString("cloudModel_${p.name}", s.cloudModels[p].orEmpty())
@@ -203,9 +251,8 @@ class SettingsStore(context: Context) {
         e.remove("claudeApiKey").remove("cloudModel")
         e
             .putString("engineMode", s.engineMode.name)
-            .putString("llmModelId", s.llmModelId)
-            .putString("asrJaModelId", s.asrJaModelId)
-            .putString("asrZhModelId", s.asrZhModelId)
+            .putInt("llmKeepLoaded", s.llmKeepLoaded)
+            .putBoolean("llmBackgroundLoad", s.llmBackgroundLoad)
             .putInt("llmThreads", s.llmThreads)
             .putInt("llmContext", s.llmContext)
             .putInt("llmParallel", s.llmParallel)
@@ -229,7 +276,6 @@ class SettingsStore(context: Context) {
             .putBoolean("subtitleTileAdded", s.subtitleTileAdded)
             .putBoolean("holdToTranslate", s.holdToTranslate)
             .putBoolean("mergeVertical", s.mergeVertical)
-            .putString("ocrModelId", s.ocrModelId)
             .putString("themeMode", s.themeMode.name)
             .putString("style", s.style.name)
             .putString("lastTab", s.lastTab)

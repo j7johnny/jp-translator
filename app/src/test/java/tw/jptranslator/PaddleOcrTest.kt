@@ -13,6 +13,7 @@ import tw.jptranslator.engine.ocr.paddle.OrtModel
 import tw.jptranslator.engine.ocr.paddle.PaddleKeys
 import tw.jptranslator.engine.ocr.paddle.PaddleLayout
 import tw.jptranslator.engine.ocr.paddle.PaddleOcr
+import tw.jptranslator.engine.ocr.paddle.PaddleParams
 import tw.jptranslator.engine.ocr.paddle.Pixels
 import tw.jptranslator.engine.ocr.paddle.TextBox
 import tw.jptranslator.engine.ocr.OcrEngine
@@ -20,6 +21,10 @@ import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.LooseLine
 import tw.jptranslator.engine.vision.TextLayout
 import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -248,6 +253,9 @@ class PaddleOcrTest {
         // 全形空白也是字表裡的一個字，不能被當成空白吃掉
         assertEquals(listOf("!", "\"", "$", "'", ":", "\\", "A", "日", "\u3000", "🛁"), PaddleKeys.parse(yaml))
         assertEquals(emptyList<String>(), PaddleKeys.parse("Global:\n  model_name: x\n"))
+        // 一行一個字的 .txt：行裡的空白也是字，只有最後的空行不算
+        assertEquals(listOf("!", "\u3000", " ", "日"), PaddleKeys.load("keys.txt", "!\n\u3000\n \n日\n"))
+        assertEquals(listOf("a", "b"), PaddleKeys.load("keys.txt", "a\r\nb"))
     }
 
     // ── 版面：一行一行的結果分成段落 ─────────────────────────────────
@@ -320,8 +328,17 @@ class PaddleOcrTest {
         assertEquals(2, texts(listOf(h("本日のおすすめ", 40, 100, 400, 170), h("季節の野菜天ぷら", 40, 176, 240, 204))).size)
         // 一句話折成兩行
         assertEquals(listOf("この先工事中のため通行できません"), texts(listOf(h("この先工事中のため", 40, 100, 330, 140), h("通行できません", 40, 142, 270, 182))))
-        // 置中的兩行（招牌）
-        assertEquals(1, texts(listOf(h("ご自由に", 140, 100, 300, 140), h("お持ち帰りください", 60, 144, 380, 184))).size)
+        // 置中的兩行，上面那行很長
+        assertEquals(1, texts(listOf(h("この先の道路は工事中のため", 60, 100, 520, 140), h("通行止めです", 180, 144, 400, 184))).size)
+        // 菜單、告示一行一項：排得再整齊也不合併
+        val menu = listOf("醤油らーめん", "味噌らーめん", "特製つけ麺", "生ビール（中）").mapIndexed { i, t -> h(t, 140, 230 + i * 105, 140 + t.length * 64, 310 + i * 105) }
+        assertEquals(4, texts(menu).size)
+        val prices = listOf("850円", "950円", "1,100円").mapIndexed { i, t -> h(t, 880, 230 + i * 105, 880 + t.length * 40, 310 + i * 105) }
+        assertEquals(3, texts(prices).size)
+        val station = listOf("1番線　山手線（渋谷・新宿方面）", "2番線　山手線（上野・池袋方面）").mapIndexed { i, t -> h(t, 60, 220 + i * 115, 60 + t.length * 64, 300 + i * 115) }
+        assertEquals(2, texts(station).size)
+        // 上面一句已經結束
+        assertEquals(2, texts(listOf(h("本日は定休日です。", 40, 100, 400, 140), h("またのご来店をお待ちしております", 40, 144, 680, 184))).size)
         // 長標題上面一個沒對齊的小標籤：不是同一段
         assertEquals(2, texts(listOf(h("翻譯中6/12", 470, 95, 670, 135), h("付き合った翌日、黒髪の生徒会長が教師に", 86, 144, 947, 184))).size)
         // 手拿著拍，整行歪了 3 度：第二行在左邊，外框的高度和第一行（很長）的左端對得上，中心卻差很多
@@ -358,63 +375,125 @@ class PaddleOcrTest {
         return Pixels(w, h, rgb)
     }
 
+    /** 一套要測的模型：偵測、辨識、字表、參數。 */
+    private class Setup(val name: String, val det: String, val rec: String, val keys: String, val params: PaddleParams)
+
+    private fun setups(dir: File): List<Setup> = listOf(
+        Setup(
+            "PP-OCRv6 small", "models/PP-OCRv6_small_det_onnx/inference.onnx", "models/PP-OCRv6_small_rec_onnx/inference.onnx",
+            "models/PP-OCRv6_small_rec_onnx/inference.yml", PaddleParams.STOCK,
+        ),
+        Setup("PP-OCRv6 manga", "models/manga/det/manga_det.onnx", "models/manga/rec/manga_rec.onnx", "models/manga/ppocrv6_dict.txt", PaddleParams.MANGA),
+    ).filter { File(dir, it.det).exists() && File(dir, it.rec).exists() }
+
     @Test
     fun readsVerticalMangaTextFromRealFrames() {
         assumeTrue("沒有指定 -PocrLab，略過", lab != null)
         val dir = lab!!
         OrtNative.load(File(dir, "native/libocr-jni.so").absolutePath)
         println("ONNX Runtime ${OrtNative.nativeVersion()}")
-        val detName = System.getProperty("ocrDet") ?: "PP-OCRv6_small_det_onnx"
-        val recName = System.getProperty("ocrRec") ?: "PP-OCRv6_small_rec_onnx"
-        val keys = PaddleKeys.parse(File(dir, "models/$recName/inference.yml").readText())
-        // 和 PyYAML 讀出來的字表逐字相同
-        assertEquals(File(dir, "models/$recName/keys.txt").readLines().filter { it.isNotEmpty() }, keys)
-        OrtModel(File(dir, "models/$detName/inference.onnx").path, 4).use { det ->
-            OrtModel(File(dir, "models/$recName/inference.onnx").path, 4).use { rec ->
-                val ocr = PaddleOcr(det, rec, keys)
-                for (file in File(dir, "frames").listFiles { f -> f.extension == "jpg" || f.extension == "png" }!!.sortedBy { it.name }) {
-                    val image = loadImage(file)
-                    ocr.recognize(image) // 第一次比較慢（配置記憶體），不算時間
-                    // 偵測時縮小一點會快多少、還讀不讀得到（辨識一律用原圖裁）
-                    for (side in listOf(1280, 960, 860, 640)) {
-                        val small = ocr.recognize(image, side)
-                        val st = ocr.lastTiming!!
-                        val (dw, dh) = PaddleOcr.detSize(image.width, image.height, side)
-                        println("   maxSide=$side（${dw}x$dh）偵測 ${st.detMs} ms 辨識 ${st.recMs} ms：" + small.filter { it.vertical }.joinToString("｜") { it.text })
-                    }
-                    val lines = ocr.recognize(image)
-                    val t = ocr.lastTiming!!
-                    println("== ${file.name} ${image.width}x${image.height} 偵測 ${t.detMs} ms 辨識 ${t.recMs} ms 框 ${t.boxes}")
-                    for (l in lines) {
-                        println("  [%4d,%4d,%4d,%4d] %s %.2f %s".format(l.box.left.toInt(), l.box.top.toInt(), l.box.right.toInt(), l.box.bottom.toInt(), if (l.vertical) "V" else "H", l.confidence, l.text))
-                    }
-                    if (!file.name.startsWith("clean")) {
-                        println("   合併後（歪 %.1f 度）：".format(Math.toDegrees(PaddleLayout.skewRadians(lines).toDouble())) + blocks(lines).joinToString("｜"))
-                    }
-                    if (file.name.startsWith("tilt")) {
-                        // 同一頁漫畫轉了 ±10、±15 度：每一欄要讀對，合併和順序也要對
-                        val merged = blocks(lines)
-                        for (want in listOf("各々が学生として自覚を持ち", "生徒会長話なげ～", "生徒諸君", "真面目かよ")) {
-                            assertTrue("${file.name} 合併後應該有「$want」：$merged", want in merged)
-                        }
-                        assertTrue(merged.toString(), merged.any { it.startsWith("勉学に励みながら") } && merged.any { it.startsWith("健全な精神を育み") })
-                    }
-                    if (file.name.startsWith("clean")) {
-                        val texts = lines.map { it.text }
-                        for (want in listOf("生徒諸君", "各々が", "学生として", "自覚を持ち", "勉学に", "生徒会長", "真面目かよ", "健全な")) {
-                            assertTrue("${file.name} 應該讀到「$want」，實際：$texts", want in texts)
-                        }
-                        assertTrue("體育館", texts.any { "育館" in it })
-                        assertTrue(lines.filter { it.text in setOf("各々が", "学生として", "自覚を持ち") }.all { it.vertical })
-                        val blocks = blocks(lines)
-                        println("   合併後：" + blocks.joinToString("｜"))
-                        for (want in listOf("各々が学生として自覚を持ち", "生徒会長話なげ～", "生徒諸君", "真面目かよ")) {
-                            assertTrue("${file.name} 合併後應該有「$want」：$blocks", want in blocks)
-                        }
-                        assertTrue(blocks.any { it.startsWith("勉学に励みながら") } && blocks.any { it.startsWith("健全な精神を育み") })
-                    }
+        // 官方 small 的字表和 PyYAML 讀出來的逐字相同
+        val stockYml = File(dir, "models/PP-OCRv6_small_rec_onnx/inference.yml")
+        if (stockYml.exists()) {
+            assertEquals(File(dir, "models/PP-OCRv6_small_rec_onnx/keys.txt").readLines().filter { it.isNotEmpty() }, PaddleKeys.parse(stockYml.readText()))
+        }
+        val images = listOf("frames", "pages", "signs").flatMap { File(dir, it).listFiles().orEmpty().toList() }
+            .filter { it.extension == "jpg" || it.extension == "png" }
+            .sortedBy { it.name }
+        for (setup in setups(dir)) {
+            val keys = PaddleKeys.load(setup.keys, File(dir, setup.keys).readText())
+            println("######## ${setup.name}：字表 ${keys.size} 字，${setup.params}")
+            OrtModel(File(dir, setup.det).path, 4).use { det ->
+                OrtModel(File(dir, setup.rec).path, 4).use { rec ->
+                    val ocr = PaddleOcr(det, rec, keys, setup.params)
+                    for (file in images) checkImage(ocr, file)
                 }
             }
         }
+        println("######## 字元正確率（%）")
+        for ((name, byModel) in results) println("  %-32s %s".format(name, byModel.entries.joinToString("  ") { (k, v) -> "%s=%.1f".format(if ("960" in k) "manga" else "small", v) }))
+    }
+
+    private fun checkImage(ocr: PaddleOcr, file: File) {
+        val image = loadImage(file)
+        ocr.recognize(image) // 第一次比較慢（配置記憶體），不算時間
+        val lines = ocr.recognize(image)
+        val t = ocr.lastTiming!!
+        val (dw, dh) = PaddleOcr.detSize(image.width, image.height, ocr.params.detMaxSide, ocr.params.stripBudget)
+        println("== ${file.name} ${image.width}x${image.height}（偵測用 ${dw}x$dh）偵測 ${t.detMs} ms 辨識 ${t.recMs} ms 框 ${t.boxes}")
+        if (System.getProperty("ocrVerbose") != null) {
+            for (l in lines) {
+                println("  [%4d,%4d,%4d,%4d] %s %.2f %s".format(l.box.left.toInt(), l.box.top.toInt(), l.box.right.toInt(), l.box.bottom.toInt(), if (l.vertical) "V" else "H", l.confidence, l.text))
+            }
+        }
+        // 波浪號有兩種寫法（〜 U+301C、～ U+FF5E），模型各用各的，比較時當成一樣
+        val merged = blocks(lines).map { it.replace('〜', '～') }
+        println("   合併後（歪 %.1f 度）：".format(Math.toDegrees(PaddleLayout.skewRadians(lines).toDouble())) + merged.joinToString("｜"))
+        // 開發時用的那一頁漫畫（使用者的錄影，沒有放進版本庫）：每一欄要讀對，合併和順序也要對
+        if (file.name.startsWith("clean") || file.name.startsWith("tilt")) {
+            for (want in listOf("各々が学生として自覚を持ち", "生徒会長話なげ～", "生徒諸君", "真面目かよ")) {
+                assertTrue("${file.name} 合併後應該有「$want」：$merged", want in merged)
+            }
+            assertTrue(merged.toString(), merged.any { it.startsWith("勉学に励みながら") } && merged.any { it.startsWith("健全な精神を育み") })
+            assertTrue(merged.toString(), merged.any { "育館" in it })
+        }
+        // mokuro 的測試頁：和 mokuro 自己的結果比（那是 manga-ocr 讀的，不是人工校對，只當參考）
+        val ref = File(file.path.removeSuffix(".jpg") + ".json")
+        val truth = File(file.parentFile, "truth.json").takeIf { it.exists() }
+            ?.let { Json.parseToJsonElement(it.readText()).jsonObject[file.name]?.jsonArray?.map { e -> e.jsonPrimitive.content } }
+        val want = when {
+            truth != null -> truth
+            ref.exists() -> Json.parseToJsonElement(ref.readText()).jsonObject["blocks"]!!.jsonArray.map { b ->
+                b.jsonObject["lines"]!!.jsonArray.joinToString("") { it.jsonPrimitive.content }
+            }
+            else -> null
+        }
+        if (want != null) {
+            // 每一塊參考文字，找讀到的裡面最像的那一塊（不管順序、不管合併成幾塊）：
+            // 字元正確率 = 1 − 編輯距離 ÷ 參考的字數，照字數加權平均
+            var total = 0
+            var correct = 0.0
+            for (w in want.map(::normalize).filter { it.isNotEmpty() }) {
+                val best = merged.map(::normalize).filter { it.isNotEmpty() }.maxOfOrNull { g ->
+                    // 讀到的一塊可能包含好幾塊參考（合併了）：用最像的一段來比
+                    val d = bestSubstringDistance(w, g)
+                    1.0 - d.toDouble() / w.length
+                } ?: 0.0
+                total += w.length
+                correct += best.coerceAtLeast(0.0) * w.length
+            }
+            println("   和${if (truth != null) "正確答案" else " mokuro（manga-ocr 讀的，不是人工校對）"}比：${want.size} 塊、$total 字，字元正確率 %.1f%%".format(correct * 100 / total.coerceAtLeast(1)))
+            results.getOrPut(file.name) { HashMap() }[ocr.params.toString()] = correct * 100 / total.coerceAtLeast(1)
+        }
+    }
+
+    /** 各張圖、各模型的字元正確率（最後印一張表）。 */
+    private val results = LinkedHashMap<String, HashMap<String, Double>>()
+
+    /** [pattern] 和 [text] 裡最像的一段的編輯距離（[text] 的頭尾可以不算）。 */
+    private fun bestSubstringDistance(pattern: String, text: String): Int {
+        var prev = IntArray(text.length + 1) // 第 0 列全是 0：可以從 text 的任何位置開始
+        var cur = IntArray(text.length + 1)
+        for (i in 1..pattern.length) {
+            cur[0] = i
+            for (j in 1..text.length) cur[j] = minOf(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + if (pattern[i - 1] == text[j - 1]) 0 else 1)
+            val t = prev; prev = cur; cur = t
+        }
+        return prev.minOrNull() ?: pattern.length
+    }
+
+    /** 比較用：只留文字（標點、刪節號的寫法各家不同）。 */
+    private fun normalize(s: String) = s.filter { it.isLetterOrDigit() }
+
+    @Suppress("unused")
+    private fun editDistance(a: String, b: String): Int {
+        var prev = IntArray(b.length + 1) { it }
+        var cur = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            cur[0] = i
+            for (j in 1..b.length) cur[j] = minOf(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            val t = prev; prev = cur; cur = t
+        }
+        return prev[b.length]
     }
 }

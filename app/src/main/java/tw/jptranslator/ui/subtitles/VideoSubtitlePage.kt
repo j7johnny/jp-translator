@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.video.SrtMode
@@ -83,8 +84,8 @@ fun ColumnScope.VideoSubtitlePage() {
     var autoLang by rememberSaveable { mutableStateOf(false) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
     val lang: Lang? = if (autoLang) null else Lang.JA
-    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang) || settings.cloudAsrEnabled }
-    val canTranslate = remember(states, settings) { g.translator.localModel() != null || settings.cloudReady }
+    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrEnabled }
+    val canTranslate = remember(states, settings) { g.translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA) != null || settings.cloudReady }
 
     fun enqueue(uris: List<android.net.Uri>) {
         for (uri in uris) VideoSubtitleService.enqueue(context, uri, VideoJobOptions(sourceLang = lang, outputMode = mode))

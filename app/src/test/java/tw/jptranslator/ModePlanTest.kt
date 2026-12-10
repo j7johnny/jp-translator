@@ -1,0 +1,155 @@
+package tw.jptranslator
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import tw.jptranslator.core.Lang
+import tw.jptranslator.core.Settings
+import tw.jptranslator.models.ModePlan
+import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.models.UseCase
+
+/** 每種用法自動挑模型的規則。 */
+class ModePlanTest {
+
+    private val all = ModelCatalog.builtIn
+
+    private fun pick(
+        u: UseCase,
+        slot: ModelSlot,
+        installed: Set<String>,
+        pinned: String? = null,
+        accept: (ModelSpec) -> Boolean = { true },
+    ) = ModePlan.choose(u, slot, all, { it.bundled || it.id in installed }, pinned, accept)
+
+    @Test
+    fun everyBuiltInModelIsRankedForEveryUseCaseThatNeedsIt() {
+        // 新增模型時忘了排進偏好順序，它就永遠不會被自動挑到：這裡擋下來
+        for (u in UseCase.entries) {
+            for (slot in ModePlan.slots(u)) {
+                val order = ModePlan.preference(u, slot)
+                val fits = all.filter { it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) }.map { it.id }
+                assertEquals("$u $slot 的順序要剛好包含所有適用的模型", fits.toSet(), order.toSet())
+                assertEquals("$u $slot 沒有重複", order.size, order.toSet().size)
+            }
+        }
+        assertEquals(listOf(ModelSlot.LLM, ModelSlot.OCR), ModePlan.slots(UseCase.CAMERA))
+        assertEquals(listOf(ModelSlot.LLM, ModelSlot.ASR_JA, ModelSlot.ASR_ZH), ModePlan.slots(UseCase.CONVERSATION))
+        assertEquals(UseCase.entries.toList(), ModePlan.useCases(ModelKind.LLM))
+        assertEquals(listOf(UseCase.CAMERA, UseCase.SCREEN), ModePlan.useCases(ModelKind.OCR))
+    }
+
+    @Test
+    fun withOnlyTheRecommendedModelEveryUseCaseUsesIt() {
+        // 只下載了推薦的 Hy-MT3 1.8B：每種用法都用它（不會因為「最適合的沒下載」而沒有模型可用）
+        val only = setOf("hy-mt3-1.8b", "sensevoice")
+        for (u in UseCase.entries) {
+            val c = pick(u, ModelSlot.LLM, only)
+            assertEquals(u.name, "hy-mt3-1.8b", c.spec?.id)
+            assertFalse(c.pinned)
+        }
+        // 對話最適合的就是它：不提建議；看漫畫最建議的是 GalTransl，提一下
+        assertNull(pick(UseCase.CONVERSATION, ModelSlot.LLM, only).better)
+        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, only).better?.id)
+        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, only).better?.id)
+    }
+
+    @Test
+    fun eachUseCaseGetsItsOwnBestModel() {
+        val many = setOf("hy-mt3-1.8b", "plamo-3-translate-0.8b", "galtransl-v4-4b", "gemma-4-e4b")
+        assertEquals("hy-mt3-1.8b", pick(UseCase.CONVERSATION, ModelSlot.LLM, many).spec?.id)
+        assertEquals("hy-mt3-1.8b", pick(UseCase.CAMERA, ModelSlot.LLM, many).spec?.id)
+        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, many).spec?.id)
+        assertEquals("plamo-3-translate-0.8b", pick(UseCase.LIVE_SUBTITLE, ModelSlot.LLM, many).spec?.id)
+        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, many).spec?.id)
+        // 都已經是最適合的：沒有建議
+        assertTrue(UseCase.entries.all { pick(it, ModelSlot.LLM, many).better == null })
+    }
+
+    @Test
+    fun oneWayModelIsSkippedForTheOtherDirection() {
+        val many = setOf("hy-mt3-1.8b", "galtransl-v4-4b")
+        val canZh = { s: ModelSpec -> s.promptStyle.onlyFrom.let { it == null || it == Lang.ZH } }
+        // 螢幕翻譯中文畫面（中翻日）：GalTransl 只會日翻中，換下一個
+        assertEquals("hy-mt3-1.8b", pick(UseCase.SCREEN, ModelSlot.LLM, many, accept = canZh).spec?.id)
+        // 就算指定了 GalTransl 也一樣（指定的不能用就照自動挑）
+        val pinned = pick(UseCase.SCREEN, ModelSlot.LLM, many, pinned = "galtransl-v4-4b", accept = canZh)
+        assertEquals("hy-mt3-1.8b", pinned.spec?.id)
+        assertFalse(pinned.pinned)
+        // 只有只會日翻中的模型：中翻日沒有本地模型可用
+        assertNull(pick(UseCase.SCREEN, ModelSlot.LLM, setOf("galtransl-v4-4b"), accept = canZh).spec)
+    }
+
+    @Test
+    fun pinnedModelWinsUnlessItIsMissing() {
+        val many = setOf("hy-mt3-1.8b", "plamo-3-translate-2b")
+        val c = pick(UseCase.CONVERSATION, ModelSlot.LLM, many, pinned = "plamo-3-translate-2b")
+        assertEquals("plamo-3-translate-2b", c.spec?.id)
+        assertTrue(c.pinned)
+        assertNull("指定的不提建議", c.better)
+        // 指定的被刪掉了：照自動挑，不會沒有模型
+        val gone = pick(UseCase.CONVERSATION, ModelSlot.LLM, setOf("hy-mt3-1.8b"), pinned = "plamo-3-translate-2b")
+        assertEquals("hy-mt3-1.8b", gone.spec?.id)
+        assertFalse(gone.pinned)
+        // 指定了別種的模型（不該發生）：不理它
+        assertEquals("hy-mt3-1.8b", pick(UseCase.CONVERSATION, ModelSlot.LLM, many, pinned = "sensevoice").spec?.id)
+    }
+
+    @Test
+    fun speechModelsDifferByUseCaseAndLanguage() {
+        val asr = setOf("sensevoice", "parakeet-tdt-ctc-0.6b-ja", "whisper-large-v3-turbo", "fire-red-asr2-aed")
+        assertEquals("parakeet-tdt-ctc-0.6b-ja", pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, asr).spec?.id)
+        assertEquals("sensevoice", pick(UseCase.CONVERSATION, ModelSlot.ASR_ZH, asr).spec?.id)
+        assertEquals("whisper-large-v3-turbo", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_JA, asr).spec?.id)
+        assertEquals("fire-red-asr2-aed", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_ZH, asr).spec?.id)
+        // 中文模型不會被挑去辨識日文
+        assertEquals("sensevoice", pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, setOf("sensevoice", "fire-red-asr2-aed")).spec?.id)
+        // 自動判斷中日文：只能用兩種語言都會、而且會自己判斷的
+        val both = { s: ModelSpec -> s.languages.size > 1 && s.autoDetect }
+        assertEquals("sensevoice", pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, asr, accept = both).spec?.id)
+        assertNull(pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, setOf("parakeet-tdt-ctc-0.6b-ja", "cohere-transcribe"), accept = both).spec)
+    }
+
+    @Test
+    fun ocrUsesPaddleOnceDownloadedOtherwiseBuiltIn() {
+        assertEquals(ModelCatalog.OCR_BUILT_IN, pick(UseCase.SCREEN, ModelSlot.OCR, emptySet()).spec?.id)
+        assertEquals(ModelCatalog.OCR_MANGA, pick(UseCase.SCREEN, ModelSlot.OCR, emptySet()).better?.id)
+        // 1.4.0 下載過官方版的人：繼續用它，同時建議漫畫版
+        val old = pick(UseCase.CAMERA, ModelSlot.OCR, setOf("pp-ocrv6-small"))
+        assertEquals("pp-ocrv6-small", old.spec?.id)
+        assertEquals(ModelCatalog.OCR_MANGA, old.better?.id)
+        assertEquals(ModelCatalog.OCR_MANGA, pick(UseCase.CAMERA, ModelSlot.OCR, setOf("pp-ocrv6-small", ModelCatalog.OCR_MANGA)).spec?.id)
+        // 相機指定內建的、螢幕用自動
+        assertEquals(ModelCatalog.OCR_BUILT_IN, pick(UseCase.CAMERA, ModelSlot.OCR, setOf(ModelCatalog.OCR_MANGA), pinned = ModelCatalog.OCR_BUILT_IN).spec?.id)
+        assertEquals(ModelCatalog.OCR_MANGA, pick(UseCase.SCREEN, ModelSlot.OCR, setOf(ModelCatalog.OCR_MANGA), pinned = null).spec?.id)
+    }
+
+    @Test
+    fun settingsKeepOnePinPerUseCase() {
+        var s = Settings()
+        assertNull(s.pinned(UseCase.SCREEN, ModelSlot.LLM))
+        s = s.withPinned(UseCase.SCREEN, ModelSlot.LLM, "galtransl-v4-4b")
+        s = s.withPinned(UseCase.CONVERSATION, ModelSlot.ASR_JA, "parakeet-tdt-ctc-0.6b-ja")
+        assertEquals("galtransl-v4-4b", s.pinned(UseCase.SCREEN, ModelSlot.LLM))
+        assertNull("別的用法不受影響", s.pinned(UseCase.CAMERA, ModelSlot.LLM))
+        assertNull(s.pinned(UseCase.CONVERSATION, ModelSlot.ASR_ZH))
+        s = s.withPinned(UseCase.SCREEN, ModelSlot.LLM, null)
+        assertNull(s.pinned(UseCase.SCREEN, ModelSlot.LLM))
+        assertEquals(1, s.modeModels.size)
+    }
+
+    @Test
+    fun customModelsAreOnlyUsedWhenPinnedOrNothingElse() {
+        val custom = ModelSpec("custom-1", ModelKind.LLM, "我的模型", "", emptyList(), custom = true)
+        val withCustom = all + custom
+        val installed = { s: ModelSpec -> s.id in setOf("hy-mt3-1.8b", "custom-1") }
+        assertEquals("hy-mt3-1.8b", ModePlan.choose(UseCase.CONVERSATION, ModelSlot.LLM, withCustom, installed).spec?.id)
+        assertEquals("custom-1", ModePlan.choose(UseCase.CONVERSATION, ModelSlot.LLM, withCustom, installed, "custom-1").spec?.id)
+        assertEquals("custom-1", ModePlan.choose(UseCase.CONVERSATION, ModelSlot.LLM, withCustom, { it.id == "custom-1" }).spec?.id)
+    }
+}

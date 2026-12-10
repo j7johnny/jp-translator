@@ -76,6 +76,8 @@ import tw.jptranslator.ui.camera.CameraScreen
 import tw.jptranslator.ui.common.AppNav
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.common.LocalAppNav
+import tw.jptranslator.ui.common.LocalUseCase
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.ui.conversation.ConversationScreen
 import tw.jptranslator.ui.screen.ScreenTranslateScreen
 import tw.jptranslator.ui.settings.SettingsPage
@@ -199,7 +201,7 @@ internal fun AppRoot(
     var tab by rememberSaveable {
         mutableStateOf(Tab.fromKey(requestedTab.value) ?: Tab.fromKey(g.settings.current.lastTab) ?: Tab.CAMERA)
     }
-    var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.TRANSLATE_MODELS) }
+    var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.USES) }
     var subtitlesPage by rememberSaveable {
         mutableStateOf(if (requestedTab.value == "video") SubtitlesPage.VIDEO else SubtitlesPage.LIVE)
     }
@@ -249,8 +251,19 @@ internal fun AppRoot(
             openSpeechModels = { settingsPage = SettingsPage.SPEECH_MODELS; go(Tab.SETTINGS) },
             openOcrModels = { settingsPage = SettingsPage.OCR_MODELS; go(Tab.SETTINGS) },
             openSettings = { settingsPage = SettingsPage.GENERAL; go(Tab.SETTINGS) },
+            openUses = { settingsPage = SettingsPage.USES; go(Tab.SETTINGS) },
         )
     }
+
+    // 每一頁是哪一種用法：狀態列、快速切換面板顯示那種用法的模型；換頁時就在背景把那種用法的模型載好
+    val useCase: UseCase? = when (tab) {
+        Tab.CAMERA -> UseCase.CAMERA
+        Tab.SCREEN -> UseCase.SCREEN
+        Tab.SUBTITLES -> if (subtitlesPage == SubtitlesPage.VIDEO) UseCase.VIDEO_SUBTITLE else UseCase.LIVE_SUBTITLE
+        Tab.CONVERSATION -> UseCase.CONVERSATION
+        Tab.SETTINGS -> null
+    }
+    LaunchedEffect(useCase) { useCase?.let { g.prepare(it) } }
 
     CompositionLocalProvider(LocalAppNav provides nav) {
         Scaffold(
@@ -269,7 +282,14 @@ internal fun AppRoot(
                 label = "tab",
             ) { current ->
                 // 車站風格每個分頁有自己的路線色：這一頁裡的零件用這一頁的
-                CompositionLocalProvider(LocalPageIndex provides current.ordinal) {
+                val pageUseCase = when (current) {
+                    Tab.CAMERA -> UseCase.CAMERA
+                    Tab.SCREEN -> UseCase.SCREEN
+                    Tab.SUBTITLES -> if (subtitlesPage == SubtitlesPage.VIDEO) UseCase.VIDEO_SUBTITLE else UseCase.LIVE_SUBTITLE
+                    Tab.CONVERSATION -> UseCase.CONVERSATION
+                    Tab.SETTINGS -> null
+                }
+                CompositionLocalProvider(LocalPageIndex provides current.ordinal, LocalUseCase provides pageUseCase) {
                     when (current) {
                         Tab.CAMERA -> CameraScreen(cameraVm)
                         Tab.SCREEN -> ScreenTranslateScreen(

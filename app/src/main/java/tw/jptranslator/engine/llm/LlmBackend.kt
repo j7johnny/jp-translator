@@ -1,0 +1,48 @@
+package tw.jptranslator.engine.llm
+
+/**
+ * llama.cpp 的原生介面。手機上是 [JniLlmBackend]（呼叫 libllama-jni.so）；
+ * 單元測試換成假的，用來測 [LocalLlm] 的排程（同時留幾個模型、背景載入、排隊）而不用真的模型。
+ *
+ * 除了 [load] 可以在載入用的執行緒上呼叫（同時另一個模型在別的執行緒上產生文字），
+ * 其他函式都只在 [LocalLlm] 的翻譯執行緒上呼叫。
+ */
+interface LlmBackend {
+    /** 載入原生函式庫、初始化後端；可以重複呼叫。 */
+    fun init()
+
+    /** 載入模型，回傳代號；失敗回傳 0。 */
+    fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int): Long
+    fun free(handle: Long)
+    fun setThreads(handle: Long, threads: Int, threadsBatch: Int)
+    fun modelInfo(handle: Long): String
+    fun hasChatTemplate(handle: Long): Boolean
+    fun applyTemplate(handle: Long, system: ByteArray?, user: ByteArray, enableThinking: Boolean): ByteArray?
+
+    /** 見 [LlamaNative.nativeRun]。 */
+    fun run(handle: Long, maxSlots: Int, params: FloatArray, stats: LongArray?, callback: LlamaNative.RunCallback): Int
+    fun systemInfo(): String
+    fun devices(): String
+}
+
+/** 手機上用的：直接呼叫 [LlamaNative]。[init] 負責 [LlamaNative.init]（要知道 App 的資料夾）。 */
+class JniLlmBackend(private val initNative: () -> Unit) : LlmBackend {
+    override fun init() = initNative()
+
+    override fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int): Long =
+        LlamaNative.nativeLoad(path, nCtx, threads, threadsBatch, slots, gpuLayers)
+
+    override fun free(handle: Long) = LlamaNative.nativeFree(handle)
+    override fun setThreads(handle: Long, threads: Int, threadsBatch: Int) = LlamaNative.nativeSetThreads(handle, threads, threadsBatch)
+    override fun modelInfo(handle: Long): String = LlamaNative.nativeModelInfo(handle)?.toString(Charsets.UTF_8).orEmpty()
+    override fun hasChatTemplate(handle: Long): Boolean = LlamaNative.nativeHasChatTemplate(handle)
+
+    override fun applyTemplate(handle: Long, system: ByteArray?, user: ByteArray, enableThinking: Boolean): ByteArray? =
+        LlamaNative.nativeApplyTemplate(handle, system, user, enableThinking)
+
+    override fun run(handle: Long, maxSlots: Int, params: FloatArray, stats: LongArray?, callback: LlamaNative.RunCallback): Int =
+        LlamaNative.nativeRun(handle, maxSlots, params, stats, callback)
+
+    override fun systemInfo(): String = LlamaNative.nativeSystemInfo().toString(Charsets.UTF_8)
+    override fun devices(): String = LlamaNative.nativeDevices().toString(Charsets.UTF_8)
+}

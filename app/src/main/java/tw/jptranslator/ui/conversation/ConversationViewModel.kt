@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
@@ -103,7 +104,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                     .takeWhile { !stopRequested }
                     // 自動模式時，手機自己在念譯文的時候不要收音，避免把譯文又翻一次
                     .map { chunk -> if (g.speaker.speaking.value) FloatArray(chunk.size) else chunk }
-                g.speech.run(audio, VadTuning.CONVERSATION) { lang }.collect { ev ->
+                g.speech.run(audio, VadTuning.CONVERSATION, UseCase.CONVERSATION) { lang }.collect { ev ->
                     when (ev) {
                         is SpeechEvent.Level -> _listen.update { it.copy(level = ev.rms) }
                         SpeechEvent.SpeechStarted -> _listen.update { it.copy(speaking = true, status = "聆聽中…") }
@@ -162,7 +163,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                     .takeLast(4)
                     .map { ContextLine(it.from, it.source, it.translation) }
                 try {
-                    val t = g.translator.translate(clean, from, from.other, context, Purpose.CONVERSATION) { partial ->
+                    val t = g.translator.translate(clean, from, from.other, context, Purpose.CONVERSATION, UseCase.CONVERSATION) { partial ->
                         updateMessage(id) { it.copy(translation = partial) }
                     }
                     updateMessage(id) { it.copy(translation = t.text, engine = t.engineLabel, pending = false) }

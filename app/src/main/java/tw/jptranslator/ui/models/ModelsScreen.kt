@@ -27,7 +27,12 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.semantics.Role
 import tw.jptranslator.ui.common.Button
 import tw.jptranslator.ui.common.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -57,7 +62,10 @@ import tw.jptranslator.App
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager.Companion.formatBytes
 import tw.jptranslator.models.ModelSpec
@@ -81,8 +89,10 @@ fun ModelsScreen(kind: ModelKind) {
     val llmStatus by g.llm.status.collectAsState()
     val ocrError by g.ocr.paddleError.collectAsState()
     val ocrTiming by g.ocr.lastTiming.collectAsState()
+    val loaded by g.llm.loaded.collectAsState()
     var importProgress by remember { mutableStateOf<Float?>(null) }
     var confirmDelete by remember { mutableStateOf<ModelSpec?>(null) }
+    var pinning by remember { mutableStateOf<ModelSpec?>(null) }
     val free = remember(states) { g.models.freeBytes() }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -93,8 +103,13 @@ fun ModelsScreen(kind: ModelKind) {
             g.scope.launch(Dispatchers.Main) {
                 try {
                     val spec = g.models.importGguf(uri, null) { p -> importProgress = p }
-                    g.settings.update { it.copy(llmModelId = spec.id) }
-                    Toast.makeText(appContext, "已匯入 ${spec.name}（${spec.promptStyle.label}格式）", Toast.LENGTH_LONG).show()
+                    // 「自動」不會挑自己匯入的模型：匯入了就是要用，先指定給所有用途
+                    g.settings.update { s -> UseCase.entries.fold(s) { acc, u -> acc.withPinned(u, ModelSlot.LLM, spec.id) } }
+                    Toast.makeText(
+                        appContext,
+                        "已匯入 ${spec.name}（${spec.promptStyle.label}格式），所有用途都改用它；可以在「設定 → 用途」改回自動",
+                        Toast.LENGTH_LONG,
+                    ).show()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -106,7 +121,8 @@ fun ModelsScreen(kind: ModelKind) {
         }
     }
 
-    val currentLlm = remember(settings, states) { g.translator.localModel() }
+    // 每個模型現在被哪些用法用到（自動挑到的或指定的）
+    val usage = remember(settings, states, models) { models.associate { it.id to g.chooser.usedBy(it) } }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -116,9 +132,12 @@ fun ModelsScreen(kind: ModelKind) {
         item {
             Text(
                 when (kind) {
-                    ModelKind.LLM -> "選一個當本地翻譯引擎，可以下載多個隨時切換。"
-                    ModelKind.ASR -> "日文、中文可以分別指定要用哪個模型。"
-                    ModelKind.OCR -> "相機和螢幕翻譯用哪一套引擎找出畫面上的字。看漫畫、遊戲這類直排的字建議改用 PP-OCRv6。"
+                    ModelKind.LLM, ModelKind.ASR ->
+                        "對話、相機、螢幕、字幕各自會用已下載的裡面最適合的模型（在「用途」那一頁看得到）；" +
+                            "要固定用某個模型，按卡片上的「指定用途…」。"
+                    ModelKind.OCR ->
+                        "相機和螢幕翻譯用哪一套引擎找出畫面上的字。建議下載 PP-OCRv6 漫畫版（22 MB）：" +
+                            "直排的漫畫、橫排的招牌菜單都比內建的準。"
                 } +
                     "下載後完全離線可用。手機剩餘空間：${formatBytes(free)}\n" +
                     when (kind) {
@@ -137,12 +156,12 @@ fun ModelsScreen(kind: ModelKind) {
         }
 
         if (kind == ModelKind.LLM) {
-            if (llmStatus is LlmStatus.Ready || llmStatus is LlmStatus.Error) {
+            if (loaded.isNotEmpty() || llmStatus is LlmStatus.Error) {
                 item {
-                    val text = when (val s = llmStatus) {
-                        is LlmStatus.Ready -> "已載入：${s.name}\n${s.info}"
-                        is LlmStatus.Error -> "載入失敗：${s.message}"
-                        else -> ""
+                    val text = buildString {
+                        if (loaded.isNotEmpty()) append("記憶體裡：${loaded.joinToString("、")}")
+                        (llmStatus as? LlmStatus.Ready)?.let { if (it.info.isNotBlank()) append("\n最近載入的 ${it.name}：${it.info}") }
+                        (llmStatus as? LlmStatus.Error)?.let { if (isNotEmpty()) append("\n"); append("載入失敗：${it.message}") }
                     }
                     Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                 }
@@ -151,13 +170,9 @@ fun ModelsScreen(kind: ModelKind) {
                 ModelCard(
                     spec = spec,
                     state = states[spec.id] ?: InstallState.NotInstalled,
-                    inUse = spec.id == currentLlm?.id,
+                    inUse = usage[spec.id].orEmpty().isNotEmpty(),
                     selectedContent = {
-                        if (spec.id == currentLlm?.id) {
-                            SelectedBadge("使用中")
-                        } else {
-                            OutlinedButton(onClick = { g.settings.update { it.copy(llmModelId = spec.id) } }) { Text("改用這個") }
-                        }
+                        UsageContent(usage[spec.id].orEmpty()) { pinning = spec }
                         if (spec.custom) {
                             Spacer(Modifier.height(8.dp))
                             Text("提示格式", style = MaterialTheme.typography.labelMedium)
@@ -201,10 +216,6 @@ fun ModelsScreen(kind: ModelKind) {
                 }
             }
         } else if (kind == ModelKind.OCR) {
-            // 設定選的模型還沒下載（或這次出錯）時，實際用的是內建的
-            val activeOcr = models.firstOrNull {
-                it.kind == ModelKind.OCR && it.id == settings.ocrModelId && states[it.id] == InstallState.Installed && ocrError == null
-            }?.id ?: ModelCatalog.OCR_BUILT_IN
             ocrError?.let { reason ->
                 item {
                     NoticeCard(
@@ -229,17 +240,8 @@ fun ModelsScreen(kind: ModelKind) {
                 ModelCard(
                     spec = spec,
                     state = states[spec.id] ?: InstallState.NotInstalled,
-                    inUse = spec.id == activeOcr,
-                    selectedContent = {
-                        if (spec.id == activeOcr) {
-                            SelectedBadge("使用中")
-                        } else {
-                            OutlinedButton(onClick = {
-                                g.ocr.retryPaddle()
-                                g.settings.update { it.copy(ocrModelId = spec.id) }
-                            }) { Text("改用這個") }
-                        }
-                    },
+                    inUse = usage[spec.id].orEmpty().isNotEmpty(),
+                    selectedContent = { UsageContent(usage[spec.id].orEmpty()) { pinning = spec } },
                     onDownload = { g.models.download(spec) },
                     onCancel = { g.models.cancel(spec.id) },
                     onDelete = { confirmDelete = spec },
@@ -250,19 +252,8 @@ fun ModelsScreen(kind: ModelKind) {
                 ModelCard(
                     spec = spec,
                     state = states[spec.id] ?: InstallState.NotInstalled,
-                    inUse = settings.asrJaModelId == spec.id || settings.asrZhModelId == spec.id,
-                    selectedContent = {
-                        Text("用來辨識：", style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (Lang.JA in spec.languages) {
-                                Pill("日文", settings.asrJaModelId == spec.id, { g.settings.update { it.copy(asrJaModelId = spec.id) } })
-                            }
-                            if (Lang.ZH in spec.languages) {
-                                Pill("中文", settings.asrZhModelId == spec.id, { g.settings.update { it.copy(asrZhModelId = spec.id) } })
-                            }
-                        }
-                    },
+                    inUse = usage[spec.id].orEmpty().isNotEmpty(),
+                    selectedContent = { UsageContent(usage[spec.id].orEmpty()) { pinning = spec } },
                     onDownload = { g.models.download(spec) },
                     onCancel = { g.models.cancel(spec.id) },
                     onDelete = { confirmDelete = spec },
@@ -284,6 +275,8 @@ fun ModelsScreen(kind: ModelKind) {
         }
     }
 
+    pinning?.let { spec -> PinDialog(spec) { pinning = null } }
+
     confirmDelete?.let { spec ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
@@ -295,16 +288,13 @@ fun ModelsScreen(kind: ModelKind) {
                     scope.launch {
                         // 先刪檔案再卸載：反過來的話，排隊中的翻譯會在刪除之前又把它載回來。
                         // 已經載入的模型在卸載之前還能照常用（檔案的內容要等沒人用了才真的消失）。
-                        val wasCurrent = spec.kind == ModelKind.LLM && spec.id == currentLlm?.id
+                        val file = if (spec.kind == ModelKind.LLM) g.models.primaryFile(spec) else null
                         g.models.delete(spec)
+                        // 指定給它的用途不用改：沒下載的模型會自動跳過，重新下載後又會用它
                         when (spec.kind) {
                             ModelKind.ASR -> g.asr.releaseAll()
-                            ModelKind.LLM -> if (wasCurrent) g.llm.unload()
-                            ModelKind.OCR -> {
-                                // 刪掉的是正在用的：改回內建的，並把它佔的記憶體放掉
-                                g.settings.update { if (it.ocrModelId == spec.id) it.copy(ocrModelId = ModelCatalog.OCR_BUILT_IN) else it }
-                                g.ocr.release()
-                            }
+                            ModelKind.LLM -> file?.let { g.llm.unload(it) }
+                            ModelKind.OCR -> g.ocr.release()
                         }
                     }
                 }) { Text("刪除") }
@@ -316,6 +306,77 @@ fun ModelsScreen(kind: ModelKind) {
 
 /** 1234 → 「1.2 秒」 */
 private fun seconds(ms: Long): String = "${ms / 1000}.${(ms % 1000) / 100} 秒"
+
+/**
+ * 模型卡片上「用在哪裡」：被哪些用法用到（語音模型再分日文、中文），以及「指定用途…」的按鈕。
+ */
+@Composable
+private fun UsageContent(uses: List<Pair<UseCase, ModelSlot>>, onPin: () -> Unit) {
+    if (uses.isNotEmpty()) {
+        Text("用在", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+        Text(usageLabel(uses), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    } else {
+        Text("目前沒有用到", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+    }
+    Spacer(Modifier.height(6.dp))
+    OutlinedButton(onClick = onPin) { Text("指定用途…") }
+}
+
+/** 「對話（日、中）・螢幕翻譯」 */
+internal fun usageLabel(uses: List<Pair<UseCase, ModelSlot>>): String =
+    uses.groupBy({ it.first }, { it.second }).entries.joinToString("・") { (u, slots) ->
+        val langs = slots.mapNotNull { it.lang?.short }
+        if (langs.isEmpty()) u.label else "${u.label}（${langs.joinToString("、")}）"
+    }
+
+/**
+ * 把這個模型指定給哪些用途：每一種用法（語音模型再分日文、中文）一個勾選框。
+ * 勾起來＝那種用法固定用這個模型；取消＝那種用法改回自動。
+ */
+@Composable
+private fun PinDialog(spec: ModelSpec, onDismiss: () -> Unit) {
+    val g = App.graph
+    val settings by g.settings.state.collectAsState()
+    val oneWay = spec.promptStyle.onlyFrom.takeIf { spec.kind == ModelKind.LLM }
+    val rows = remember(spec) {
+        UseCase.entries.flatMap { u ->
+            ModePlan.slots(u).filter { it.kind == spec.kind && (it.lang == null || it.lang in spec.languages) }.map { u to it }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${spec.shortName} 要用在哪裡") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "勾起來的用法固定用這個模型；沒勾的維持自動（用已下載裡最適合那個用法的）。" +
+                        (if (oneWay != null) "\n它只會${oneWay.label}翻${oneWay.other.label}：要翻另一個方向時會自動換別的模型。" else ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                rows.forEach { (u, slot) ->
+                    val checked = settings.pinned(u, slot) == spec.id
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .toggleable(checked, role = Role.Checkbox) { on ->
+                                g.settings.update { it.withPinned(u, slot, if (on) spec.id else null) }
+                                if (spec.kind == ModelKind.OCR) g.ocr.retryPaddle()
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (slot.lang != null) "${u.label}・${slot.label}" else u.label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
+}
 
 @Composable
 private fun SelectedBadge(text: String) {

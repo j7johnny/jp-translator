@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.engine.asr.AsrEngine
@@ -85,7 +86,7 @@ class VideoRecognizer(
                         val result = if (model != null) {
                             asr.transcribeWith(model, item.samples, lang)
                         } else {
-                            asr.transcribe(item.samples, lang)
+                            asr.transcribe(item.samples, lang, useCase = UseCase.VIDEO_SUBTITLE)
                         }
                         recognizedAny = true
                         failures = 0

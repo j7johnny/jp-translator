@@ -17,8 +17,11 @@ import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LocalLlm
-import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.ModePlan
+import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
@@ -40,6 +43,7 @@ class TranslationService(
     private val context: Context,
     private val settings: SettingsStore,
     private val models: ModelManager,
+    private val chooser: ModelChooser,
     private val llm: LocalLlm,
     private val cloud: CloudService,
     private val openCC: OpenCC,
@@ -51,11 +55,45 @@ class TranslationService(
 
     private fun key(text: String, from: Lang, to: Lang) = "${from.code}>${to.code}:${text.trim()}"
 
-    /** 目前選用的本地翻譯模型（必須已下載）。 */
-    fun localModel(): ModelSpec? {
-        val s = settings.current
-        val chosen = models.spec(s.llmModelId)?.takeIf { it.kind == ModelKind.LLM && models.isInstalled(it) }
-        return chosen ?: models.installedModels(ModelKind.LLM).minByOrNull { ModelCatalog.fallbackRank(it.id) }
+    /**
+     * [useCase] 要用的本地翻譯模型（必須已下載）：指定的，或照那種用法的偏好自動挑的。
+     * [from] 給了的話只挑會翻這個方向的（有的模型只會日翻中）。
+     */
+    fun localModel(useCase: UseCase, from: Lang? = null): ModelSpec? =
+        chooser.choose(useCase, ModelSlot.LLM) { from == null || canTranslateFrom(it, from) }.spec
+
+    fun llmModel(spec: ModelSpec) = LlmModel(models.primaryFile(spec), spec.name)
+
+    /**
+     * 這一句實際要用哪個本地模型。最適合的模型還沒載入時：
+     * - 有另一個已經載入、也會翻這個方向的模型：先用它翻（不用等），同時在背景載入最適合的，載好之後的句子就換過去；
+     * - 沒有：就等最適合的載入（第一句會比較慢）。
+     * 影片轉字幕不趕時間，一律等最適合的模型。
+     */
+    private fun pickLocal(useCase: UseCase, from: Lang): ModelSpec? {
+        val best = localModel(useCase, from) ?: return null
+        val bestModel = llmModel(best)
+        if (llm.isReady(bestModel) || useCase == UseCase.VIDEO_SUBTITLE || !settings.current.llmBackgroundLoad) return best
+        val stand = readyStandIn(useCase, from, best) ?: return best
+        // 記憶體不夠兩個同時留著：背景載入會把頂替的那個卸掉，還不如直接等
+        if (!llm.canKeepTogether(llmModel(stand), bestModel)) return best
+        llm.prefetch(bestModel)
+        return stand
+    }
+
+    /** 已經載入、會翻這個方向的其他模型裡，這種用法最喜歡的那個。 */
+    private fun readyStandIn(useCase: UseCase, from: Lang, best: ModelSpec): ModelSpec? {
+        val order = ModePlan.preference(useCase, ModelSlot.LLM)
+        return models.installedModels(ModelKind.LLM)
+            .filter { it.id != best.id && canTranslateFrom(it, from) && llm.isReady(llmModel(it)) }
+            .minByOrNull { order.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
+    }
+
+    /** 在背景先把 [useCase] 要用的模型載好（進到那一頁、開始字幕或螢幕翻譯時呼叫）。 */
+    fun prepare(useCase: UseCase) {
+        if (settings.current.engineMode == EngineMode.CLOUD_ONLY) return
+        val spec = localModel(useCase) ?: return
+        llm.prefetch(llmModel(spec))
     }
 
     /** [spec] 能不能翻 [from] 這個方向（有些模型只會一個方向，例如只會日翻中）。 */
@@ -74,12 +112,12 @@ class TranslationService(
      * 畫面上很多塊文字一起翻時，同時送幾塊。本地模型照設定（幾句一起算比較快）；
      * 會先用雲端的時候最多 [CLOUD_PARALLEL] 塊，一次送太多容易被服務商限流。
      */
-    fun blockParallel(from: Lang): Int {
+    fun blockParallel(useCase: UseCase, from: Lang): Int {
         val s = settings.current
         if (s.llmParallel <= CLOUD_PARALLEL) return s.llmParallel
         val localFirst = when (s.engineMode) {
-            // 本地模型不會這個方向時，實際上是送雲端
-            EngineMode.LOCAL_ONLY, EngineMode.LOCAL_FIRST -> canTranslateFrom(localModel(), from)
+            // 沒有會翻這個方向的本地模型時，實際上是送雲端
+            EngineMode.LOCAL_ONLY, EngineMode.LOCAL_FIRST -> localModel(useCase, from) != null
             EngineMode.CLOUD_FIRST -> !cloudAvailable()
             EngineMode.CLOUD_ONLY -> false
         }
@@ -92,6 +130,8 @@ class TranslationService(
         to: Lang,
         contextLines: List<ContextLine> = emptyList(),
         purpose: Purpose = Purpose.CONVERSATION,
+        /** 哪一種用法（決定用哪個本地模型）。 */
+        useCase: UseCase = UseCase.CONVERSATION,
         useCache: Boolean = purpose == Purpose.SIGN || purpose == Purpose.SCREEN,
         onPartial: (String) -> Unit = {},
     ): Translation {
@@ -100,11 +140,9 @@ class TranslationService(
         if (useCache) cached(input, from, to)?.let { return it }
 
         val s = settings.current
-        val local = localModel()
+        val local = if (s.engineMode == EngineMode.CLOUD_ONLY) null else pickLocal(useCase, from)
         val canCloud = cloudAvailable()
-        // 有些本地模型只會一個方向（例如只會日翻中）：另一個方向就當作沒有本地模型，有雲端的話用雲端
-        val oneWay = local?.promptStyle?.onlyFrom
-        val localCan = canTranslateFrom(local, from)
+        val localCan = local != null
         val order: List<Boolean> = when (s.engineMode) {
             EngineMode.LOCAL_ONLY -> listOf(true)
             EngineMode.LOCAL_FIRST -> listOf(true, false)
@@ -113,10 +151,13 @@ class TranslationService(
         }.filter { useLocal -> if (useLocal) localCan else canCloud }
 
         if (order.isEmpty()) {
-            if (local != null && !localCan && s.engineMode != EngineMode.CLOUD_ONLY) {
+            // 有下載翻譯模型，但都只會另一個方向（例如只有只會日翻中的 GalTransl）
+            val oneWay = models.installedModels(ModelKind.LLM).firstOrNull { !canTranslateFrom(it, from) }
+            if (oneWay != null && s.engineMode != EngineMode.CLOUD_ONLY) {
+                val only = oneWay.promptStyle.onlyFrom!!
                 throw TranslateException(
-                    "「${local.shortName}」只會把${oneWay!!.label}翻成${oneWay.other.label}。" +
-                        "要把${from.label}翻成${to.label}，請到「設定 → 翻譯模型」換一個模型，或在「一般設定」設定雲端備援",
+                    "「${oneWay.shortName}」只會把${only.label}翻成${only.other.label}。" +
+                        "要把${from.label}翻成${to.label}，請到「設定 → 翻譯模型」再下載一個兩個方向都會的模型，或在「一般設定」設定雲端備援",
                 )
             }
             throw TranslateException(
@@ -173,7 +214,7 @@ class TranslationService(
         // 譯文長度大約和原文相當；留足空間但避免小模型停不下來
         val maxTokens = (text.length * 3 + 48).coerceIn(64, 768)
         val raw = llm.generate(
-            model = LlmModel(models.primaryFile(spec), spec.name),
+            model = llmModel(spec),
             sampling = spec.sampling,
             maxTokens = maxTokens,
             onText = { partial -> onPartial(finish(partial, to)) },
@@ -192,9 +233,9 @@ class TranslationService(
      * 用目前選的本地模型測速：[threads] 條執行緒、同時翻 [parallel] 句，把幾句固定的日文各翻一遍。
      */
     suspend fun benchmark(threads: Int, parallel: Int): LlmPerf {
-        val spec = localModel() ?: throw TranslateException("還沒有下載本地翻譯模型")
+        val spec = localModel(UseCase.CONVERSATION, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型")
         return llm.benchmark(
-            model = LlmModel(models.primaryFile(spec), spec.name),
+            model = llmModel(spec),
             sampling = spec.sampling,
             threads = threads,
             parallel = parallel,

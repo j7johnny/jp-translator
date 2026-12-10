@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.cloud.SignPhoto
@@ -70,10 +71,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val blocks = BlockTranslator(
         viewModelScope,
         source = _ui.value.source,
-        parallel = { g.translator.blockParallel(ScreenTranslateBus.source.value) },
+        parallel = { g.translator.blockParallel(UseCase.CAMERA, ScreenTranslateBus.source.value) },
         onError = { msg -> _ui.update { it.copy(message = msg) } },
     ) { text, from ->
-        g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCache = true).text
+        g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCase = UseCase.CAMERA, useCache = true).text
     }
     /** 即時模式：把前後幾張畫面辨識到的字對起來（辨識結果稍微不同也當成同一塊）。 */
     private val tracker = LiveTextTracker()
@@ -141,7 +142,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         liveBusy = true
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val found = g.ocr.recognize(frame, _ui.value.source, g.settings.current.mergeVertical)
+                val found = g.ocr.recognize(frame, _ui.value.source, UseCase.CAMERA, g.settings.current.mergeVertical)
                 if (_ui.value.frozen != null || g.settings.current.holdToTranslate) return@launch
                 // 連續兩張都看到（位置差不多、文字大部分相同）才翻譯，避免鏡頭晃動時一直翻到辨識錯的字
                 tracker.update(
@@ -191,7 +192,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         analyzeJob?.cancel()
         analyzeJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                val found = g.ocr.recognize(bitmap, _ui.value.source, g.settings.current.mergeVertical, thorough = true)
+                val found = g.ocr.recognize(bitmap, _ui.value.source, UseCase.CAMERA, g.settings.current.mergeVertical, thorough = true)
                 // 由上而下、由左而右排好，清單比較好讀
                 val sorted = found.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
                 _ui.update {
