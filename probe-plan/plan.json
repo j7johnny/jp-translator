@@ -1,37 +1,31 @@
 {
-  "note": "0.9 第二輪：(1) 正式版的翻譯模型＋16 句旅遊對話在手機 CPU／NPU 上的實際速度與譯文；(2) 同一組句子在 QAIRT、Gemini Nano、ML Kit、Android 翻譯上比較；(3) 手機內建 AI（ML Kit 語音辨識／語音翻譯、系統語音辨識、廠商 AI App 盤點）；(4) SenseVoice 修正版在 NPU；(5) 字幕節奏的溫度與耗電、QAIRT 連續 10 分鐘。重裝後只下載需要的模型（約 9 GB）。",
+  "note": "0.9 第三輪（補跑）：ML Kit（翻譯、語音辨識、語音翻譯、Gemini Nano）在子行程初始化修好後重跑；系統語音辨識；Hy-MT3 NPU 改用 2 條 CPU 執行緒看會不會省電。請不接電源、不開旁路充電，耗電才準。",
   "options": {
-    "sustained": true,
+    "sustained": false,
     "cpuBench": false,
     "kleidi": false,
     "gpuBench": false,
     "geniex": false,
     "big": false,
-    "geniexHub": true,
-    "asr": true,
-    "asrFix": true,
+    "geniexHub": false,
+    "asr": false,
+    "asrFix": false,
     "systemAi": true,
     "translate": true,
-    "translateLarge": false,
-    "subMinutes": 5,
-    "subInterval": 3
+    "translateLarge": false
   },
   "only": [
-    "sys",
     "power-idle",
-    "vendor-ai",
     "android-asr",
     "mlkit-*",
-    "asr-int8-cpu",
-    "ort-info",
-    "asr-ln-*",
-    "asr-scaled-*",
-    "geniex-info",
-    "hub-*",
-    "tr-*",
-    "s-qairt",
-    "sub-*"
+    "tr-mlkit",
+    "tr-cpu-hymt3",
+    "tr-npu-hymt3"
   ],
   "skip": [],
-  "params": {}
+  "params": {
+    "tr-npu-hymt3": {
+      "threads": 2
+    }
+  }
 }

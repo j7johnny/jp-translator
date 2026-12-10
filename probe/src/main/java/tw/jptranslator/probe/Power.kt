@@ -23,8 +23,15 @@ object Power {
         return amps * mv / 1000.0
     }
 
-    fun charging(context: Context): Boolean =
-        context.getSystemService(BatteryManager::class.java)?.isCharging == true
+    /**
+     * 接著電源就不算（0.9.4：ROG 遊戲模式的旁路充電時 isCharging 是 false，但手機直接用充電器的電，
+     * 電池電流讀數沒有意義，0.9.0 因此算出 100 W 這種數字）。
+     */
+    fun charging(context: Context): Boolean {
+        val plugged = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        return plugged != 0 || context.getSystemService(BatteryManager::class.java)?.isCharging == true
+    }
 
     /** 每 0.5 秒取樣一次，直到 stop()。 */
     class Meter(private val context: Context) {
@@ -46,7 +53,7 @@ object Power {
             runCatching { thread.join(1000) }
             val s = synchronized(samples) { samples.toList() }
             return when {
-                chargingSeen -> "（充電中，讀到的是充電電流，不算耗電）"
+                chargingSeen -> "（接著電源或旁路充電，電池電流不代表耗電，不算）"
                 s.isEmpty() -> "（這支手機讀不到電池電流）"
                 else -> "平均 %.2f W（最高 %.2f W，%d 個樣本）".format(s.average(), s.max(), s.size)
             }
