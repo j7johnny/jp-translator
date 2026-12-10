@@ -44,6 +44,7 @@ import tw.jptranslator.engine.video.VideoJobPhase
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.common.pageGround
 import tw.jptranslator.ui.settings.SpeedTestSection
+import tw.jptranslator.ui.screen.SpeedPanel
 import tw.jptranslator.engine.asr.AsrStatus
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.engine.ocr.OcrBlock
@@ -206,18 +207,17 @@ class VisualCheckTest(private val dark: Boolean) {
         app("2-screen-running", "screen")
     }
 
-    /** 螢幕頁最下面的「速度」展開後的樣子。 */
+    /** 螢幕頁最下面的「速度」展開後的樣子（直接畫這一塊：停住時鐘時在整頁裡捲動、點開會卡住）。 */
     @Test
     fun screenSpeed() {
         fakeModels("hy-mt3-1.8b", "sensevoice")
-        ScreenTranslateBus._running.value = true
         ScreenTranslateBus._timing.value = ScreenTranslateBus.Timing(lookMs = 38, ocrMs = 212, blocks = 14, translated = 14, firstMs = 640, totalMs = 3900)
         setField<LlmPerf?>(g.llm, "_perf", LlmPerf(230, 310, 3700, 3900, 70, 4, 14))
         try {
-            app("2-screen-speed", "screen") {
-                rule.onNodeWithText("速度").performScrollTo().performClick()
-                rule.mainClock.advanceTimeBy(600)
-                rule.onNodeWithText("複製這些數字").performScrollTo()
+            shot("2-screen-speed") {
+                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().pageGround().padding(16.dp)) {
+                    SpeedPanel(open = true, onToggle = {}, running = true)
+                }
             }
         } finally {
             ScreenTranslateBus._timing.value = ScreenTranslateBus.Timing()

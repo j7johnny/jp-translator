@@ -275,7 +275,7 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
  * 覺得慢的時候看這裡就知道是慢在辨識還是翻譯，也可以整段複製回報。
  */
 @Composable
-private fun SpeedPanel(open: Boolean, onToggle: () -> Unit, running: Boolean) {
+internal fun SpeedPanel(open: Boolean, onToggle: () -> Unit, running: Boolean) {
     val context = LocalContext.current
     val g = App.graph
     val settings by g.settings.state.collectAsState()
