@@ -592,4 +592,22 @@ class VideoSubtitleTest {
     fun storeRejectsIdsThatCouldEscapeItsFolder() {
         VideoJobStore(tempDir()).dir("../outside")
     }
+
+    @Test
+    fun jobListShowsRunningThenQueuedThenFinishedNewestFirst() {
+        fun job(id: String, phase: VideoJobPhase) = VideoJob(id = id, uri = "content://x/$id", displayName = "$id.mp4", phase = phase)
+        // 存的順序是「舊 → 新」
+        val jobs = listOf(
+            job("done-old", VideoJobPhase.DONE),
+            job("failed", VideoJobPhase.FAILED),
+            job("running", VideoJobPhase.TRANSLATING),
+            job("done-new", VideoJobPhase.DONE),
+            job("queued-1", VideoJobPhase.QUEUED),
+            job("queued-2", VideoJobPhase.QUEUED),
+        )
+        assertEquals(
+            listOf("running", "queued-1", "queued-2", "done-new", "failed", "done-old"),
+            tw.jptranslator.ui.subtitles.ordered(jobs).map { it.id },
+        )
+    }
 }

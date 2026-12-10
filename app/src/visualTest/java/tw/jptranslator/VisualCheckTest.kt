@@ -378,7 +378,7 @@ class VisualCheckTest(private val dark: Boolean) {
         // App 圖示：背景和前景疊起來（實際上桌面還會再裁成圓形或圓角方形）
         for (id in listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground)) {
             val d = ctx.getDrawable(id)!!
-            d.setBounds(60, 300, 60 + 216, 300 + 216)
+            d.setBounds(780, 60, 780 + 216, 60 + 216)
             d.draw(c)
         }
         File(out, "8-bubble-icons.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
