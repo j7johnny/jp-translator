@@ -317,6 +317,66 @@ class VisionTest {
     }
 
     @Test
+    fun blockTranslatorNeverExceedsTheLimitOrTranslatesTwice(): Unit = runBlocking {
+        // 好幾個工作同時搶名額：不能擠過上限，同一塊也不能被翻兩次。這種錯要碰運氣才會出現，所以多跑幾輪
+        repeat(150) { round ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val running = AtomicInteger()
+            val peak = AtomicInteger()
+            val calls = CopyOnWriteArrayList<String>()
+            val gate = CompletableDeferred<Unit>()
+            val limit = 1 + round % 3
+            val tr = BlockTranslator(scope, Lang.JA, parallel = { limit }) { text, _ ->
+                calls += text
+                peak.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+                gate.await()
+                running.decrementAndGet()
+                text.uppercase()
+            }
+            try {
+                val texts = ('a'..'j').map { it.toString() }
+                tr.want(texts)
+                withTimeout(5000) { while (running.get() < limit) delay(1) }
+                gate.complete(Unit)
+                withTimeout(5000) { tr.translations.first { it.size == texts.size } }
+                val done = withTimeout(5000) { tr.lastRound.first { it != null } }!!
+                assertEquals("第 $round 輪同時翻的塊數", limit, peak.get())
+                assertEquals("第 $round 輪翻譯的次數", texts, calls.sorted())
+                assertEquals("第 $round 輪算進這一輪的塊數", texts.size, done.count)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun blockTranslatorDropsResultsOfTheOldDirection(): Unit = runBlocking {
+        // 翻到一半換方向：舊方向的譯文不能混進新的結果
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val tr = BlockTranslator(scope, Lang.JA) { text, from ->
+            if (from == Lang.JA) {
+                started.complete(Unit)
+                gate.await()
+            }
+            "${from.code}:$text"
+        }
+        try {
+            tr.want(listOf("a"))
+            withTimeout(5000) { started.await() }
+            tr.setSource(Lang.ZH)
+            gate.complete(Unit)
+            tr.want(listOf("a"))
+            withTimeout(5000) { tr.translations.first { it.isNotEmpty() } }
+            delay(50)
+            assertEquals(mapOf("a" to "zh:a"), tr.translations.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun blockTranslatorCanStartOnAnImmediateDispatcher() = runBlocking {
         // viewModelScope 用的是「馬上執行」的 dispatcher：建構到一半工作就開始跑了，那時所有屬性都要已經初始化好
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

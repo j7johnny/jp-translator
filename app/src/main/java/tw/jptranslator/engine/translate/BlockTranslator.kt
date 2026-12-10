@@ -2,6 +2,7 @@ package tw.jptranslator.engine.translate
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -97,10 +98,27 @@ class BlockTranslator(
 
     private fun hasRoom() = inFlight.size < parallel().coerceIn(1, MAX_PARALLEL)
 
+    /** 「看還有沒有名額」和「佔一個名額」要一起做：好幾個工作同時來拿時，才不會一起擠過上限。 */
+    private val slotLock = Any()
+
     /** 拿下一塊還沒翻、也沒有別人在翻的文字；翻完的那個工作會自己回來拿下一塊，所以名額滿了不用另外叫醒誰。 */
-    private fun claim(): String? {
-        if (!hasRoom()) return null
-        return wanted.value.texts.firstOrNull { needsTranslation(it) && inFlight.add(it) }
+    private fun claim(): String? = synchronized(slotLock) {
+        if (!hasRoom()) {
+            null
+        } else {
+            // 拿到的同時就算進這一輪：不然別的工作剛好在這時發現「沒東西可拿」，會以為整輪翻完了
+            // 先佔位再確認還需不需要翻：反過來做的話，剛好在兩步之間翻完的那一塊會被再翻一次
+            wanted.value.texts.firstOrNull { text ->
+                when {
+                    !inFlight.add(text) -> false
+                    needsTranslation(text) -> true
+                    else -> {
+                        inFlight.remove(text)
+                        false
+                    }
+                }
+            }?.also { roundBegin() }
+        }
     }
 
     /** 長時間開著（螢幕翻譯）時不要無限累積：太多就丟掉最舊、目前畫面上也沒有的。 */
@@ -122,17 +140,20 @@ class BlockTranslator(
      * 名額還夠的時候不停：讓它翻完記起來，文字辨識的結果在兩種寫法之間跳動時才不會一直重來。
      */
     private fun makeRoom() {
-        if (running.isEmpty()) return
-        val texts = wanted.value.texts
-        val waiting = texts.count(::available)
-        if (waiting == 0) return
-        val keep = texts.toHashSet()
-        var free = parallel().coerceIn(1, MAX_PARALLEL) - inFlight.size
-        for ((text, job) in running) {
-            if (free >= waiting) break
-            if (text !in keep && job.isActive) {
-                job.cancel()
-                free++
+        synchronized(slotLock) {
+            if (running.isEmpty()) return
+            val texts = wanted.value.texts
+            val waiting = texts.count(::available)
+            if (waiting == 0) return
+            val keep = texts.toHashSet()
+            // 已經叫停、還沒收尾的也算空出來的名額，不然會多停幾塊
+            var free = parallel().coerceIn(1, MAX_PARALLEL) - inFlight.size + running.values.count { it.isCancelled }
+            for ((text, job) in running) {
+                if (free >= waiting) break
+                if (text !in keep && !job.isCancelled) {
+                    job.cancel()
+                    free++
+                }
             }
         }
     }
@@ -164,18 +185,21 @@ class BlockTranslator(
                     } ?: continue
                     val src = this@BlockTranslator.source
                     var ok = false
-                    roundBegin()
                     try {
                         // 包成一個可以單獨取消的工作：畫面捲走時 makeRoom() 只停這一塊，不影響其他塊
                         val text = coroutineScope {
-                            val work = async { translate(next, src) }
+                            // 先登記再開始翻：一開始翻就一定找得到它、停得掉它
+                            val work = async(start = CoroutineStart.LAZY) { translate(next, src) }
                             running[next] = work
+                            // 拿到名額到登記好的這一小段時間裡畫面剛好換了：這裡補做一次讓位
+                            makeRoom()
                             work.await()
                         }
-                        // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了
-                        if (src == this@BlockTranslator.source) {
-                            _translations.update { old -> trim(old) + (next to text) }
-                            ok = true
+                        // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了。
+                        // 要在寫入的同時檢查：先檢查再寫的話，剛好這時換方向，舊方向的譯文會混進新的結果裡
+                        _translations.update { old ->
+                            ok = src == this@BlockTranslator.source
+                            if (ok) trim(old) + (next to text) else old
                         }
                     } catch (e: CancellationException) {
                         // 整個翻譯器被關掉就結束；只是這一塊被讓位的話，回去拿下一塊
