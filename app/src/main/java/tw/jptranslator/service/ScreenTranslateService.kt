@@ -570,7 +570,7 @@ class ScreenTranslateService : LifecycleService() {
             // 手機變熱：看畫面的間隔拉長
             val slow = if (heat != Heat.NORMAL) HOT_SLOWDOWN else 1
             val wait = settle.nextLookIn(SystemClock.uptimeMillis(), FAST_LOOK_MS * slow, SLOW_LOOK_MS * slow, LIVE_INTERVAL_MS * slow)
-            if (wait >= LIVE_INTERVAL_MS) {
+            if (wait >= LIVE_INTERVAL_MS * slow) {
                 // 先清掉舊的通知；上次看完之後已經有新畫面的話就不用等
                 newFrame.tryReceive()
                 if (cap.seq == lastSeq) {

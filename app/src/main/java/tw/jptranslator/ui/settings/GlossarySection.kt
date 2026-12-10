@@ -80,7 +80,7 @@ private fun GlossaryEditor(initial: Glossary, isNew: Boolean, onDone: () -> Unit
     var text by remember { mutableStateOf(initial.text) }
     var confirmDelete by remember { mutableStateOf(false) }
     val parsed = remember(text) { Glossaries.parse(text) }
-    val lines = remember(text) { text.lines().count { it.isNotBlank() && !it.trim().startsWith("#") } }
+    val lines = remember(text) { text.lines().count { it.isNotBlank() && !it.trim().startsWith("#") && !it.trim().startsWith("＃") } }
 
     fun save() {
         val saved = initial.copy(name = name.trim().ifEmpty { "名詞表" }, text = text.trim())

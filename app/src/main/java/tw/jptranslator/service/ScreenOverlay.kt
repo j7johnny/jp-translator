@@ -111,7 +111,8 @@ class ScreenOverlayView(context: Context) : View(context) {
         val positions = VerticalText.positions(cells, grid.rows)
         // 整組欄在框裡左右置中；最長的那一欄上下置中
         val longest = (positions.maxOfOrNull { it.second } ?: 0) + 1
-        val right = item.box.left + pad + (w + grid.width) / 2f
+        // 放不下時（用最小的字還是太寬）靠右對齊：直排從右邊開始讀，開頭不能被切掉
+        val right = minOf(item.box.left + pad + (w + grid.width) / 2f, item.box.right - pad)
         val top = item.box.top + pad + ((h - longest * grid.advance) / 2f).coerceAtLeast(0f)
         return Laid(item.box, null, 0f, item.ink, Vertical(cells, positions, grid, right, top))
     }

@@ -56,62 +56,131 @@ object Glossaries {
     /**
      * [text] 這一句用得到的詞：日翻中看原文（日文）有沒有出現；中翻日看中文有沒有出現，並反過來（中文 → 日文）。
      * 長的詞排前面（「リムル様」比「リムル」先），最多 [MAX_TERMS_PER_TEXT] 條；同一個原文只取第一條。
+     * 英文字母的詞要是完整的字（「Ai」不會比對到「Email」）。
      */
     fun relevant(terms: List<Term>, text: String, from: Lang): List<Term> {
         if (terms.isEmpty() || text.isBlank()) return emptyList()
-        val t = norm(text)
+        val folded = Folded(text)
         val seen = HashSet<String>()
         return terms.asSequence()
             .map { if (from == Lang.JA) it else Term(it.target, it.source, it.note) }
-            .filter { it.source.isNotBlank() && norm(it.source) in t && seen.add(norm(it.source)) }
+            .filter { it.source.isNotBlank() && folded.contains(norm(it.source)) && seen.add(norm(it.source)) }
             .sortedByDescending { it.source.length }
             .take(MAX_TERMS_PER_TEXT)
             .toList()
     }
 
     /** 直接把原文裡的詞換成譯文（給不會看名詞表的模型；譯文是中文漢字，翻的時候多半會照抄）。 */
-    fun substitute(text: String, terms: List<Term>): String {
-        var s = text
-        for (term in terms.sortedByDescending { it.source.length }) s = replaceAll(s, term.source, term.target)
-        return s
-    }
+    fun substitute(text: String, terms: List<Term>): String =
+        if (terms.isEmpty()) text else replace(text, terms.map { it.source to it.target }, protect = emptyList())
 
-    /** 譯文裡還留著原文的詞（小模型常把人名照抄）：換成譯文。 */
+    /**
+     * 譯文裡還留著原文的詞（小模型常把人名照抄）：換成譯文。已經是名詞表譯文的地方不動
+     * （「勇者パーティ=勇者小隊」「勇者=英雄」時，譯文裡的「勇者小隊」不會變成「英雄小隊」）。
+     */
     fun enforce(output: String, terms: List<Term>): String {
-        var s = output
-        for (term in terms.sortedByDescending { it.source.length }) {
-            // 譯文本身就包含原文（例如「東京」→「東京都」）時不換，不然會越換越長
-            if (norm(term.target).contains(norm(term.source))) continue
-            s = replaceAll(s, term.source, term.target)
-        }
-        return s
+        if (terms.isEmpty() || output.isEmpty()) return output
+        // 譯文本身就包含原文（例如「東京」→「東京都」）的不換，不然會越換越長
+        val pairs = terms.filter { !norm(it.target).contains(norm(it.source)) }.map { it.source to it.target }
+        if (pairs.isEmpty()) return output
+        return replace(output, pairs, protect = terms.map { it.target })
     }
 
-    /** 不分全形半形、大小寫地換掉每一個 [find]。 */
-    private fun replaceAll(text: String, find: String, with: String): String {
-        if (find.isEmpty()) return text
-        val target = norm(find)
+    /**
+     * 從左到右換一次：每個位置先看是不是 [protect] 裡的字（原樣跳過），再試所有的詞（長的先），
+     * 換上去的字不會再被換。不分全形半形、大小寫；英文字母的詞要是完整的字。
+     */
+    private fun replace(text: String, pairs: List<Pair<String, String>>, protect: List<String>): String {
+        val f = Folded(text)
+        val finds = pairs.map { norm(it.first) to it.second }.filter { it.first.isNotEmpty() }.sortedByDescending { it.first.length }
+        val keep = protect.map(::norm).filter { it.isNotEmpty() }.sortedByDescending { it.length }
         val out = StringBuilder()
+        var copied = 0
         var i = 0
-        while (i < text.length) {
-            // 長度可能因為正規化而不同：試試從 i 開始、和 find 一樣長（或差一點）的那一段
-            var matched = 0
-            for (len in (find.length + 2) downTo maxOf(1, find.length - 2)) {
-                if (i + len > text.length) continue
-                if (norm(text.substring(i, i + len)) == target) {
-                    matched = len
-                    break
-                }
-            }
-            if (matched > 0) {
-                out.append(with)
-                i += matched
-            } else {
-                out.append(text[i])
+        while (i < f.text.length) {
+            if (!f.startsSegment(i)) {
                 i++
+                continue
             }
+            val kept = keep.firstOrNull { f.matchesAt(i, it) }
+            if (kept != null) {
+                i += kept.length
+                continue
+            }
+            val hit = finds.firstOrNull { f.matchesAt(i, it.first) }
+            if (hit != null) {
+                out.append(text, copied, f.originalStart(i)).append(hit.second)
+                copied = f.originalEnd(i + hit.first.length - 1)
+                i += hit.first.length
+                continue
+            }
+            i++
         }
-        return out.toString()
+        return out.append(text, copied, text.length).toString()
+    }
+
+    private fun isWordChar(c: Char) = c in 'a'..'z' || c in '0'..'9'
+
+    /**
+     * 整理過（全形半形統一、小寫）的字串，記得每個字原本在哪裡，換的時候才換得回原本的字串。
+     * 一個字一個字整理（不跨字合併），所以位置對得上。
+     */
+    private class Folded(original: String) {
+        val text: String
+        private val start: IntArray
+        private val end: IntArray
+        private val first: BooleanArray
+        private val last: BooleanArray
+
+        init {
+            val sb = StringBuilder()
+            val s = ArrayList<Int>()
+            val e = ArrayList<Int>()
+            val fs = ArrayList<Boolean>()
+            val ls = ArrayList<Boolean>()
+            var i = 0
+            while (i < original.length) {
+                val cp = original.codePointAt(i)
+                val len = Character.charCount(cp)
+                val piece = Normalizer.normalize(original.substring(i, i + len), Normalizer.Form.NFKC).lowercase()
+                for ((k, ch) in piece.withIndex()) {
+                    sb.append(ch)
+                    s += i
+                    e += i + len
+                    fs += k == 0
+                    ls += k == piece.length - 1
+                }
+                i += len
+            }
+            text = sb.toString()
+            start = s.toIntArray()
+            end = e.toIntArray()
+            first = fs.toBooleanArray()
+            last = ls.toBooleanArray()
+        }
+
+        fun startsSegment(i: Int) = first[i]
+        fun originalStart(i: Int) = start[i]
+        fun originalEnd(i: Int) = end[i]
+
+        /** 在 [i] 這裡是不是 [find]（已整理過）：頭尾要剛好是一個字的邊界；英文字母的詞前後不能接著字母、數字。 */
+        fun matchesAt(i: Int, find: String): Boolean {
+            val j = i + find.length
+            if (j > text.length || !text.startsWith(find, i) || !last[j - 1]) return false
+            if (isWordChar(find.first()) && i > 0 && isWordChar(text[i - 1])) return false
+            if (isWordChar(find.last()) && j < text.length && isWordChar(text[j])) return false
+            return true
+        }
+
+        fun contains(find: String): Boolean {
+            if (find.isEmpty()) return false
+            var i = text.indexOf(find)
+            while (i >= 0) {
+                if (first[i] && matchesAt(i, find)) return true
+                i = text.indexOf(find, i + 1)
+            }
+            return false
+        }
     }
 
     /** 這幾條詞的指紋：快取的譯文要和當時用的詞一致，名詞表改了就重翻。 */

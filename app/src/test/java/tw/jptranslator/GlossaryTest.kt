@@ -75,6 +75,22 @@ class GlossaryTest {
     }
 
     @Test
+    fun replacementsDoNotStackOrTouchOtherWords() {
+        // 換上去的字不會再被換；已經翻對的名詞表譯文不動
+        val party = listOf(Term("勇者パーティ", "勇者小隊"), Term("勇者", "英雄"))
+        assertEquals("勇者小隊出發了", Glossaries.enforce("勇者パーティ出發了", party))
+        assertEquals("勇者小隊出發了", Glossaries.enforce("勇者小隊出發了", party))
+        assertEquals("勇者小隊和英雄", Glossaries.enforce("勇者パーティ和勇者", party))
+        val army = listOf(Term("魔王軍", "魔王軍團"), Term("魔王", "大魔王"))
+        assertEquals("魔王軍團が来た、大魔王も", Glossaries.substitute("魔王軍が来た、魔王も", army))
+        // 英文字母的詞要是完整的字
+        val ai = listOf(Term("Ai", "小愛"))
+        assertEquals("Email me, said 小愛", Glossaries.enforce("Email me, said Ai", ai))
+        assertTrue(Glossaries.relevant(ai, "Email me", Lang.JA).isEmpty())
+        assertEquals(1, Glossaries.relevant(ai, "ai said hi", Lang.JA).size)
+    }
+
+    @Test
     fun signatureChangesWithTheTerms() {
         val a = listOf(Term("リムル", "利姆路"))
         val b = listOf(Term("リムル", "利慕路"))

@@ -24,8 +24,6 @@ object Prompts {
         The text usually comes from speech recognition, so it may have misheard words, homophone mistakes or no punctuation. Translate the most plausible intended meaning. Even if the input is fragmentary or already in the target language, give your best translation; never refuse, never ask a question back.
 
         Earlier lines of the conversation may be included for context only. Do not translate them.
-
-        A glossary of names and terms may be included. When a listed term appears, always use the given translation.
     """.trimIndent()
 
     private fun purposeNote(purpose: Purpose): String = when (purpose) {
@@ -45,7 +43,7 @@ object Prompts {
         if (terms.isNotEmpty()) {
             sb.append("<glossary>\n")
             for (t in terms) sb.append(t.source).append(" → ").append(t.target).append(if (t.note.isNotBlank()) " (${t.note})" else "").append('\n')
-            sb.append("</glossary>\n\n")
+            sb.append("</glossary>\nWhen a term from the glossary appears, always use the given translation.\n\n")
         }
         sb.append(purposeNote(purpose))
         sb.append("Translate from ${from.english} to ${to.english}:\n<text>\n$text\n</text>")

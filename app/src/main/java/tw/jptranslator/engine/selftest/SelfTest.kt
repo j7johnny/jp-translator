@@ -111,8 +111,10 @@ class SelfTest(
     fun start() {
         if (job?.isActive == true) return
         val total = SelfTestScenes.ids.size + 1
-        _state.update { it.copy(running = true, step = "準備中", done = 0, total = total, error = null) }
+        // 上一次的圖收掉：這次失敗的畫面才不會配著上次的圖
+        _state.update { it.copy(running = true, step = "準備中", done = 0, total = total, error = null, images = emptyMap()) }
         job = scope.launch {
+            val me = coroutineContext[Job]
             try {
                 val run = run()
                 val history = (_state.value.history + run).takeLast(KEEP)
@@ -123,7 +125,8 @@ class SelfTest(
                     it.copy(running = false, step = "", latest = run, previous = it.latest, history = history)
                 }
             } catch (e: CancellationException) {
-                _state.update { it.copy(running = false, step = "") }
+                // 停掉之後馬上又開始了新的一次：不要把新的那次標成沒在跑
+                if (job == null || job === me) _state.update { it.copy(running = false, step = "") }
                 throw e
             } catch (e: Throwable) {
                 _state.update { it.copy(running = false, step = "", error = e.message ?: e.javaClass.simpleName) }
@@ -156,6 +159,8 @@ class SelfTest(
             val title = SelfTestScenes.title(id)
             step("$title：辨識文字", i + 1)
             val scene = withContext(Dispatchers.Default) { SelfTestScenes.render(id) }
+            // 辨識途中被停掉時不回收：ML Kit 可能還在讀這張圖，交給 GC
+            var recycle = true
             try {
                 val t0 = SystemClock.elapsedRealtime()
                 val blocks = ocr.recognize(scene.bitmap, Lang.JA, UseCase.SCREEN, settings.current.mergeVertical, thorough = true)
@@ -187,11 +192,12 @@ class SelfTest(
                     lines, lines.sumOf { it.ms }, lines.firstOrNull()?.ms ?: 0,
                 )
             } catch (e: CancellationException) {
+                recycle = false
                 throw e
             } catch (e: Throwable) {
                 cases += SelfTestCase(id, title, 0, 0, 0f, emptyList(), emptyList(), 0, 0, e.message ?: e.javaClass.simpleName)
             } finally {
-                scene.bitmap.recycle()
+                if (recycle) scene.bitmap.recycle()
             }
             _state.update { it.copy(images = it.images + images) }
         }

@@ -58,6 +58,10 @@ class BlockTranslator(
     var source: Lang = source
         private set
 
+    /** 換方向、名詞表改了就加一：在那之前開始翻的結果不要了。 */
+    @Volatile
+    private var generation = 0
+
     /** 正在翻的文字：每一塊只會有一個工作在翻。 */
     private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -162,16 +166,22 @@ class BlockTranslator(
     fun setSource(lang: Lang) {
         if (lang == source) return
         source = lang
+        generation++
         failed.clear()
         _translations.value = emptyMap()
         wanted.update { Request(emptyList(), it.epoch + 1) }
     }
 
-    /** 名詞表改了：之前的譯文都重翻。 */
+    /**
+     * 名詞表改了：之前的譯文都重翻。正在翻的停掉（翻完也不要了）；想翻的文字留著，
+     * 不然只要過一次的地方（相機拍下來的照片）就不會再翻。
+     */
     fun reset() {
+        generation++
         failed.clear()
         _translations.value = emptyMap()
-        wanted.update { Request(emptyList(), it.epoch + 1) }
+        synchronized(slotLock) { running.values.forEach { it.cancel() } }
+        wanted.update { it.copy(epoch = it.epoch + 1) }
     }
 
     /** 失敗過的文字再試一次。 */
@@ -191,6 +201,7 @@ class BlockTranslator(
                         null
                     } ?: continue
                     val src = this@BlockTranslator.source
+                    val gen = generation
                     var ok = false
                     try {
                         // 包成一個可以單獨取消的工作：畫面捲走時 makeRoom() 只停這一塊，不影響其他塊
@@ -205,7 +216,7 @@ class BlockTranslator(
                         // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了。
                         // 要在寫入的同時檢查：先檢查再寫的話，剛好這時換方向，舊方向的譯文會混進新的結果裡
                         _translations.update { old ->
-                            ok = src == this@BlockTranslator.source
+                            ok = src == this@BlockTranslator.source && gen == generation
                             if (ok) trim(old) + (next to text) else old
                         }
                     } catch (e: CancellationException) {
