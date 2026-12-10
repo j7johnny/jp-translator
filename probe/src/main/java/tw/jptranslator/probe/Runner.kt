@@ -35,7 +35,6 @@ data class Options(
     val geniex: Boolean = true,
     val big: Boolean = true,
     val geniexHub: Boolean = true,
-    val elyza: Boolean = false,
     val asr: Boolean = true,
     val qnn: Boolean = true,
     val sustained: Boolean = true,
@@ -276,7 +275,8 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         // v2：建立失敗「Parameter not supported by this plugin」＝ qairt 外掛不收 n_ctx／n_gpu_layers，已修
         val hubOk = mutableListOf<Bundle>()
         if (o.geniexHub) {
-            val names = listOf("qualcomm/Qwen3-1.7B", "qualcomm/Qwen3-4B") + if (o.elyza) listOf("qualcomm/Llama-v3-ELYZA-JP-8B") else emptyList()
+            // v3：ELYZA-JP-8B 因授權限制 AI Hub 沒有預編譯檔，拿掉
+            val names = listOf("qualcomm/Qwen3-1.7B", "qualcomm/Qwen3-4B")
             for (name in names) {
                 val short = name.substringAfter('/')
                 val pulled = run(Job("E2", "GenieX：下載 AI Hub 模型 $short", "geniex-pull",
@@ -306,18 +306,24 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
                     run(Job("5", "ONNX Runtime（QNN 版）資訊", "ort-info", Bundle(), 2))
                     val fp32 = Models.file(context, Models.senseVoiceFp32).path
                     // 固定形狀＝把 x_length／language／text_norm 改成常數（v2 的 QNN HTP 就是卡在這些動態形狀）
+                    // v3：HTP 全部 3663 個節點都上 NPU、52 ms，但輸出是空的（多半是 fp16 溢位出 NaN）。
+                    // 這次加 fp32 精度、和 CPU 對答案、存編譯結果；GPU 結果正確（0.18 秒），照跑
+                    data class R(val prec: String, val p: String, val freeze: Boolean, val fp16: Boolean = true)
                     val runs = listOf(
-                        Triple("int8", "cpu", false), Triple("fp32", "cpu", false), Triple("fp32", "cpu", true),
-                        Triple("fp32", "qnn-htp", true), Triple("fp32", "qnn-gpu", true),
+                        R("int8", "cpu", false), R("fp32", "cpu", true),
+                        R("fp32", "qnn-htp", true, fp16 = true), R("fp32", "qnn-htp", true, fp16 = false),
+                        R("fp32", "qnn-gpu", true),
                     )
-                    for ((prec, p, freeze) in runs) {
-                        val title = "ONNX Runtime SenseVoice $prec${if (freeze) "（固定形狀）" else ""}：$p"
+                    for ((prec, p, freeze, fp16) in runs) {
+                        val title = "ONNX Runtime SenseVoice $prec${if (freeze) "（固定形狀）" else ""}：$p" +
+                            if (p == "qnn-htp") (if (fp16) "，fp16" else "，fp32") else ""
                         if (prec == "fp32" && fp32Err != null) { skip("5", title, "fp32 模型下載失敗：$fp32Err"); continue }
                         val args = Bundle().apply {
                             putString("provider", p); putString("model", if (prec == "int8") int8 else fp32)
                             putString("tokens", tokens); putString("wav", wav); putInt("threads", 4); putBoolean("freeze", freeze)
+                            putBoolean("fp16", fp16)
                         }
-                        run(Job("5", title, "ort-asr", args, 15, top = useTop))
+                        run(Job("5", title, "ort-asr", args, 20, top = useTop))
                     }
                 }
             }
@@ -364,7 +370,7 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
             if (!pm.isSustainedPerformanceModeSupported) summary += "[S] 持續效能模式：這支手機回報不支援，略過"
             var first = true
             for ((title, args, sus) in variants) {
-                if (!first) rest(o.rest)
+                rest(if (first) 0 else o.rest)
                 first = false
                 run(Job("S", "連續 ${o.minutes} 分鐘：$title", "sustained", args(), o.minutes + 15, top = useTop, sustainedMode = sus))
             }
@@ -391,13 +397,23 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
 
     /** 連續測試之間休息，讓手機降溫（記錄休息前後的溫度）。 */
     private suspend fun rest(sec: Int) {
-        if (sec <= 0 || cancelled) return
+        if (sec < 0 || cancelled) return
         val before = SysInfo.thermalLine(context)
         onLine("休息 $sec 秒讓手機降溫（$before）")
         var left = sec
         while (left > 0 && !cancelled) { delay(1000); left-- }
-        summary += "    （休息 $sec 秒：休息前 $before；休息後 ${SysInfo.thermalLine(context)}）"
+        // v3：跑了 3 個多小時又在充電，NPU 連續測試開始時電池已 44.5°C、最後到 55°C（溫控「嚴重」），
+        // 後面幾項的數字主要反映「手機已經很熱」。這次再多等到電池降到 $COOL_C°C 以下（最多 10 分鐘）。
+        var waited = 0
+        while (!cancelled && waited < 600 && (SysInfo.batteryTempC(context) ?: 0.0) > COOL_C) {
+            if (waited % 60 == 0) onLine("等手機降溫到電池 $COOL_C°C 以下（目前 ${SysInfo.batteryTemp(context)}）")
+            delay(5000); waited += 5
+        }
+        val extra = if (waited > 0) "，另外等降溫 $waited 秒" else ""
+        summary += "    （休息 $sec 秒$extra：休息前 $before；休息後 ${SysInfo.thermalLine(context)}）"
     }
+
+    private companion object { const val COOL_C = 38.0 }
 
     private fun onLineMain(s: String) = Handler(Looper.getMainLooper()).post { onLine(s) }
 

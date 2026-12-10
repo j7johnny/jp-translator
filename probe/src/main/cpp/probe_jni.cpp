@@ -894,6 +894,17 @@ TpFns tp_fns() {
     return f;
 }
 
+// v3 發現：綁定（strict cpumask）時 ggml 會把「呼叫的這條執行緒」（threadpool 的 0 號）也綁到那顆核心，
+// 高優先權也會套在它身上，而且之後都不會還原。下一組設定新建的 threadpool 執行緒會繼承這個綁定，
+// 全部擠在同一顆核心上（不綁定的設定掉到 0.1 t/s，整項逾時）。每一組設定開始前先還原。
+void reset_caller_thread() {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int i = 0; i < 64; i++) CPU_SET(i, &set);  // 核心會自動和這個行程能用的核心取交集
+    sched_setaffinity(0, sizeof(set), &set);
+    setpriority(PRIO_PROCESS, (id_t) gettid(), 0);
+}
+
 // 已經做過至少一次計算（CPU 後端已經換成新的 threadpool）之後呼叫
 void flush_retired(Bench * b) {
     TpFns f = tp_fns();
@@ -1090,6 +1101,7 @@ JNIEXPORT void JNICALL JNI_FN(benchFree)(JNIEnv *, jobject, jlong handle) {
 JNIEXPORT jboolean JNICALL JNI_FN(benchAttach)(JNIEnv * env, jobject, jlong handle, jint n_threads, jintArray jcpus,
                                                jint poll, jint prio) {
     g_error.clear();
+    reset_caller_thread();
     auto * b = reinterpret_cast<Bench *>(handle);
     TpFns f = tp_fns();
     if (!b || !f.create) {
@@ -1126,6 +1138,7 @@ JNIEXPORT void JNICALL JNI_FN(benchDetach)(JNIEnv *, jobject, jlong handle) {
 JNIEXPORT jdoubleArray JNICALL JNI_FN(benchRun)(JNIEnv * env, jobject, jlong handle, jint n_threads, jintArray jcpus,
                                                 jint poll, jint prio, jint n_prompt, jint n_gen, jint reps, jboolean warmup) {
     g_error.clear();
+    reset_caller_thread();
     auto * b = reinterpret_cast<Bench *>(handle);
     if (!b) {
         g_error = "沒有載入模型";

@@ -60,9 +60,9 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "逐項測試這支手機能用哪些推論方式、不能用的錯誤訊息、能用時的速度。" +
                 "每一項都在獨立的子行程裡跑，單一項目閃退不會影響其他項目。\n" +
-                "第三版：預設只勾還沒有答案的項目（v2 已有結論的診斷、GPU 預設不勾）。" +
-                "第一次會再下載約 5 GB（Qwen3 4B 2.2 GB、AI Hub Qwen3-4B 約 2～3 GB），建議用 Wi-Fi。" +
-                "全部跑完約 1.5～2 小時（不含下載）。\n" +
+                "第四版：預設只勾還沒有答案的項目（已有結論的診斷、GPU 預設不勾）。" +
+                "v3 已下載的模型不會重新下載。全部跑完約 1.5～2 小時。\n" +
+                "連續測試前會等手機降溫到電池 38°C 以下（最多 10 分鐘）。\n" +
                 "請全程接上電源、不要切換 App 或鎖螢幕；子行程的畫面出現時是正常的。" +
                 "結果檔每一項都會記錄電量、是否充電、是否在省電模式。"
         })
@@ -83,7 +83,6 @@ class MainActivity : Activity() {
         check("geniex", "E. GenieX llama.cpp NPU：Qwen3 1.7B Q4_0／Q4_K_M" + missing(BuildConfig.WITH_GENIEX), d.geniex)
         check("big", "E. 大一號模型 Qwen3 4B Q4_0（NPU 與 KleidiAI CPU；下載 2.2 GB）", d.big)
         check("geniexHub", "E2. AI Hub 預編譯模型（QAIRT NPU）：Qwen3-1.7B、Qwen3-4B" + missing(BuildConfig.WITH_GENIEX), d.geniexHub)
-        check("elyza", "E2. 再加日文專用 Llama-v3-ELYZA-JP-8B（AI Hub，下載約 5 GB）", d.elyza)
         check("asr", "5. SenseVoice：sherpa cpu、ONNX Runtime cpu、固定形狀模型的 QNN NPU／GPU（fp32 900 MB）", d.asr)
         check("qnn", "6. Qualcomm QNN HTP（NPU）後端能不能載入", d.qnn)
         check("sustained", "S. 連續測試：CPU 一般版／KleidiAI 版（各有無 ADPF）、NPU（排在最後）", d.sustained)
@@ -160,7 +159,6 @@ class MainActivity : Activity() {
             geniex = checks["geniex"]!!.isChecked,
             big = checks["big"]!!.isChecked,
             geniexHub = checks["geniexHub"]!!.isChecked,
-            elyza = checks["elyza"]!!.isChecked,
             asr = checks["asr"]!!.isChecked,
             qnn = checks["qnn"]!!.isChecked,
             sustained = checks["sustained"]!!.isChecked,

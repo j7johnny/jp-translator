@@ -97,42 +97,61 @@ object OrtAsr {
 
         // 記錄等級 INFO：QNN 會在 logcat 寫出「多少個節點跑在 NPU 上」
         val env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO, "probe")
-        val opts = OrtSession.SessionOptions()
-        opts.setIntraOpNumThreads(threads)
-        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        opts.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO)
-        // QNN 需要固定的輸入形狀
-        opts.setSymbolicDimensionValue("N", 1)
-        opts.setSymbolicDimensionValue("T", frames.toLong())
         val lib = Jobs.libDir(context)
-        when (provider) {
-            "cpu" -> {}
-            "qnn-htp" -> {
-                android.system.Os.setenv("ADSP_LIBRARY_PATH", Jobs.adspPath(context), true)
-                opts.addQnn(
-                    mapOf(
-                        "backend_path" to "$lib/libQnnHtp.so",
-                        "htp_performance_mode" to "burst",
-                        "enable_htp_fp16_precision" to "1",
-                        "htp_graph_finalization_optimization_mode" to "3",
+        val fp16 = args.getBoolean("fp16", true)
+        // v3：HTP 第一次建立 session 要編譯 206 秒。用 QNN 的 context cache 把編好的圖存起來，第二次直接載入。
+        val ctxFile = File("$modelPath.${provider}${if (fp16) "-fp16" else "-fp32"}.ctx.onnx")
+        fun options(dumpCtx: Boolean): OrtSession.SessionOptions? {
+            val opts = OrtSession.SessionOptions()
+            opts.setIntraOpNumThreads(threads)
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            opts.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO)
+            // QNN 需要固定的輸入形狀
+            opts.setSymbolicDimensionValue("N", 1)
+            opts.setSymbolicDimensionValue("T", frames.toLong())
+            when (provider) {
+                "cpu" -> {}
+                "qnn-htp" -> {
+                    android.system.Os.setenv("ADSP_LIBRARY_PATH", Jobs.adspPath(context), true)
+                    opts.addQnn(
+                        mapOf(
+                            "backend_path" to "$lib/libQnnHtp.so",
+                            "htp_performance_mode" to "burst",
+                            "enable_htp_fp16_precision" to if (fp16) "1" else "0",
+                            "htp_graph_finalization_optimization_mode" to "3",
+                        )
                     )
-                )
+                }
+                "qnn-gpu" -> opts.addQnn(mapOf("backend_path" to "$lib/libQnnGpu.so"))
+                else -> {
+                    out.line("不認得的執行方式：$provider")
+                    return null
+                }
             }
-            "qnn-gpu" -> opts.addQnn(mapOf("backend_path" to "$lib/libQnnGpu.so"))
-            else -> {
-                out.line("不認得的執行方式：$provider")
-                return
+            if (dumpCtx) {
+                opts.addConfigEntry("ep.context_enable", "1")
+                opts.addConfigEntry("ep.context_file_path", ctxFile.path)
             }
+            return opts
         }
+        val useCache = provider == "qnn-htp" && args.getBoolean("cache", true)
+        val fromCache = useCache && ctxFile.isFile
+        if (provider == "qnn-htp") out.line("HTP 精度：${if (fp16) "fp16（enable_htp_fp16_precision=1）" else "fp32（enable_htp_fp16_precision=0）"}")
         t0 = System.nanoTime()
         val session = try {
-            env.createSession(modelPath, opts)
+            val o = options(dumpCtx = useCache && !fromCache) ?: return
+            env.createSession(if (fromCache) ctxFile.path else modelPath, o)
         } catch (e: Throwable) {
             out.line("建立 session 失敗：${e.message ?: e}")
             Jobs.appendLogcat(out, LOG_FILTER, maxLines = 60)
             return
         }
-        out.line("建立 session（含編譯圖）：%.1f 秒".format((System.nanoTime() - t0) / 1e9))
+        out.line("建立 session%s：%.1f 秒".format(
+            when {
+                fromCache -> "（從先前存的編譯結果 ${ctxFile.name} 載入）"
+                useCache -> "（含編譯圖，編好的結果存到 ${ctxFile.name}）"
+                else -> "（含編譯圖）"
+            }, (System.nanoTime() - t0) / 1e9))
 
         val meta = session.metadata.customMetadata
         val negMean = meta["neg_mean"]?.split(',')?.map { it.trim().toFloat() }
@@ -155,6 +174,8 @@ object OrtAsr {
 
         val times = mutableListOf<Double>()
         var text = ""
+        var lastLogits: FloatArray? = null
+        var vocabSize = 0
         try {
             repeat(4) { rep ->
                 t0 = System.nanoTime()
@@ -167,6 +188,8 @@ object OrtAsr {
                                 session.run(feed).use { res ->
                                     val logits = res[0] as OnnxTensor
                                     text = ctcGreedy(logits, vocab)
+                                    vocabSize = logits.info.shape[2].toInt()
+                                    lastLogits = logits.floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } }
                                 }
                             }
                         }
@@ -179,10 +202,50 @@ object OrtAsr {
             val avg = times.average()
             out.line("平均 %.3f 秒，RTF %.3f（10 秒語音約 %.2f 秒；不含前處理）".format(avg, avg / audioSec, avg / audioSec * 10))
             out.line("辨識結果：$text")
+            lastLogits?.let { out.line("輸出數值：${stats(it)}") }
         } catch (e: Throwable) {
             out.line("推論失敗：${e.message ?: e}")
         }
         session.close()
+
+        // 不是 CPU 時，用 CPU 跑同一個模型對答案，看 NPU／GPU 算出來的數字差多少（v3 的 HTP 輸出是空字串）
+        val got = lastLogits
+        if (provider != "cpu" && got != null) {
+            runCatching {
+                val o = OrtSession.SessionOptions().apply {
+                    setIntraOpNumThreads(threads)
+                    setSymbolicDimensionValue("N", 1)
+                    setSymbolicDimensionValue("T", frames.toLong())
+                }
+                env.createSession(modelPath, o).use { cpu ->
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(lfr), longArrayOf(1, frames.toLong(), 560)).use { x ->
+                        OnnxTensor.createTensor(env, IntBuffer.wrap(intArrayOf(frames)), longArrayOf(1)).use { xl ->
+                            OnnxTensor.createTensor(env, IntBuffer.wrap(intArrayOf(lang)), longArrayOf(1)).use { l ->
+                                OnnxTensor.createTensor(env, IntBuffer.wrap(intArrayOf(itn)), longArrayOf(1)).use { tn ->
+                                    val feed = mapOf("x" to x, "x_length" to xl, "language" to l, "text_norm" to tn)
+                                        .filterKeys { it in cpu.inputNames }
+                                    cpu.run(feed).use { res ->
+                                        val t = res[0] as OnnxTensor
+                                        val ref = t.floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } }
+                                        out.line("和 CPU 對答案：${compare(got, ref, vocabSize)}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { out.line("和 CPU 對答案失敗：$it") }
+        }
+
+        // 剛編好並存了編譯結果：再載入一次，看實際 App 第二次啟動要等多久
+        if (useCache && !fromCache && ctxFile.isFile) {
+            runCatching {
+                val o = options(dumpCtx = false) ?: return@runCatching
+                t0 = System.nanoTime()
+                env.createSession(ctxFile.path, o).use { }
+                out.line("從存好的編譯結果重新載入：%.1f 秒（%s）".format((System.nanoTime() - t0) / 1e9, SysInfo.mib(ctxFile.length())))
+            }.onFailure { out.line("從存好的編譯結果重新載入失敗：${it.message ?: it}") }
+        }
         Jobs.appendLogcat(out, LOG_FILTER, maxLines = 60)
     }
 
@@ -190,6 +253,34 @@ object OrtAsr {
         "QNN|partition|supported|fallback|nnapi|xnnpack|execution provider|EP|HTP|error|fail",
         RegexOption.IGNORE_CASE,
     )
+
+    private fun stats(a: FloatArray): String {
+        var nan = 0; var inf = 0; var maxAbs = 0f
+        for (v in a) when {
+            v.isNaN() -> nan++
+            v.isInfinite() -> inf++
+            else -> if (kotlin.math.abs(v) > maxAbs) maxAbs = kotlin.math.abs(v)
+        }
+        return "共 ${a.size} 個，NaN $nan 個，無限大 $inf 個，最大絕對值 %.2f".format(maxAbs) +
+            if (nan > 0) "（有 NaN：通常是 fp16 溢位）" else ""
+    }
+
+    private fun compare(got: FloatArray, ref: FloatArray, v: Int): String {
+        if (got.size != ref.size || v <= 0) return "大小不同（${got.size} / ${ref.size}）"
+        var maxDiff = 0.0
+        for (i in got.indices) if (!got[i].isNaN()) maxDiff = maxOf(maxDiff, kotlin.math.abs((got[i] - ref[i]).toDouble()))
+        val frames = got.size / v
+        var same = 0
+        for (f in 0 until frames) {
+            fun arg(a: FloatArray): Int {
+                var b = 0; var bv = Float.NEGATIVE_INFINITY
+                for (k in 0 until v) { val x = a[f * v + k]; if (x > bv) { bv = x; b = k } }
+                return b
+            }
+            if (arg(got) == arg(ref)) same++
+        }
+        return "最大差 %.3f（不算 NaN），每一幀選到的字和 CPU 相同的比例 %d / %d".format(maxDiff, same, frames)
+    }
 
     private fun ctcGreedy(logits: OnnxTensor, vocab: Map<Int, String>): String {
         val shape = logits.info.shape // [1, T, V]

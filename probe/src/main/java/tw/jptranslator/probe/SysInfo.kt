@@ -173,6 +173,12 @@ object SysInfo {
         return if (w.isEmpty()) null else w.joinToString("、")
     }
 
+    fun batteryTempC(context: Context): Double? {
+        val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        val t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+        return if (t == Int.MIN_VALUE) null else t / 10.0
+    }
+
     fun batteryTemp(context: Context): String {
         val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return "?"
         val t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)

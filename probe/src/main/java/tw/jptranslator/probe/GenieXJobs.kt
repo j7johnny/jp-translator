@@ -191,14 +191,17 @@ object GenieXJobs {
         val minutes = args.getInt("minutes", 0)
         if (!initSdk(context, out)) return
         out.line("執行環境 $runtime，裝置 $device，模型 $model，CPU 執行緒 $threads，power_mode ${power ?: "（預設）"}")
-        // v2：qairt 外掛不接受 n_ctx、n_gpu_layers（「Parameter not supported by this plugin」），
-        // 這兩個要留 0（預設）。內容長度是 AI Hub 編譯時就固定的。
+        // qairt 外掛只要 n_ctx 或 n_gpu_layers 不是 0 就拒絕（「Parameter not supported by this plugin」；
+        // 內容長度是 AI Hub 編譯時就固定的）。v3 以為 ModelConfig() 的預設是 0，其實是 n_ctx=2048、n_gpu_layers=-1，
+        // 所以要明確給 0。
         val attempts: List<Triple<String, String, ModelConfig>> = if (runtime == "qairt") {
             val dir = args.getString("modelDir")
+            fun cfg() = ModelConfig(nCtx = 0, nGpuLayers = 0, nThreads = threads, nThreadsBatch = threads, power_mode = power ?: "")
             listOfNotNull(
-                Triple("只給執行緒數", model, ModelConfig(nThreads = threads, nThreadsBatch = threads, power_mode = power ?: "")),
-                Triple("全部用預設值", model, ModelConfig()),
-                dir?.let { Triple("全部用預設值、改給模型資料夾", it, ModelConfig()) },
+                Triple("n_ctx=0、n_gpu_layers=0", model, cfg()),
+                dir?.let { Triple("同上、改給模型資料夾", it, cfg()) },
+                Triple("所有數字都給 0", model, ModelConfig(nCtx = 0, nThreads = 0, nThreadsBatch = 0, nBatch = 0, nUBatch = 0,
+                    nSeqMax = 0, nGpuLayers = 0)),
             )
         } else listOf(Triple("", model, ModelConfig(
             nCtx = 2048, nThreads = threads, nThreadsBatch = threads, nBatch = 512, nUBatch = 512, nSeqMax = 1,
