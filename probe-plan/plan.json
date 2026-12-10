@@ -1,25 +1,36 @@
 {
-  "note": "0.8 第二輪：手機內建 AI（ML Kit 語音辨識／語音翻譯／Gemini Nano、系統語音辨識、廠商 AI App 盤點）＋ SenseVoice 修正版（LayerNorm fp16 溢位）在 CPU／NPU／GPU 上驗證。關掉 LLM 類選項，重裝後不用重抓 GGUF（約 7 GB）。",
+  "note": "0.9 第二輪：(1) 正式版的翻譯模型＋16 句旅遊對話在手機 CPU／NPU 上的實際速度與譯文；(2) 同一組句子在 QAIRT、Gemini Nano、ML Kit、Android 翻譯上比較；(3) 手機內建 AI（ML Kit 語音辨識／語音翻譯、系統語音辨識、廠商 AI App 盤點）；(4) SenseVoice 修正版在 NPU；(5) 字幕節奏的溫度與耗電、QAIRT 連續 10 分鐘。重裝後只下載需要的模型（約 9 GB）。",
   "options": {
-    "sustained": false,
+    "sustained": true,
     "cpuBench": false,
     "kleidi": false,
     "gpuBench": false,
     "geniex": false,
     "big": false,
-    "geniexHub": false,
+    "geniexHub": true,
     "asr": true,
     "asrFix": true,
-    "systemAi": true
+    "systemAi": true,
+    "translate": true,
+    "translateLarge": false,
+    "subMinutes": 5,
+    "subInterval": 3
   },
   "only": [
+    "sys",
+    "power-idle",
     "vendor-ai",
     "android-asr",
     "mlkit-*",
     "asr-int8-cpu",
     "ort-info",
     "asr-ln-*",
-    "asr-scaled-*"
+    "asr-scaled-*",
+    "geniex-info",
+    "hub-*",
+    "tr-*",
+    "s-qairt",
+    "sub-*"
   ],
   "skip": [],
   "params": {}

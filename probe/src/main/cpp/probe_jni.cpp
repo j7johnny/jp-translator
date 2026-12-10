@@ -40,6 +40,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "llama.h"
+#include "gen.h"
 
 #define TAG "ProbeJni"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -1205,4 +1206,49 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(benchRun)(JNIEnv * env, jobject, jlong han
     return arr;
 }
 
+// v0.9：用真正的提示產生文字（翻譯測試）。先 benchLoad（n_ctx 要夠大）、benchAttach（執行緒）。
+// params：[maxTokens, temperature, topK, topP, minP, repeatPenalty]；
+// stats（長度 ≥ 7）：[提示 tokens, 讀入提示秒, 首字秒, 生成 tokens, 生成秒, 全部秒, 停止原因代碼]
+// 停止原因：0 = eog，1 = control，2 = 空一行，3 = 到 maxTokens，4 = context 滿了。失敗回傳 null，原因在 lastError()。
+JNIEXPORT jbyteArray JNICALL JNI_FN(genRun)(JNIEnv * env, jobject, jlong handle, jbyteArray jprompt, jfloatArray jparams,
+                                            jdoubleArray jstats) {
+    g_error.clear();
+    reset_caller_thread();
+    auto * b = reinterpret_cast<Bench *>(handle);
+    if (!b) {
+        g_error = "沒有載入模型";
+        return nullptr;
+    }
+    const jsize n = env->GetArrayLength(jprompt);
+    std::string prompt((size_t) n, '\0');
+    if (n) env->GetByteArrayRegion(jprompt, 0, n, reinterpret_cast<jbyte *>(&prompt[0]));
+    float p[6] = {128, 0, 1, 1, 0, 1};
+    env->GetFloatArrayRegion(jparams, 0, std::min<jsize>(6, env->GetArrayLength(jparams)), p);
+    GenParams gp;
+    gp.max_tokens = (int) p[0];
+    gp.temp = p[1];
+    gp.top_k = (int) p[2];
+    gp.top_p = p[3];
+    gp.min_p = p[4];
+    gp.repeat_penalty = p[5];
+    GenResult r = gen_run(b->ctx, b->n_batch, prompt, gp);
+    flush_retired(b);
+    if (!r.ok) {
+        g_error = r.error;
+        return nullptr;
+    }
+    const double code = r.stop == "eog" ? 0 : r.stop == "control" ? 1 : r.stop == "blank_line" ? 2 : r.stop == "max_tokens" ? 3 : 4;
+    const double st[7] = {(double) r.prompt_tokens, r.prefill_s, r.ttft_s, (double) r.gen_tokens, r.gen_s, r.total_s, code};
+    env->SetDoubleArrayRegion(jstats, 0, std::min<jsize>(7, env->GetArrayLength(jstats)), st);
+    return jbytes(env, r.text);
+}
+
+// 模型內建的 chat template（GGUF 的 tokenizer.chat_template），沒有就回傳空的
+JNIEXPORT jbyteArray JNICALL JNI_FN(chatTemplate)(JNIEnv * env, jobject, jlong handle) {
+    auto * b = reinterpret_cast<Bench *>(handle);
+    const char * t = b ? llama_model_chat_template(b->model, nullptr) : nullptr;
+    return jbytes(env, t ? std::string(t) : std::string());
+}
+
 }  // extern "C"
+

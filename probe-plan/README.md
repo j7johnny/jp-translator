@@ -14,8 +14,8 @@
 }
 ```
 
-- `options`：覆寫畫面上的設定，欄位名稱同 `Options`（`Runner.kt`）：`sys diag gpuInfo cpuBench kleidi gpuBench geniex big geniexHub asr asrFix systemAi qnn sustained top quick`
-  （true/false）、`pp tg reps cooldown maxThreads minutes npuMinutes rest`（整數）。只在開始時套用。
+- `options`：覆寫畫面上的設定，欄位名稱同 `Options`（`Runner.kt`）：`sys diag gpuInfo cpuBench kleidi gpuBench geniex big geniexHub asr asrFix systemAi translate translateLarge qnn sustained top quick`
+  （true/false）、`pp tg reps cooldown maxThreads minutes npuMinutes rest subMinutes subInterval`（整數）。只在開始時套用。
 - `only`／`skip`：項目代號，可以用 `*` 結尾當萬用字元。`only` 空的＝全部。
 - `params`：個別項目送給子行程的參數（整數、小數、布林、字串、整數陣列），例如 llama-bench 的
   `cfgThreads`、`cfgPoll`、`cfgPin`、`cfgPrio`（四個陣列要一樣長）。
@@ -37,6 +37,11 @@
 | `asr-sherpa` `ort-info` `asr-int8-cpu` `asr-fp32-cpu` `asr-htp-fp16` `asr-htp-fp32` `asr-gpu` | SenseVoice |
 | `asr-ln-cpu` `asr-ln-htp` `asr-ln-gpu` `asr-scaled-cpu` `asr-scaled-htp` `asr-scaled-gpu` | SenseVoice 修正版（0.7.0） |
 | `vendor-ai` `android-asr` `mlkit-asr` `mlkit-speech-translate` `mlkit-prompt` | 手機內建的 AI（0.8.0） |
+| `power-idle` | 耗電基準：閒置 20 秒（0.9.0） |
+| `tr-cpu-<模型>` `tr-npu-<模型>` | 翻譯 16 句：正式版模型在 CPU（探測 App 的 llama.cpp＝正式版引擎）／GenieX NPU；模型代號 `hymt3` `plamo08` `plamo2` `index2` `qwen3`（4B：`tgemma4` `galtransl4`）（0.9.0） |
+| `tr-qairt-Qwen3-1.7B` `tr-qairt-Qwen3-4B` | 翻譯 16 句：AI Hub 預編譯模型（QAIRT NPU）（0.9.0） |
+| `tr-mlkit` `tr-android` | 翻譯 16 句：經典版 ML Kit 翻譯、Android 系統的裝置上翻譯（0.9.0） |
+| `sub-cpu` `sub-npu` `sub-qairt` | 字幕模擬：每幾秒翻一句、連續幾分鐘（0.9.0） |
 | `qnn` | QNN HTP 後端載入 |
 | `s-cpu` `s-cpu-adpf` `s-kleidi` `s-kleidi-adpf` `s-sus` `s-npu` `s-qairt` | 連續測試 |
 

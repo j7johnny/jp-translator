@@ -44,6 +44,13 @@ data class Options(
     val asrFix: Boolean = true,
     /** v0.8：手機內建的 AI：Android 語音辨識、ML Kit 語音辨識／語音翻譯／Gemini Nano、廠商 AI App 盤點。 */
     val systemAi: Boolean = true,
+    /** v0.9：正式版的翻譯模型＋16 句，在 CPU、NPU、QAIRT、Gemini Nano、ML Kit、Android 翻譯上一句一句翻。 */
+    val translate: Boolean = true,
+    /** v0.9：4B 的翻譯模型（TranslateGemma、GalTransl；各約 2.5 GB）。 */
+    val translateLarge: Boolean = false,
+    /** v0.9：字幕模擬（每幾秒翻一句、連續幾分鐘）的長度與間隔。 */
+    val subMinutes: Int = 5,
+    val subInterval: Int = 3,
     val sustained: Boolean = true,
     val top: Boolean = true,
     /** v5：快速模式＝每組 1 次、掃描的設定變少、連續測試變短。 */
@@ -216,6 +223,8 @@ class Runner(
 
     private suspend fun body(o: Options, models: File) {
         if (o.sys) run(Job("sys", "1", "CPU 指令集、各核心頻率、記憶體", "sys", Bundle(), 3))
+        // v0.9：耗電的基準（畫面亮著、什麼都不跑）；之後每一項都會寫平均耗電
+        run(Job("power-idle", "1", "耗電基準：閒置 20 秒", "power-idle", Bundle().apply { putInt("seconds", 20) }, 2))
 
         // ── A. 核心使用權：服務方式只能用 0～5 號核心、要 top-app 才能用全部（v2 已確認）
         val useTop = o.top
@@ -244,20 +253,25 @@ class Runner(
         }
 
         // 需要模型的項目：先下載
-        val needGguf = o.cpuBench || o.sustained || o.gpuBench || o.kleidi || o.geniex
+        val needGguf = o.cpuBench || o.gpuBench || o.kleidi || o.geniex || (o.sustained && !o.translate)
         val ggufErr = mutableMapOf<String, String>()
         var asrErr: String? = null
         var fp32Err: String? = null
         val fixErr = mutableMapOf<String, String>()
+        val trErr = mutableMapOf<String, String>()
         var bigErr: String? = null
         val needBig = o.big && (o.kleidi || o.geniex)
-        if (needGguf || o.asr || needBig || o.systemAi) {
+        if (needGguf || o.asr || needBig || o.systemAi || o.translate) {
             val wanted = buildList {
                 if (needGguf) Models.QUANTS.forEach { add(Models.gguf.getValue(it)) }
                 if (needBig) add(Models.gguf4b)
                 if (o.asr) { addAll(Models.senseVoice); if (BuildConfig.WITH_ORT_QNN) add(Models.senseVoiceFp32) }
                 if (o.asr && o.asrFix && BuildConfig.WITH_ORT_QNN) { add(Models.senseVoiceLn); add(Models.senseVoiceScaled) }
                 if (o.systemAi && !o.asr) add(Models.senseVoice[2])
+                if (o.translate) {
+                    TranslateSet.MODELS.filter { !it.large || o.translateLarge }.forEach { add(it.file) }
+                    if (!needGguf) add(Models.gguf.getValue("Q4_0"))
+                }
             }
             if (planning) {
                 val missing = wanted.filterNot { Models.ready(context, it) }.sumOf { it.size }
@@ -281,6 +295,7 @@ class Runner(
                             m === Models.gguf4b -> bigErr = err
                             m === Models.senseVoiceFp32 -> fp32Err = err
                             m === Models.senseVoiceLn || m === Models.senseVoiceScaled -> if (err != null) fixErr[m.name] = err
+                            TranslateSet.MODELS.any { it.file === m } -> if (err != null) trErr[m.name] = err
                             m in Models.senseVoice -> if (err != null) asrErr = "${m.name}：$err"
                             else -> Models.QUANTS.firstOrNull { Models.gguf.getValue(it) === m }?.let { q -> if (err != null) ggufErr[q] = err }
                         }
@@ -419,7 +434,31 @@ class Runner(
                 val a = hubArgs(pulled, npuThreads, o.tg * 2, 0)
                 val r = run(Job("hub-$short", "E2", "GenieX QAIRT：$short（NPU）", "geniex-llm", a, 25, top = useTop))
                 if (r?.getBoolean(Jobs.R_OK) == true) hubOk += pulled
+                if (o.translate) run(Job("tr-qairt-$short", "T", "翻譯 16 句：AI Hub $short（QAIRT NPU，通用模型＋正式版系統提示）", "tr-geniex",
+                    Bundle(hubArgs(pulled, npuThreads, 128, 0)).apply { putInt("maxTokens", 128) }, 15, top = useTop))
             }
+        }
+
+        // ── T. 翻譯（v0.9）：正式版的翻譯模型、提示格式、16 句旅遊對話，一句一句翻 ──
+        // CPU＝探測 App 的 llama.cpp（和正式版同一版、同樣的斷詞與取樣）＝正式版現在在手機上的速度；
+        // NPU＝GenieX 內附的 llama.cpp（Hexagon）。一律 greedy，兩邊譯文應該一樣。
+        val qwen3 = TranslateSet.AppModel("qwen3", "Qwen3 1.7B Q4_0（通用；和 QAIRT、Gemini Nano 對照）", Models.gguf.getValue("Q4_0"), TranslateSet.Style.QWEN3_CHAT)
+        fun trArgs(m: TranslateSet.AppModel, device: String?, minutes: Int = 0) = Bundle().apply {
+            putString("model", Models.file(context, m.file).path); putString("style", m.style.name)
+            putInt("threads", if (device == null) 6 else npuThreads); putBoolean("pin", true); putInt("maxTokens", 128)
+            putInt("minutes", minutes); putDouble("interval", o.subInterval.toDouble())
+            if (device != null) { putString("runtime", "llama_cpp"); putString("device", device) }
+        }
+        if (o.translate) {
+            for (m in TranslateSet.MODELS.filter { !it.large || o.translateLarge } + qwen3) {
+                val err = trErr[m.file.name] ?: ggufErr["Q4_0"].takeIf { m === qwen3 }
+                if (err != null) { skip("tr-cpu-${m.id}", "T", "翻譯 16 句：${m.name}", "模型下載失敗：$err"); continue }
+                run(Job("tr-cpu-${m.id}", "T", "翻譯 16 句：${m.name}（CPU；探測 App 的 llama.cpp＝正式版的引擎）", "tr-cpu", trArgs(m, null), 15, top = useTop))
+                if (BuildConfig.WITH_GENIEX) run(Job("tr-npu-${m.id}", "T", "翻譯 16 句：${m.name}（GenieX llama.cpp NPU）", "tr-geniex", trArgs(m, "npu"), 15, top = useTop))
+            }
+            val wavLess = Bundle()
+            run(Job("tr-mlkit", "T", "翻譯 16 句：ML Kit 翻譯（經典版，裝置上的翻譯模型）", "tr-mlkit", wavLess, 15, top = useTop))
+            run(Job("tr-android", "T", "翻譯 16 句：Android 系統的裝置上翻譯（TranslationManager）", "tr-android", wavLess, 10, top = useTop))
         }
 
         // ── 5. 語音辨識（SenseVoice）──
@@ -539,10 +578,32 @@ class Runner(
                 run(Job("s-npu", "S", "連續 ${o.npuMinutes} 分鐘：GenieX NPU（Qwen3 1.7B Q4_0）", "geniex-llm",
                     npuArgs(gguf("Q4_0"), o.npuMinutes), o.npuMinutes + 15, top = useTop))
             }
+            // v0.9：v5 的 QAIRT 連續 3 分鐘完全不降速、電池只升 0.2°C，這次跑和 NPU 一樣的 10 分鐘
             hubOk.firstOrNull()?.let { hm ->
                 if (!first) rest(o.rest)
-                run(Job("s-qairt", "S", "連續 ${o.minutes} 分鐘：GenieX QAIRT ${hm.getString(Jobs.R_NAME)}（NPU）", "geniex-llm",
-                    hubArgs(hm, npuThreads, o.tg * 2, o.minutes), o.minutes + 15, top = useTop))
+                first = false
+                run(Job("s-qairt", "S", "連續 ${o.npuMinutes} 分鐘：GenieX QAIRT ${hm.getString(Jobs.R_NAME)}（NPU）", "geniex-llm",
+                    hubArgs(hm, npuThreads, o.tg * 2, o.npuMinutes), o.npuMinutes + 15, top = useTop))
+            }
+            // v0.9：字幕模擬（實際使用的節奏）：每 subInterval 秒翻一句日文，連續 subMinutes 分鐘，看延遲、溫度、耗電
+            if (o.translate) {
+                val hy = TranslateSet.MODELS.first()
+                val subs = buildList {
+                    if (trErr[hy.file.name] == null) {
+                        add(Triple("sub-cpu", "${hy.name}（CPU）", Job("sub-cpu", "S", "", "tr-cpu", trArgs(hy, null, o.subMinutes), o.subMinutes + 10, top = useTop)))
+                        if (BuildConfig.WITH_GENIEX) add(Triple("sub-npu", "${hy.name}（GenieX NPU）", Job("sub-npu", "S", "", "tr-geniex", trArgs(hy, "npu", o.subMinutes), o.subMinutes + 10, top = useTop)))
+                    }
+                    hubOk.firstOrNull()?.let { hm ->
+                        add(Triple("sub-qairt", "AI Hub ${hm.getString(Jobs.R_NAME)}（QAIRT NPU）", Job("sub-qairt", "S", "", "tr-geniex",
+                            Bundle(hubArgs(hm, npuThreads, 128, 0)).apply { putInt("maxTokens", 128); putInt("minutes", o.subMinutes); putDouble("interval", o.subInterval.toDouble()) },
+                            o.subMinutes + 10, top = useTop)))
+                    }
+                }
+                for ((_, label, job) in subs) {
+                    if (!first) rest(o.rest)
+                    first = false
+                    run(job.copy(title = "字幕模擬 ${o.subMinutes} 分鐘（每 ${o.subInterval} 秒一句）：$label"))
+                }
             }
         }
     }
@@ -582,7 +643,8 @@ class Runner(
     private companion object {
         const val COOL_C = 38.0
         val BG_JOBS = setOf("geniex-llm", "geniex-info", "geniex-pull", "asr", "ort-asr", "ort-info", "qnn",
-            "vendor-ai", "android-asr", "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt")
+            "vendor-ai", "android-asr", "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt", "power-idle",
+            "tr-geniex", "tr-mlkit", "tr-android")
         const val HELP = "指令（在 issue 或草稿 PR 留言，開頭是 /probe）：\n" +
             "- `/probe status`：目前進度\n" +
             "- `/probe stop`：停止全部測試（會寫出結果檔）\n" +
@@ -655,6 +717,10 @@ class Runner(
             "asr" -> 6
             "ort-info" -> 2
             "vendor-ai" -> 20
+            "power-idle" -> a.getInt("seconds", 20) + 2
+            "tr-cpu", "tr-geniex" -> a.getInt("minutes").let { if (it > 0) it * 60 + 30 else if (job.args.getString("runtime") == "qairt") 60 else 45 }
+            "tr-mlkit" -> 60
+            "tr-android" -> 30
             "android-asr" -> 40
             "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt" -> 120
             "ort-asr" -> when (a.getString("provider")) { "qnn-htp" -> 230; "qnn-gpu" -> 30; else -> 10 }

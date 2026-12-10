@@ -98,6 +98,8 @@ class MainActivity : Activity() {
         check("asr", "5. SenseVoice：sherpa cpu、ONNX Runtime cpu、固定形狀模型的 QNN NPU／GPU（fp32 900 MB）", d.asr)
         check("asrFix", "5b. SenseVoice 修正版（LayerNorm 改寫，讓 NPU 的 fp16 不溢位）：cpu／NPU／GPU（下載 2 × 900 MB）", d.asrFix)
         check("systemAi", "5c. 手機內建 AI：系統語音辨識、ML Kit 語音辨識／語音翻譯／Gemini Nano、ASUS 等 AI App 盤點（第一次可能要下載 Google 的模型）", d.systemAi)
+        check("translate", "T. 翻譯 16 句：正式版的翻譯模型（Hy-MT3、PLaMo、Index-Translate）在 CPU／NPU，加上 QAIRT、Gemini Nano、ML Kit、Android 翻譯（下載約 6 GB）", d.translate)
+        check("translateLarge", "T. 加測 4B 翻譯模型（TranslateGemma、GalTransl；再下載約 5 GB）", d.translateLarge)
         check("qnn", "6. Qualcomm QNN HTP（NPU）後端能不能載入", d.qnn)
         check("sustained", "S. 連續測試：CPU 一般版／KleidiAI 版（各有無 ADPF）、NPU（排在最後）", d.sustained)
 
@@ -121,6 +123,8 @@ class MainActivity : Activity() {
         field("minutes", "連續測試每一種（分鐘）", d.minutes)
         field("npuMinutes", "NPU 連續測試（分鐘）", d.npuMinutes)
         field("rest", "連續測試之間休息（秒）", d.rest)
+        field("subMinutes", "字幕模擬每一種（分鐘）", d.subMinutes)
+        field("subInterval", "字幕模擬每幾秒一句", d.subInterval)
         envNote = EditText(this).apply {
             hint = "測試環境備註（例如：拆殼、外接風扇、接電源）"
             setText(getSharedPreferences("ui", MODE_PRIVATE).getString("envNote", ""))
@@ -229,6 +233,8 @@ class MainActivity : Activity() {
             qnn = checks["qnn"]!!.isChecked,
             asrFix = checks["asrFix"]!!.isChecked,
             systemAi = checks["systemAi"]!!.isChecked,
+            translate = checks["translate"]!!.isChecked,
+            translateLarge = checks["translateLarge"]!!.isChecked,
             sustained = checks["sustained"]!!.isChecked,
             top = checks["top"]!!.isChecked,
             quick = checks["quick"]!!.isChecked,
@@ -240,6 +246,8 @@ class MainActivity : Activity() {
             minutes = n("minutes", d.minutes).coerceIn(1, 60),
             npuMinutes = n("npuMinutes", d.npuMinutes).coerceIn(1, 60),
             rest = n("rest", d.rest).coerceIn(0, 900),
+            subMinutes = n("subMinutes", d.subMinutes).coerceIn(1, 30),
+            subInterval = n("subInterval", d.subInterval).coerceIn(1, 30),
         )
     }
 

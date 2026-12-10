@@ -38,7 +38,7 @@ object GenieXJobs {
     fun qwenPrompt(user: String) =
         "<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
-    private fun initSdk(context: Context, out: Out): Boolean {
+    fun initSdk(context: Context, out: Out): Boolean {
         val latch = CountDownLatch(1)
         var err: String? = null
         val t0 = System.nanoTime()
@@ -191,42 +191,8 @@ object GenieXJobs {
         val minutes = args.getInt("minutes", 0)
         if (!initSdk(context, out)) return
         out.line("執行環境 $runtime，裝置 $device，模型 $model，CPU 執行緒 $threads，power_mode ${power ?: "（預設）"}")
-        // qairt 外掛只要 n_ctx 或 n_gpu_layers 不是 0 就拒絕（「Parameter not supported by this plugin」；
-        // 內容長度是 AI Hub 編譯時就固定的）。v3 以為 ModelConfig() 的預設是 0，其實是 n_ctx=2048、n_gpu_layers=-1，
-        // 所以要明確給 0。
-        val attempts: List<Triple<String, String, ModelConfig>> = if (runtime == "qairt") {
-            val dir = args.getString("modelDir")
-            fun cfg() = ModelConfig(nCtx = 0, nGpuLayers = 0, nThreads = threads, nThreadsBatch = threads, power_mode = power ?: "")
-            listOfNotNull(
-                Triple("n_ctx=0、n_gpu_layers=0", model, cfg()),
-                dir?.let { Triple("同上、改給模型資料夾", it, cfg()) },
-                Triple("所有數字都給 0", model, ModelConfig(nCtx = 0, nThreads = 0, nThreadsBatch = 0, nBatch = 0, nUBatch = 0,
-                    nSeqMax = 0, nGpuLayers = 0)),
-            )
-        } else listOf(Triple("", model, ModelConfig(
-            nCtx = 2048, nThreads = threads, nThreadsBatch = threads, nBatch = 512, nUBatch = 512, nSeqMax = 1,
-            nGpuLayers = if (device == "cpu") 0 else 999, power_mode = power ?: "",
-        )))
         runBlocking {
-            var created: LlmWrapper? = null
-            for ((what, path, config) in attempts) {
-                val t0 = System.nanoTime()
-                val built = LlmWrapper.builder()
-                    .llmCreateInput(LlmCreateInput(path, tokenizer, config, runtime, device))
-                    .dispatcher(Dispatchers.IO)
-                    .build()
-                val label = if (what.isEmpty()) "" else "（$what）"
-                created = built.getOrElse {
-                    out.line("建立失敗$label：${it.message ?: it}")
-                    null
-                } ?: continue
-                out.line("載入$label：%.1f 秒".format((System.nanoTime() - t0) / 1e9))
-                break
-            }
-            val llm = created ?: run {
-                Jobs.appendLogcat(out, LOG_FILTER, maxLines = 120)
-                return@runBlocking
-            }
+            val llm = create(args, out) ?: return@runBlocking
             val prompt = if (runtime == "llama_cpp") qwenPrompt(INSTRUCTION + SOURCE_JA) else {
                 runCatching {
                     llm.applyChatTemplate(arrayOf(ChatMessage(role = "user", content = INSTRUCTION + SOURCE_JA)), tools = "", enableThinking = false)
@@ -281,7 +247,7 @@ object GenieXJobs {
                 } else {
                     out.line("連續 $minutes 分鐘，每一輪＝這段提示＋最多生成 $maxTokens tokens，中間不休息")
                     out.line("開始前：${SysInfo.thermalLine(context)}，${SysInfo.clusterFreqLine()}")
-                    out.line("經過時間｜讀入提示 t/s｜生成 t/s｜目前頻率｜溫度")
+                    out.line("經過時間｜讀入提示 t/s｜生成 t/s｜目前頻率｜溫度｜耗電（沒充電時）")
                     val start = System.nanoTime()
                     val end = start + minutes * 60_000_000_000L
                     val samples = mutableListOf<Triple<Double, Double, Double>>()
@@ -290,8 +256,9 @@ object GenieXJobs {
                         val sec = (System.nanoTime() - start) / 1e9
                         if (p == null) break
                         samples += Triple(sec, p.prefillSpeed, p.decodingSpeed)
-                        out.line("%5.0f 秒｜%6.1f｜%5.1f｜%s｜%s".format(sec, p.prefillSpeed, p.decodingSpeed,
-                            SysInfo.clusterFreqLine(), SysInfo.thermalLine(context)))
+                        out.line("%5.0f 秒｜%6.1f｜%5.1f｜%s｜%s%s".format(sec, p.prefillSpeed, p.decodingSpeed,
+                            SysInfo.clusterFreqLine(), SysInfo.thermalLine(context),
+                            Power.watts(context)?.takeUnless { Power.charging(context) }?.let { "｜%.2f W".format(it) } ?: ""))
                     }
                     Jobs.summarize(samples, out)
                 }
@@ -301,6 +268,51 @@ object GenieXJobs {
             runCatching { llm.close() }
         }
         Jobs.appendLogcat(out, LOG_FILTER, maxLines = 80)
+    }
+
+    /**
+     * 建立 LlmWrapper（失敗時把原因和 logcat 寫進結果，回傳 null）。
+     * args：runtime、device、model、modelDir、tokenizer、threads、power、nCtx（llama_cpp 用，預設 2048）。
+     */
+    suspend fun create(args: Bundle, out: Out): LlmWrapper? {
+        val runtime = args.getString("runtime")!!
+        val device = args.getString("device")!!
+        val model = args.getString("model")!!
+        val tokenizer = args.getString("tokenizer")
+        val threads = args.getInt("threads", 6)
+        val power = args.getString("power")
+        // qairt 外掛只要 n_ctx 或 n_gpu_layers 不是 0 就拒絕（「Parameter not supported by this plugin」；
+        // 內容長度是 AI Hub 編譯時就固定的）。v3 以為 ModelConfig() 的預設是 0，其實是 n_ctx=2048、n_gpu_layers=-1，
+        // 所以要明確給 0。
+        val attempts: List<Triple<String, String, ModelConfig>> = if (runtime == "qairt") {
+            val dir = args.getString("modelDir")
+            fun cfg() = ModelConfig(nCtx = 0, nGpuLayers = 0, nThreads = threads, nThreadsBatch = threads, power_mode = power ?: "")
+            listOfNotNull(
+                Triple("n_ctx=0、n_gpu_layers=0", model, cfg()),
+                dir?.let { Triple("同上、改給模型資料夾", it, cfg()) },
+                Triple("所有數字都給 0", model, ModelConfig(nCtx = 0, nThreads = 0, nThreadsBatch = 0, nBatch = 0, nUBatch = 0,
+                    nSeqMax = 0, nGpuLayers = 0)),
+            )
+        } else listOf(Triple("", model, ModelConfig(
+            nCtx = args.getInt("nCtx", 2048), nThreads = threads, nThreadsBatch = threads, nBatch = 512, nUBatch = 512, nSeqMax = 1,
+            nGpuLayers = if (device == "cpu") 0 else 999, power_mode = power ?: "",
+        )))
+        for ((what, path, config) in attempts) {
+            val t0 = System.nanoTime()
+            val built = LlmWrapper.builder()
+                .llmCreateInput(LlmCreateInput(path, tokenizer, config, runtime, device))
+                .dispatcher(Dispatchers.IO)
+                .build()
+            val label = if (what.isEmpty()) "" else "（$what）"
+            val llm = built.getOrElse {
+                out.line("建立失敗$label：${it.message ?: it}")
+                null
+            } ?: continue
+            out.line("載入$label：%.1f 秒".format((System.nanoTime() - t0) / 1e9))
+            return llm
+        }
+        Jobs.appendLogcat(out, LOG_FILTER, maxLines = 120)
+        return null
     }
 
     /** jni.ModelManager 是 internal（Kotlin），用反射呼叫查詢可下載的精度與錯誤訊息。 */
@@ -314,6 +326,6 @@ object GenieXJobs {
         fun lastError(): String? = runCatching { obj!!.javaClass.getMethod("lastErrorMessage").invoke(obj) as String? }.getOrNull()
     }
 
-    private val LOG_FILTER =
+    val LOG_FILTER =
         Regex("geniex|qairt|qnn|hexagon|htp|ggml|llama|opencl|offload|backend|error|fail", RegexOption.IGNORE_CASE)
 }

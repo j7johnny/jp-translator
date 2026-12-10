@@ -77,9 +77,23 @@ object Jobs {
             "mlkit-speech-translate" -> MlKitJobs.speechTranslate(context, args, out, result)
             "mlkit-prompt" -> MlKitJobs.prompt(context, args, out, result)
             "vendor-ai" -> MlKitJobs.vendorAi(context, args, out, result)
+            "tr-cpu" -> TranslateJobs.cpu(context, args, out, result)
+            "tr-geniex" -> TranslateJobs.geniex(context, args, out, result)
+            "tr-mlkit" -> MlKitJobs.translateClassic(context, args, out, result)
+            "tr-android" -> MlKitJobs.translateAndroid(context, args, out, result)
+            "power-idle" -> powerIdle(context, args, out)
             else -> out.line("不認得的測試：$name")
         }
         return result
+    }
+
+    /** v0.9：什麼都不跑、量 seconds 秒的耗電（當基準）。 */
+    private fun powerIdle(context: Context, args: Bundle, out: Out) {
+        val sec = args.getInt("seconds", 20)
+        out.line("閒置 $sec 秒（畫面亮著、什麼都不跑）：${SysInfo.thermalLine(context)}")
+        val m = Power.Meter(context)
+        Thread.sleep(sec * 1000L)
+        out.line("耗電：${m.stop()}")
     }
 
     // ── 核心使用權診斷 ─────────────────────────────────────────
@@ -98,14 +112,14 @@ object Jobs {
 
     fun libDir(context: Context) = context.applicationInfo.nativeLibraryDir
 
-    private fun llamaInit(context: Context, out: Out, abortFile: File, cpuLib: String = "", gpuLib: String = "") {
+    fun llamaInit(context: Context, out: Out, abortFile: File, cpuLib: String = "", gpuLib: String = "") {
         val cache = File(context.cacheDir, "opencl-kernels").apply { mkdirs() }
         out.block(Native.text(Native.llamaInit(libDir(context), cpuLib, gpuLib, abortFile.path, cache.path)))
         flushLlamaLog(out, onlyProblems = gpuLib.isEmpty())
     }
 
     /** llama.cpp 的記錄：onlyProblems 時只留警告和錯誤（不然載入模型會印出幾百行）。 */
-    private fun flushLlamaLog(out: Out, onlyProblems: Boolean, keyword: Regex? = null) {
+    fun flushLlamaLog(out: Out, onlyProblems: Boolean, keyword: Regex? = null) {
         val log = Native.text(Native.takeLog())
         val lines = log.lines().filter { l ->
             l.isNotBlank() && (!onlyProblems || l.startsWith("[W]") || l.startsWith("[E]") ||
@@ -260,7 +274,7 @@ object Jobs {
             out.line("ADPF（PerformanceHintManager）：${hint?.describe ?: "無法建立 hint session"}；ggml 執行緒 id：$workers＋${Process.myTid()}")
         }
         out.line("開始前：${SysInfo.thermalLine(context)}，${SysInfo.clusterFreqLine()}")
-        out.line("經過時間｜讀入提示 t/s｜生成 t/s｜目前頻率｜溫度")
+        out.line("經過時間｜讀入提示 t/s｜生成 t/s｜目前頻率｜溫度｜耗電（沒充電時）")
         val start = System.nanoTime()
         val endNs = start + minutes * 60_000_000_000L
         val samples = mutableListOf<Triple<Double, Double, Double>>() // 秒, pp, tg
@@ -275,7 +289,8 @@ object Jobs {
             }
             hint?.report(took)
             samples += Triple(sec, r[0], r[3])
-            out.line("%5.0f 秒｜%6.1f｜%5.1f｜%s｜%s".format(sec, r[0], r[3], SysInfo.clusterFreqLine(), SysInfo.thermalLine(context)))
+            out.line("%5.0f 秒｜%6.1f｜%5.1f｜%s｜%s%s".format(sec, r[0], r[3], SysInfo.clusterFreqLine(), SysInfo.thermalLine(context),
+                Power.watts(context)?.takeUnless { Power.charging(context) }?.let { "｜%.2f W".format(it) } ?: ""))
         }
         hint?.close()
         Native.benchDetach(h)

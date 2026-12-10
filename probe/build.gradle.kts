@@ -132,8 +132,8 @@ android {
         applicationId = "tw.jptranslator.probe"
         minSdk = 33
         targetSdk = 35
-        versionCode = 10
-        versionName = "probe-0.8.1"
+        versionCode = 11
+        versionName = "probe-0.9.0"
 
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
@@ -257,6 +257,8 @@ dependencies {
     implementation("com.google.mlkit:genai-speech-recognition:1.0.0-beta1")
     implementation("com.google.mlkit:genai-speech-translation:1.0.0-alpha1")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
+    // v0.9：經典版 ML Kit 翻譯（裝置上的翻譯模型）
+    implementation("com.google.mlkit:translate:17.0.3")
     if (withGeniex) {
         // Qualcomm GenieX（BSD-3-Clause＋Qualcomm 使用條款）：預編譯的 llama.cpp（含 Hexagon NPU 後端）、
         // AI Hub 預編譯模型執行環境，以及 QNN 2.51 的 HTP 函式庫

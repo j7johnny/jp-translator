@@ -39,5 +39,14 @@ object Native {
         nPrompt: Int, nGen: Int, reps: Int, warmup: Boolean,
     ): DoubleArray?
 
+    /**
+     * v0.9：用真正的提示產生文字（先 benchLoad、benchAttach）。params：[maxTokens, temperature, topK, topP, minP, repeatPenalty]；
+     * stats（長度 7）：[提示 tokens, 讀入提示秒, 首字秒, 生成 tokens, 生成秒, 全部秒, 停止原因]。失敗回傳 null。
+     */
+    external fun genRun(handle: Long, prompt: ByteArray, params: FloatArray, stats: DoubleArray): ByteArray?
+
+    /** GGUF 內建的 chat template（沒有就是空的）。 */
+    external fun chatTemplate(handle: Long): ByteArray
+
     fun text(b: ByteArray?): String = b?.toString(Charsets.UTF_8).orEmpty()
 }

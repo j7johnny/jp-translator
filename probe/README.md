@@ -7,6 +7,26 @@
 - 是獨立的 Gradle 專案：不修改 `app/`，也不影響正式版的建置、版本號和 CI 發佈流程。
 - 不需要 root，不會更動手機的系統設定。
 
+## 0.9.0：正式版的翻譯模型在手機上的實際速度，和其他翻譯方式比較
+
+正式版 README 寫「還沒有在 ROG Phone 9 實機上測過」，模型清單上的速度都是電腦（x86、4 執行緒）量的。這一版直接在手機上量：
+
+- `tr-cpu-*`：正式版的翻譯模型（Hy-MT3 1.8B、PLaMo 3 Translate 0.8B／2B、Index-Translate 2B，同一個 GGUF 檔）＋正式版的提示格式
+  （`TranslateSet.kt` 照搬 `Prompts.kt`）＋16 句旅遊對話（日翻中 10、中翻日 6，依正式版 README 的說明重建），
+  用探測 App 自己的 llama.cpp（和正式版同一版 b13044、同樣的 `common_tokenize`／`common_sampler`、遇到空一行就停）一句一句翻，
+  寫出每句幾秒、首字幾秒、譯文，以及和正式版說明一樣格式的「一句中位數（最短～最長）」。一律 greedy。
+- `tr-npu-*`：同樣的模型、提示、句子，改用 GenieX 內附的 llama.cpp 跑在 NPU；譯文應該和 CPU 一樣，不一樣代表 NPU 的數值有差，
+  載入失敗代表 GenieX 的 llama.cpp 不認得這個架構（hunyuan-dense、plamo3、qwen35）。
+- 同一組句子也在 `tr-qairt-*`（AI Hub 的 Qwen3，正式版一般聊天模型的系統提示）、Gemini Nano（`mlkit-prompt` 後半段）、
+  經典版 ML Kit 翻譯（`tr-mlkit`）、Android 系統的裝置上翻譯（`tr-android`，Pixel 即時翻譯那一套）上跑。
+- 耗電：每一項寫平均耗電（電池電流×電壓，只在沒充電時有意義），開頭先量閒置 20 秒當基準；連續測試每一行也有。
+- 字幕模擬 `sub-*`：每 3 秒翻一句日文、連續 5 分鐘（Hy-MT3 CPU、Hy-MT3 NPU、QAIRT Qwen3），每分鐘寫延遲、來不及的句數、耗電、溫度，
+  對照 NPU 連續滿載 10 分鐘的降速，看實際使用節奏會不會熱。
+- QAIRT 連續測試改成 10 分鐘（v5：3 分鐘完全不降速）。
+- 電腦上驗證過（`probe/host-test/gen_test.cpp` 用同一份 `gen.h`，提示用 `TranslateSet.kt` 實際產生的字串）：
+  PLaMo 0.8B、Hy-MT3 1.8B、Index-Translate 2B 的譯文和正式版說明裡寫的一樣（「定休日→定期休息日」「退稅→税控除」「3 號軌道」）。
+- 0.8.1：CI 改用 repo secrets 裡正式版的金鑰簽章，之後的探測 App 可以直接覆蓋安裝（模型、設定保留）。
+
 ## 0.8.0：手機內建的 AI 能不能從 App 調用
 
 - `vendor-ai`：列出 ASUS／Google／Qualcomm 等 AI 相關 App（名稱、版本、對外開放的服務／提供者／畫面與所需權限、

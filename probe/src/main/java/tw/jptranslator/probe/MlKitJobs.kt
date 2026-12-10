@@ -19,6 +19,7 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.common.audio.AudioSource
 import com.google.mlkit.genai.prompt.Generation
+import com.google.mlkit.genai.prompt.SystemInstruction
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
 import com.google.mlkit.genai.speechrecognition.SpeechRecognition
@@ -278,11 +279,123 @@ object MlKitJobs {
                         if (rep == 1) out.line("  輸出：${sb.toString().replace("\n", " ").take(400)}")
                         if (sb.isNotEmpty()) result.putBoolean(Jobs.R_OK, true)
                     }
+                    // v0.9：正式版的 16 句（系統提示＝正式版一般聊天模型的系統提示）
+                    val sys = runCatching { model.isSystemPromptAvailable() }.getOrDefault(false)
+                    out.line()
+                    out.line("── 16 句旅遊對話（系統提示：${if (sys) "用 SystemInstruction" else "這個模型不支援，改接在句子前面"}）──")
+                    TranslateJobs.runSet(context, args, out, result, { true }) { st ->
+                        runBlocking {
+                            val system = TranslateSet.chatSystem(st.from, st.to)
+                            val req = if (sys) generateContentRequest(SystemInstruction(system), TextPart(st.text)) { temperature = 0f; maxOutputTokens = 128 }
+                            else generateContentRequest(TextPart(system + "\n\n" + st.text)) { temperature = 0f; maxOutputTokens = 128 }
+                            val t0 = System.nanoTime()
+                            var first = -1.0
+                            val sb = StringBuilder()
+                            var e: Throwable? = null
+                            runCatching {
+                                withTimeoutOrNull(60_000) {
+                                    model.generateContentStream(req).collect { r ->
+                                        if (first < 0) first = (System.nanoTime() - t0) / 1e9
+                                        r.candidates.firstOrNull()?.text?.let { sb.append(it) }
+                                    }
+                                }
+                            }.onFailure { e = it }
+                            val total = (System.nanoTime() - t0) / 1e9
+                            if (sb.isEmpty()) TranslateSet.Row(st, false, "", e?.let { err(it) } ?: "沒有輸出")
+                            else TranslateSet.Row(st, true, TranslateSet.clean(sb.toString()), totalS = total, ttftS = if (first >= 0) first else total)
+                        }
+                    }
                 }
             } finally {
                 runCatching { model.close() }
             }
         }.onFailure { out.line("!! 例外：${err(it)}") }
+    }
+
+    // ── v0.9：經典版 ML Kit 翻譯（裝置上的翻譯模型，每種語言約 30 MB）──
+
+    fun translateClassic(context: Context, args: Bundle, out: Out, result: Bundle) {
+        val clients = mutableMapOf<String, com.google.mlkit.nl.translate.Translator>()
+        fun client(from: String): com.google.mlkit.nl.translate.Translator = clients.getOrPut(from) {
+            val o = com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+                .setSourceLanguage(if (from == "ja") com.google.mlkit.nl.translate.TranslateLanguage.JAPANESE else com.google.mlkit.nl.translate.TranslateLanguage.CHINESE)
+                .setTargetLanguage(if (from == "ja") com.google.mlkit.nl.translate.TranslateLanguage.CHINESE else com.google.mlkit.nl.translate.TranslateLanguage.JAPANESE)
+                .build()
+            com.google.mlkit.nl.translate.Translation.getClient(o)
+        }
+        try {
+            for (from in listOf("ja", "zh")) {
+                val t0 = System.nanoTime()
+                runCatching {
+                    com.google.android.gms.tasks.Tasks.await(client(from).downloadModelIfNeeded(), 10, TimeUnit.MINUTES)
+                }.onFailure { out.line("!! ${if (from == "ja") "日→中" else "中→日"} 模型下載失敗：$it"); return }
+                out.line("${if (from == "ja") "日→中" else "中→日"} 模型就緒（%.1f 秒）".format((System.nanoTime() - t0) / 1e9))
+            }
+            out.line("（ML Kit 的中文是簡體；正式版會再用 OpenCC 轉成台灣用語）")
+            TranslateJobs.runSet(context, args, out, result, { true }) { st ->
+                val t0 = System.nanoTime()
+                runCatching { com.google.android.gms.tasks.Tasks.await(client(st.from).translate(st.text), 30, TimeUnit.SECONDS) }
+                    .fold(
+                        { TranslateSet.Row(st, true, it, totalS = (System.nanoTime() - t0) / 1e9, ttftS = (System.nanoTime() - t0) / 1e9) },
+                        { TranslateSet.Row(st, false, "", "$it") },
+                    )
+            }
+        } finally {
+            clients.values.forEach { runCatching { it.close() } }
+        }
+    }
+
+    // ── v0.9：Android 系統的裝置上翻譯（android.view.translation，Pixel 的即時翻譯用的那一套）──
+
+    fun translateAndroid(context: Context, args: Bundle, out: Out, result: Bundle) {
+        val tm = context.getSystemService(android.view.translation.TranslationManager::class.java)
+        if (tm == null) { out.line("這支手機沒有 TranslationManager 服務"); return }
+        val fmt = android.view.translation.TranslationSpec.DATA_FORMAT_TEXT
+        val caps = runCatching { tm.getOnDeviceTranslationCapabilities(fmt, fmt) }.getOrElse { out.line("!! 查詢能力失敗：$it"); return }
+        out.line("裝置上翻譯能力：共 ${caps.size} 組語言")
+        fun state(s: Int) = when (s) {
+            android.view.translation.TranslationCapability.STATE_ON_DEVICE -> "已在手機上"
+            android.view.translation.TranslationCapability.STATE_AVAILABLE_TO_DOWNLOAD -> "可下載"
+            android.view.translation.TranslationCapability.STATE_DOWNLOADING -> "下載中"
+            android.view.translation.TranslationCapability.STATE_NOT_AVAILABLE -> "不支援"
+            else -> "代碼 $s"
+        }
+        caps.filter { c -> listOf(c.sourceSpec.locale.language, c.targetSpec.locale.language).let { "ja" in it && "zh" in it } }
+            .forEach { c -> out.line("  ${c.sourceSpec.locale} → ${c.targetSpec.locale}：${state(c.state)}") }
+        if (caps.isEmpty()) { out.line("沒有任何裝置上翻譯能力（系統沒有提供翻譯服務），略過"); return }
+        val translators = mutableMapOf<String, android.view.translation.Translator?>()
+        fun translator(from: String): android.view.translation.Translator? = translators.getOrPut(from) {
+            val src = if (from == "ja") android.icu.util.ULocale.JAPANESE else android.icu.util.ULocale("zh", "TW")
+            val dst = if (from == "ja") android.icu.util.ULocale("zh", "TW") else android.icu.util.ULocale.JAPANESE
+            val tc = android.view.translation.TranslationContext.Builder(
+                android.view.translation.TranslationSpec(src, fmt), android.view.translation.TranslationSpec(dst, fmt)).build()
+            val latch = CountDownLatch(1)
+            var t: android.view.translation.Translator? = null
+            tm.createOnDeviceTranslator(tc, context.mainExecutor) { t = it; latch.countDown() }
+            latch.await(30, TimeUnit.SECONDS)
+            t
+        }
+        try {
+            TranslateJobs.runSet(context, args, out, result, { true }) { st ->
+                val tr = translator(st.from) ?: return@runSet TranslateSet.Row(st, false, "", "無法建立翻譯器")
+                val latch = CountDownLatch(1)
+                var text: String? = null
+                val t0 = System.nanoTime()
+                val req = android.view.translation.TranslationRequest.Builder()
+                    .setTranslationRequestValues(listOf(android.view.translation.TranslationRequestValue.forText(st.text))).build()
+                runCatching {
+                    tr.translate(req, android.os.CancellationSignal(), context.mainExecutor) { resp ->
+                        text = resp.translationResponseValues.get(0)?.text?.toString()
+                        latch.countDown()
+                    }
+                }.onFailure { return@runSet TranslateSet.Row(st, false, "", "$it") }
+                latch.await(30, TimeUnit.SECONDS)
+                val t = (System.nanoTime() - t0) / 1e9
+                text?.let { TranslateSet.Row(st, true, it, totalS = t, ttftS = t) } ?: TranslateSet.Row(st, false, "", "30 秒內沒有回應")
+            }
+        } finally {
+            translators.values.forEach { runCatching { it?.destroy() } }
+        }
     }
 
     // ── Android 平台的 SpeechRecognizer ──
