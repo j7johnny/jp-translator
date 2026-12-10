@@ -55,13 +55,14 @@ data class BubbleProgress(val ocr: Boolean = false, val done: Int = 0, val total
 
 /**
  * 浮動按鈕的樣子（設定裡可以調）：圓圈的直徑 [sealDp]（含外圈的進度）、靠邊時吃進螢幕邊多少 [tuck]、
- * 靠邊時要不要畫底座 [holder]、從邊上往內拉多遠放開才打開選單 [pullDp]。
+ * 靠邊時要不要畫底座 [holder]、從邊上往內拉多遠放開才打開選單 [pullDp]、拖曳時要不要顯示文字提示 [hints]。
  */
 data class BubbleStyle(
     val sealDp: Float = 60f,
     val tuck: BubbleTuck = BubbleTuck.SOME,
     val holder: Boolean = false,
     val pullDp: Float = 56f,
+    val hints: Boolean = true,
 ) {
     val radiusDp: Float get() = sealDp / 2f
 
@@ -92,7 +93,7 @@ data class BubbleStyle(
  *
  * - 點一下 → [onTap]（即時翻譯：暫停／繼續；點一下翻譯：翻目前的畫面，再點一下收起來）。
  * - 按住（按住翻譯、點一下＋按住）→ [onHoldStart]，放開 → [onHoldEnd]。
- * - 叫出選單（換翻譯方式、結束）：從邊上往畫面內側拉出來再放開（拉的時候後面有一條跟著拉長的底座）；
+ * - 叫出選單（換翻譯方式、結束）：從邊上往畫面內側拉出來再放開（拉的時候從邊上拉出一條水平的底座，像抽屜）；
  *   即時、點一下翻譯時也可以長按。
  * - 拖曳：移動位置，放開會吸到比較近的那一邊（拉過畫面中間，另一邊會顯示它要吸過去的位置）；
  *   下方出現 ✕，拖到上面就結束。
@@ -346,10 +347,11 @@ class ScreenBubble(
                             when {
                                 close -> onClose()
                                 open -> {
-                                    // 像橡皮筋一樣彈回原本的位置，選單從旁邊出來
-                                    springBack(startY)
+                                    // 像抽屜一樣在這個高度橫著推回邊上，選單從旁邊出來
+                                    val y = params.y
+                                    springBack(y)
                                     seal.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                                    showMenu(startY)
+                                    showMenu(y)
                                 }
                                 else -> snapToEdge(animate = true)
                             }
@@ -397,7 +399,7 @@ class ScreenBubble(
             towardRight = right
             showLayer(
                 safe, rawX, rawY, cx, cy, right,
-                if (next == Pull.NONE) null else DragLayerView.Tether(anchorX, anchorY, armed = next == Pull.ARMED),
+                if (next == Pull.NONE) null else DragLayerView.Tether(fromRight = onRight, armed = next == Pull.ARMED),
             )
         }
     }
@@ -444,7 +446,7 @@ class ScreenBubble(
         animateTo(edgeX(safe, onRight), params.y, animate, SNAP_MS, DecelerateInterpolator())
     }
 
-    /** 拉出來放開：彈回原本靠邊的位置（[y] 是按下時的高度）。 */
+    /** 拉出來放開：在 [y] 這個高度推回邊上（稍微彈一下）。 */
     private fun springBack(y: Int) {
         animateTo(edgeX(safeArea(), onRight), y, animate = true, SPRING_MS, OvershootInterpolator(1.2f))
     }
@@ -873,15 +875,15 @@ class ScreenBubble(
 
     /**
      * 拖曳時的提示（整個螢幕，不接收觸控）：
-     * - 從邊上往內拉（[Tether]）：原本靠邊的地方長出一條跟著拉長的底座，拉夠遠變金邊，放開就打開選單；
+     * - 從邊上往內拉（[Tether]）：從邊上拉出一條水平的底座（像抽屜），拉夠遠變金邊，放開就打開選單；
      * - 一般的移動：要吸過去的那一邊、按鈕放開後會停的位置；
      * - 下方中間的 ✕（拖到上面就結束；靠近時變大、變朱色）。
      */
     internal class DragLayerView(context: Context, private val density: Float) : View(context) {
         private fun px(v: Float) = v * density
 
-        /** 從 [anchorX]、[anchorY]（原本靠邊時按鈕的中心）拉出來；[armed]：拉得夠遠了，放開就打開選單。 */
-        data class Tether(val anchorX: Float, val anchorY: Float, val armed: Boolean)
+        /** 從右邊（[fromRight]）或左邊拉出來；[armed]：拉得夠遠了，放開就打開選單。 */
+        data class Tether(val fromRight: Boolean, val armed: Boolean)
 
         var style = BubbleStyle()
 
@@ -895,7 +897,6 @@ class ScreenBubble(
         private var hot = false
         private val loc = IntArray(2)
         private val path = Path()
-        private val rimPath = Path()
         private val oval = RectF()
         private val inkFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_INK }
         private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -964,62 +965,39 @@ class ScreenBubble(
             val s = r * 0.36f
             canvas.drawLine(closeX - s, closeY - s, closeX + s, closeY + s, cross)
             canvas.drawLine(closeX - s, closeY + s, closeX + s, closeY - s, cross)
-            canvas.drawText("結束", closeX, closeY + r + px(18f), label)
+            if (style.hints) canvas.drawText("結束", closeX, closeY + r + px(18f), label)
             canvas.restore()
         }
 
         /**
-         * 從原本靠邊的地方拉出來的底座：邊上那一端是一個圓（一半在螢幕外面），中間收細，
-         * 另一端藏在按鈕底下；拉得越長，靠邊那端越小、中間越細，像拉長的橡皮筋。
+         * 從邊上拉出來的底座：一條水平、粗細固定的板子，從螢幕邊（延伸到螢幕外面）一直接到按鈕底下，
+         * 跟著按鈕上下移動，像從邊上拉出來的抽屜。拉夠遠了邊框變金色，放開就打開選單。
          */
         private fun drawTether(canvas: Canvas, t: Tether) {
-            val ax = t.anchorX
-            val ay = t.anchorY
-            val len = hypot(cx - ax, cy - ay)
-            if (len < 1f) return
-            val ux = (cx - ax) / len
-            val uy = (cy - ay) / len
-            val nx = -uy
-            val ny = ux
-            val stretch = (len / px(220f)).coerceAtMost(1f)
-            // 有底座時從底座拉出來（比較粗），沒有時從按鈕原本的位置拉出來
-            val ra = px(if (style.holder) style.radiusDp + BubbleStyle.HOLDER_EXTRA_DP else style.discDp) * (1f - 0.35f * stretch)
-            val rb = px(style.discDp - 4f)
-            val waist = minOf(ra, rb) * (0.85f - 0.4f * stretch)
-            val mx = (ax + cx) / 2f
-            val my = (ay + cy) / 2f
-            path.reset()
-            path.moveTo(ax + nx * ra, ay + ny * ra)
-            path.quadTo(mx + nx * waist, my + ny * waist, cx + nx * rb, cy + ny * rb)
-            path.lineTo(cx - nx * rb, cy - ny * rb)
-            path.quadTo(mx - nx * waist, my - ny * waist, ax - nx * ra, ay - ny * ra)
-            path.close()
-            canvas.drawPath(path, inkFill)
-            canvas.drawCircle(ax, ay, ra, inkFill)
-            canvas.drawCircle(cx, cy, rb, inkFill)
-
-            // 外緣描邊：拉夠遠了是金色（放開就打開選單），還不夠是淡淡的白色
+            val edge = if (t.fromRight) safe.right.toFloat() else safe.left.toFloat()
+            // 粗細：有底座時和底座一樣（像把底座拉長），沒有時比按鈕細一點
+            val half = px(if (style.holder) style.radiusDp + BubbleStyle.HOLDER_EXTRA_DP else style.discDp * 0.8f)
+            // 靠邊那一端伸到螢幕外面；另一端的圓頭以按鈕中心為圓心（沒有底座時整個藏在按鈕底下）
+            val outer = if (t.fromRight) edge + half * 2f else edge - half * 2f
+            val inner = if (t.fromRight) cx - half else cx + half
+            oval.set(minOf(outer, inner), cy - half, maxOf(outer, inner), cy + half)
+            canvas.drawRoundRect(oval, half, half, inkFill)
+            // 邊框：拉夠遠了是金色（放開就打開選單），還不夠是淡淡的白色
             rim.color = if (t.armed) COLOR_GOLD else COLOR_PAPER
             rim.alpha = if (t.armed) 255 else 140
             rim.strokeWidth = px(if (t.armed) 2f else 1.2f)
-            rimPath.reset()
-            rimPath.moveTo(ax + nx * ra, ay + ny * ra)
-            rimPath.quadTo(mx + nx * waist, my + ny * waist, cx + nx * rb, cy + ny * rb)
-            rimPath.moveTo(cx - nx * rb, cy - ny * rb)
-            rimPath.quadTo(mx - nx * waist, my - ny * waist, ax - nx * ra, ay - ny * ra)
-            canvas.drawPath(rimPath, rim)
-            // 靠邊那端背對按鈕的半圈
-            oval.set(ax - ra, ay - ra, ax + ra, ay + ra)
-            val back = Math.toDegrees(kotlin.math.atan2(-uy.toDouble(), -ux.toDouble())).toFloat()
-            canvas.drawArc(oval, back - 90f, 180f, false, rim)
+            val inset = rim.strokeWidth / 2f
+            oval.inset(inset, inset)
+            canvas.drawRoundRect(oval, half - inset, half - inset, rim)
 
+            if (!style.hints) return
             label.alpha = if (t.armed) 255 else 190
             val text = if (t.armed) "放開打開選單" else "往內拉出來打開選單"
-            val above = cy - px(44f)
-            val ly = if (above - px(16f) > safe.top) above else cy + px(56f)
+            val above = cy - half - px(18f)
+            val ly = if (above - px(16f) > safe.top) above else cy + half + px(30f)
             // 按鈕還靠近邊上時，字不要超出螢幕
-            val half = label.measureText(text) / 2f + px(8f)
-            val lx = if (safe.width() > half * 2) cx.coerceIn(safe.left + half, safe.right - half) else cx
+            val textHalf = label.measureText(text) / 2f + px(8f)
+            val lx = if (safe.width() > textHalf * 2) cx.coerceIn(safe.left + textHalf, safe.right - textHalf) else cx
             canvas.drawText(text, lx, ly, label)
             label.alpha = 255
         }

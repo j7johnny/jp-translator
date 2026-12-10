@@ -523,8 +523,8 @@ class VisualCheckTest(private val dark: Boolean) {
     }
 
     /**
-     * 拖曳浮動按鈕時的提示：從右邊往內拉出來（還不夠遠、夠遠了放開就開選單）、拉過中間（會吸到左邊）、
-     * 拖到 ✕ 上面；以及選單。
+     * 拖曳浮動按鈕時的提示：從右邊往內拉出來（還不夠遠、夠遠了放開就開選單、有底座時、不顯示文字時）、
+     * 拉過中間（會吸到左邊）、拖到 ✕ 上面；以及選單。
      */
     @Test
     fun bubbleDragAndMenu() {
@@ -533,7 +533,7 @@ class VisualCheckTest(private val dark: Boolean) {
         val density = ctx.resources.displayMetrics.density
         val w = 1080
         val h = 2340
-        val panels = 5
+        val panels = 7
         val bmp = Bitmap.createBitmap(w * panels + 30 * (panels - 1), h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.rgb(128, 128, 128))
@@ -553,19 +553,26 @@ class VisualCheckTest(private val dark: Boolean) {
         }
         val dockX = w - style.dockDp * density
         val dockY = 1100f
-        // 每一格：按鈕在哪、拉出來的狀態、要吸到哪一邊、是不是在 ✕ 上面
-        data class Frame(val cx: Float, val cy: Float, val tether: ScreenBubble.DragLayerView.Tether?, val right: Boolean, val hot: Boolean)
+        // 每一格：按鈕在哪、拉出來的狀態、要吸到哪一邊、是不是在 ✕ 上面、樣子
+        data class Frame(
+            val cx: Float, val cy: Float, val tether: ScreenBubble.DragLayerView.Tether?, val right: Boolean, val hot: Boolean,
+            val style: tw.jptranslator.service.BubbleStyle,
+        )
+        val pulling = ScreenBubble.DragLayerView.Tether(fromRight = true, armed = false)
+        val armed = ScreenBubble.DragLayerView.Tether(fromRight = true, armed = true)
         val frames = listOf(
-            Frame(dockX - 40 * density, dockY + 10f, ScreenBubble.DragLayerView.Tether(dockX, dockY, armed = false), true, false),
-            Frame(dockX - 120 * density, dockY + 60f, ScreenBubble.DragLayerView.Tether(dockX, dockY, armed = true), true, false),
-            Frame(380f, 1400f, null, false, false),
-            Frame(w / 2f, closeY, null, false, true),
+            Frame(dockX - 40 * density, dockY + 10f, pulling, true, false, style),
+            Frame(dockX - 120 * density, dockY + 60f, armed, true, false, style),
+            Frame(dockX - 120 * density, dockY + 60f, armed, true, false, style.copy(holder = true)),
+            Frame(dockX - 120 * density, dockY + 60f, armed, true, false, style.copy(hints = false)),
+            Frame(380f, 1400f, null, false, false, style),
+            Frame(w / 2f, closeY, null, false, true, style),
         )
         for ((i, f) in frames.withIndex()) {
             val left = i * (w + 30f)
             app(left)
             val layer = ScreenBubble.DragLayerView(ctx, density)
-            layer.style = style
+            layer.style = f.style
             layer.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
             layer.layout(0, 0, w, h)
             layer.set(safe, f.cx, f.cy, f.right, f.tether, closeX = w / 2f, closeY = closeY, hot = f.hot)
@@ -576,12 +583,12 @@ class VisualCheckTest(private val dark: Boolean) {
             c.saveLayerAlpha(0f, 0f, w.toFloat(), h.toFloat(), 204)
             layer.draw(c)
             c.restore()
-            drawSeal(c, w, style, right = f.right, cy = f.cy, pressed = true, cx = f.cx)
+            drawSeal(c, w, f.style, right = f.right, cy = f.cy, pressed = true, cx = f.cx)
             c.restore()
         }
         // 選單：靠在右邊的按鈕，拉出來放開（或長按）叫出來
         run {
-            val left = 4 * (w + 30f)
+            val left = 6 * (w + 30f)
             app(left)
             c.save()
             c.translate(left, 0f)

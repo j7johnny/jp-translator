@@ -135,6 +135,8 @@ data class Settings(
     val bubbleTuck: BubbleTuck = BubbleTuck.SOME,
     val bubbleHolder: Boolean = false,
     val bubblePull: BubblePull = BubblePull.MEDIUM,
+    /** 拖曳浮動按鈕時顯示文字提示（「放開打開選單」、✕ 下面的「結束」）。 */
+    val bubbleHints: Boolean = true,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
 
@@ -253,6 +255,7 @@ class SettingsStore(context: Context) {
             bubbleTuck = prefs.getString("bubbleTuck", null)
                 ?.let { runCatching { BubbleTuck.valueOf(it) }.getOrNull() } ?: d.bubbleTuck,
             bubbleHolder = prefs.getBoolean("bubbleHolder", d.bubbleHolder),
+            bubbleHints = prefs.getBoolean("bubbleHints", d.bubbleHints),
             bubblePull = prefs.getString("bubblePull", null)
                 ?.let { runCatching { BubblePull.valueOf(it) }.getOrNull() } ?: d.bubblePull,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
@@ -333,6 +336,7 @@ class SettingsStore(context: Context) {
             .putString("bubbleSize", s.bubbleSize.name)
             .putString("bubbleTuck", s.bubbleTuck.name)
             .putBoolean("bubbleHolder", s.bubbleHolder)
+            .putBoolean("bubbleHints", s.bubbleHints)
             .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
