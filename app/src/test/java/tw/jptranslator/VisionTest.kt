@@ -20,6 +20,7 @@ import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.engine.translate.BlockTranslator
 import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.ScreenDiff
+import tw.jptranslator.engine.vision.ScreenLive
 import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.ScreenSettle
 import tw.jptranslator.engine.vision.ScreenText
@@ -140,33 +141,38 @@ class VisionTest {
 
     // ── 即時翻譯的流程 ─────────────────────────────────────────────
 
-    /** 模擬 ScreenTranslateService 的即時翻譯迴圈（不含擷取和真的辨識），時間由測試控制。 */
-    private inner class LiveSim(val ignore: List<Box> = emptyList()) {
-        val tracker = ScreenLiveTracker()
-        val settle = ScreenSettle(scale = factor)
+    /**
+     * 模擬 ScreenTranslateService 的即時翻譯迴圈（不含擷取和真的辨識），時間由測試控制。
+     * 用的是和 App 同一份 [ScreenLive]；擷取到的畫面上會有我們自己貼上去的譯文（80% 不透明）。
+     */
+    private inner class LiveSim(var ignore: List<Box> = emptyList()) {
+        val live = ScreenLive(scale = factor)
+        val tracker get() = live.tracker
+        val settle get() = live.settle
         var ocrCount = 0
 
-        /** 有一張新的畫面。回傳被拿掉的譯文。 */
+        /** 這張畫面拿掉了譯文：上面還蓋著那些譯文，這一輪不辨識（和 App 一樣）。 */
+        private var skipOcr = false
+
+        /** 有一張新的畫面。回傳被拿掉的譯文的位置。 */
         fun frame(screen: IntArray, now: Long): List<Box> {
             val f = withOverlays(screen, tracker.shown.map { it.box })
-            val removed = tracker.checkShown { crop(f, it) }
-            if (removed.isNotEmpty()) {
-                for (b in removed) settle.touch(b, now)
-                return removed
-            }
-            settle.onFrame(thumb(f), w / factor, tracker.masks() + ignore, now)
-            return removed
+            val removed = live.onFrame(thumb(f), w / factor, ignore, now) { crop(f, it) }
+            skipOcr = removed.isNotEmpty()
+            return removed.map { it.box }
         }
 
         /** 看完畫面之後：需要的話辨識（[ocr] 回傳這時畫面上的字）。 */
         fun step(now: Long, ocr: () -> List<ScreenText>): ScreenSettle.Why {
-            val at = settle.lastOcrAt
-            tracker.refresh(changed = { settle.changedAfter(it, at) }, stable = { settle.stableSince(it, at, now) })
+            live.refresh(now)
+            if (skipOcr) {
+                skipOcr = false
+                return ScreenSettle.Why.NONE
+            }
             val why = settle.decide(now)
             if (why != ScreenSettle.Why.NONE) {
                 ocrCount++
-                val productive = tracker.onOcr(ocr()) { settle.quietAt(it, now) }
-                settle.onOcr(now, why, productive)
+                live.onOcr(now, why, ocr())
             }
             return why
         }
@@ -354,6 +360,207 @@ class VisionTest {
     }
 
     @Test
+    fun removingAnOverlayStillChecksTheRestOfThatFrame() {
+        val sim = LiveSim()
+        val a = Box(20, 40, 220, 80)
+        val b = Box(20, 120, 220, 160)
+        var screen = blank().also { drawText(it, a, seed = 1); drawText(it, b, seed = 2) }
+        val words = listOf(ScreenText(a, "一行目"), ScreenText(b, "二行目"))
+        sim.frame(screen, 0)
+        assertEquals(ScreenSettle.Why.SETTLED, sim.step(250) { words })
+        // 第一行先翻好、貼上去；第二行還在翻
+        assertTrue(sim.tracker.place(mapOf("一行目" to "第一行"), 300))
+        assertTrue(sim.frame(screen, 400).isEmpty())
+        sim.step(400) { words }
+
+        // 下一段對話：兩行都換了。第一行的譯文拿掉，這張畫面不辨識
+        screen = blank().also { drawText(it, a, seed = 3); drawText(it, b, seed = 4) }
+        assertEquals(listOf(a), sim.frame(screen, 600))
+        assertEquals(ScreenSettle.Why.NONE, sim.step(600) { words })
+        // 第二行的譯文這時才回來：底下已經換成別的字，不能貼上去
+        assertFalse(sim.tracker.place(mapOf("一行目" to "第一行", "二行目" to "第二行"), 600))
+        assertTrue(sim.tracker.shown.isEmpty())
+        // 停下來之後重新辨識
+        val next = listOf(ScreenText(a, "三行目"), ScreenText(b, "四行目"))
+        sim.frame(screen, 700) // 譯文拿掉之後的畫面
+        sim.step(700) { next }
+        assertEquals(ScreenSettle.Why.SETTLED, sim.step(950) { next })
+        assertEquals(setOf("三行目", "四行目"), sim.tracker.wanted(emptyMap()).toSet())
+    }
+
+    @Test
+    fun aBigAnimationDoesNotBlockTheRestOfTheScreen() {
+        val sim = LiveSim()
+        val first = Box(20, 40, 220, 80)
+        val second = Box(20, 100, 220, 140)
+        val anim = Box(0, 160, w, 320)
+        val words = listOf(ScreenText(first, "最初の行"))
+        sim.frame(blank().also { drawText(it, first, seed = 1) }, 0)
+        assertEquals(ScreenSettle.Why.SETTLED, sim.step(250) { words })
+
+        // 1 秒後：新的一行出現，同時下半部開始一閃一閃（每 300 毫秒換一次樣子）
+        val more = words + ScreenText(second, "次の行")
+        val before = sim.ocrCount
+        var t = 1000L
+        var wantedAt = -1L
+        while (t <= 11_000) {
+            if ((t - 1000) % 300 == 0L) {
+                val phase = ((t - 1000) / 300 % 2).toInt()
+                sim.frame(blank().also { drawText(it, first, 1); drawText(it, second, 2); drawText(it, anim, 10 + phase) }, t)
+            }
+            sim.step(t) { more }
+            if (wantedAt < 0 && "次の行" in sim.tracker.wanted(emptyMap())) wantedAt = t
+            t += 60
+        }
+        // 一直閃的一大片不會讓別的地方永遠等下去；之後也不會一直辨識
+        assertTrue("新的一行在 $wantedAt 才翻", wantedAt in 1000..2800)
+        val n = sim.ocrCount - before
+        assertTrue("辨識了 $n 次", n in 2..6)
+
+        // 兩大片輪流動（每 0.6 秒換一邊）：一直有一大片剛開始動，也最多等 1.5 秒
+        val roam = LiveSim()
+        val upper = Box(0, 160, w, 224)
+        val lower = Box(0, 256, w, 320)
+        roam.frame(blank().also { drawText(it, first, 1) }, 0)
+        assertEquals(ScreenSettle.Why.SETTLED, roam.step(250) { words })
+        t = 1000
+        wantedAt = -1
+        while (t <= 6000) {
+            val upperMoving = (t - 1000) / 600 % 2 == 0L
+            val tick = (t / 120).toInt()
+            roam.frame(
+                blank().also {
+                    drawText(it, first, 1)
+                    drawText(it, second, 2)
+                    drawText(it, upper, if (upperMoving) tick else 0)
+                    drawText(it, lower, if (upperMoving) 0 else tick)
+                },
+                t,
+            )
+            roam.step(t) { more }
+            if (wantedAt < 0 && "次の行" in roam.tracker.wanted(emptyMap())) wantedAt = t
+            t += 120
+        }
+        assertTrue("新的一行在 $wantedAt 才翻", wantedAt in 1000..2800)
+    }
+
+    @Test
+    fun aBigFlashingAreaBacksOffButSwitchingPagesDoesNot() {
+        // 一大片一閃一閃、但沒有新的字（動畫廣告、閃光特效）：越等越久
+        val sim = LiveSim()
+        val text = Box(20, 40, 220, 80)
+        val flash = Box(0, 160, w, 320)
+        val words = listOf(ScreenText(text, "上の行"))
+        var t = 0L
+        var on = false
+        sim.frame(blank().also { drawText(it, text, 1) }, 0)
+        while (t < 20_000) {
+            if (t > 0 && t % 1000 == 0L) {
+                on = !on
+                sim.frame(blank().also { drawText(it, text, 1); if (on) drawText(it, flash, 5) }, t)
+            }
+            sim.step(t) { words }
+            t += 100
+        }
+        assertTrue("閃了 20 次，辨識了 ${sim.ocrCount} 次", sim.ocrCount in 2..13)
+
+        // 在兩頁之間切來切去（分頁、上一頁）：每次都馬上辨識，譯文馬上貼回去
+        val pages = LiveSim()
+        val pageA = blank().also { drawText(it, Box(0, 0, w, h), seed = 1) }
+        val pageB = blank().also { drawText(it, Box(0, 0, w, h), seed = 2) }
+        val wordsA = listOf(ScreenText(Box(20, 40, 220, 80), "ページA"))
+        val wordsB = listOf(ScreenText(Box(20, 40, 220, 80), "ページB"))
+        t = 0
+        var showing = 0
+        pages.frame(pageA, 0)
+        val delays = ArrayList<Long>()
+        var switchedAt = 0L
+        var waiting = true
+        while (t < 12_000) {
+            if (t > 0 && t % 1000 == 0L) {
+                showing = 1 - showing
+                pages.frame(if (showing == 0) pageA else pageB, t)
+                switchedAt = t
+                waiting = true
+            }
+            val cur = if (showing == 0) wordsA else wordsB
+            if (pages.step(t) { cur } != ScreenSettle.Why.NONE && waiting) {
+                delays += t - switchedAt
+                waiting = false
+            }
+            t += 50
+        }
+        assertEquals(12, delays.size)
+        assertTrue("切換之後多久辨識 $delays", delays.all { it <= 300 })
+    }
+
+    @Test
+    fun subtitleOverAMovingBackgroundStaysUpInsteadOfFlickering() {
+        val sim = LiveSim()
+        val moving = Box(0, 160, w, 320)
+        val subtitle = Box(20, 280, 220, 310)
+        val words = listOf(ScreenText(subtitle, "字幕の文"))
+        val translations = mapOf("字幕の文" to "字幕")
+        var t = 0L
+        val placed = ArrayList<Long>()
+        val removed = ArrayList<Long>()
+        while (t <= 15_000) {
+            if (sim.frame(blank().also { drawText(it, moving, seed = (t / 120).toInt()) }, t).isNotEmpty()) removed += t
+            sim.step(t) { words }
+            if (sim.tracker.place(translations, t)) placed += t
+            t += 120
+        }
+        // 連續兩次看到才貼；貼上去之後背景一直在動，也至少留 2.5 秒，不會一貼上就被拿掉
+        assertTrue("貼上 $placed 拿掉 $removed", placed.isNotEmpty() && placed.first() in 1500..2200)
+        for ((i, r) in removed.withIndex()) assertTrue("貼上 $placed 拿掉 $removed", r - placed[i] >= 2500)
+        // 拿掉之後馬上再看一次：同一句還在就貼回去，只空一下下
+        assertTrue("貼上 $placed 拿掉 $removed", removed.size >= 2)
+        for ((i, r) in removed.withIndex()) assertTrue("貼上 $placed 拿掉 $removed", placed[i + 1] - r <= 1200)
+        // 辨識的次數有上限：每 1.5 秒頂多一次
+        assertTrue("辨識了 ${sim.ocrCount} 次", sim.ocrCount <= 11)
+    }
+
+    @Test
+    fun failedOcrIsRetriedLaterWithoutTrustingOldText() {
+        val sim = LiveSim()
+        val still = Box(20, 40, 220, 80)
+        val typing = Box(20, 200, 220, 230)
+        sim.frame(blank().also { drawText(it, still, seed = 1) }, 0)
+        sim.frame(blank().also { drawText(it, still, seed = 1); drawText(it, typing, seed = 2) }, 300)
+        assertEquals(ScreenSettle.Why.SETTLED, sim.step(300) { listOf(ScreenText(still, "前の行"), ScreenText(typing, "途中")) })
+        // 下面的字又變了，這時辨識失敗
+        sim.frame(blank().also { drawText(it, still, seed = 1); drawText(it, typing, seed = 3) }, 400)
+        sim.live.refresh(700)
+        assertEquals(ScreenSettle.Why.SETTLED, sim.settle.decide(700))
+        sim.live.onOcrFailed(700)
+        // 辨識失敗前看到的「途中」不能因為之後停下來了就拿去翻（底下已經換了）
+        for (t in listOf(800L, 1000L, 1500L)) {
+            assertEquals(ScreenSettle.Why.NONE, sim.step(t) { emptyList() })
+            assertEquals(listOf("前の行"), sim.tracker.wanted(emptyMap()))
+        }
+        // 隔一秒再試一次
+        assertEquals(ScreenSettle.Why.SETTLED, sim.step(1700) { listOf(ScreenText(still, "前の行"), ScreenText(typing, "最後")) })
+        assertEquals(setOf("前の行", "最後"), sim.tracker.wanted(emptyMap()).toSet())
+    }
+
+    @Test
+    fun textUnderTheStatusBarIsReadOnceTheBarHides() {
+        val bar = Box(0, 0, w, 12)
+        val top = Box(20, 0, 220, 12)
+        val sim = LiveSim(ignore = listOf(bar))
+        val screen = blank().also { drawText(it, top, seed = 1); drawText(it, Box(20, 100, 220, 140), seed = 2) }
+        val words = listOf(ScreenText(Box(20, 100, 220, 140), "本文"))
+        sim.frame(screen, 0)
+        assertEquals(ScreenSettle.Why.SETTLED, sim.step(250) { words })
+        // 遊戲切成全螢幕，狀態列藏起來了（系統晚一點才告訴我們，那時畫面已經不會再變）
+        sim.ignore = emptyList()
+        sim.frame(screen, 2000)
+        assertEquals(ScreenSettle.Why.NONE, sim.step(2000) { words })
+        assertEquals(ScreenSettle.Why.SETTLED, sim.step(2250) { words + ScreenText(top, "上の字") })
+        assertTrue("上の字" in sim.tracker.wanted(emptyMap()))
+    }
+
+    @Test
     fun blinkingCursorWaitsLongerEachTimeButBigChangesDoNot() {
         val settle = ScreenSettle(scale = factor)
         val tw = w / factor
@@ -383,11 +590,18 @@ class VisionTest {
         }
         assertTrue("游標觸發了 $count 次辨識", count in 2..6)
 
-        // 整個畫面換了（捲動、翻頁）：馬上照常辨識
-        val page = thumb(blank().also { drawText(it, Box(0, 0, w, h), seed = 5) })
-        settle.onFrame(page, tw, emptyList(), t)
+        // 整個畫面換了（捲動、翻頁）：馬上照常辨識，游標那一塊也不用再等
+        val page = blank().also { drawText(it, Box(0, 0, w, h), seed = 5) }
+        settle.onFrame(thumb(page), tw, emptyList(), t)
         assertEquals(ScreenSettle.Why.NONE, settle.decide(t + 100))
         assertEquals(ScreenSettle.Why.SETTLED, settle.decide(t + 250))
+        settle.onOcr(t + 250, ScreenSettle.Why.SETTLED, productive = true)
+        // 之後在游標的位置打了一個字：停下來就辨識
+        val typed = page.copyOf().also { s ->
+            for (y in cursor.top until cursor.bottom) for (x in cursor.left until cursor.right) s[y * w + x] = black
+        }
+        settle.onFrame(thumb(typed), tw, emptyList(), t + 1000)
+        assertEquals(ScreenSettle.Why.SETTLED, settle.decide(t + 1250))
     }
 
     @Test
@@ -420,7 +634,7 @@ class VisionTest {
         val small = ScreenText(Box(10, 10, 60, 20), "設定")
         val big = ScreenText(Box(10, 100, 230, 160), "大きい文字")
         val mid = ScreenText(Box(10, 200, 150, 230), "中くらい")
-        assertTrue(tracker.onOcr(listOf(small, big, mid)) { true })
+        assertEquals(ScreenLiveTracker.Found.NEW, tracker.onOcr(listOf(small, big, mid)) { true })
 
         // 一次只排幾塊，大的先翻
         assertEquals(listOf("大きい文字", "中くらい"), tracker.wanted(emptyMap()))
@@ -435,7 +649,8 @@ class VisionTest {
 
         // 辨識結果裡和已經貼上的譯文重疊的、和浮動按鈕重疊的都不要；一樣的字不算新的
         val button = Box(200, 250, 240, 320)
-        assertFalse(
+        assertEquals(
+            ScreenLiveTracker.Found.NOTHING_NEW,
             tracker.onOcr(
                 listOf(ScreenText(Box(0, 120, 100, 150), "大字"), ScreenText(Box(190, 260, 235, 300), "譯"), mid),
                 extra = listOf(button),
@@ -449,6 +664,14 @@ class VisionTest {
         assertEquals(emptyList<String>(), tracker.wanted(emptyMap()))
         tracker.onOcr(listOf(moving.copy(text = "動いている字幕でず"))) { false }
         assertEquals(listOf("動いている字幕でず"), tracker.wanted(emptyMap()))
+        // 背景還在動：辨識之後又變了也先留著。那裡停下來了、而且和辨識時不一樣（換成別的字了）：不要了
+        tracker.refresh(changed = { true }, stable = { false }, quiet = { false })
+        assertEquals(listOf("動いている字幕でず"), tracker.wanted(emptyMap()))
+        tracker.refresh(changed = { true }, stable = { false }, quiet = { true })
+        assertEquals(emptyList<String>(), tracker.wanted(emptyMap()))
+
+        // 切回剛剛看過的字：和上次不一樣，但最近看過
+        assertEquals(ScreenLiveTracker.Found.SEEN_BEFORE, tracker.onOcr(listOf(mid)) { true })
 
         tracker.reset()
         assertEquals(0, tracker.shown.size)

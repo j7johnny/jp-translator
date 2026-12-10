@@ -57,7 +57,7 @@ import tw.jptranslator.engine.ocr.OcrBlock
 import tw.jptranslator.engine.translate.BlockTranslator
 import tw.jptranslator.engine.translate.Purpose
 import tw.jptranslator.engine.vision.Box
-import tw.jptranslator.engine.vision.ScreenLiveTracker
+import tw.jptranslator.engine.vision.ScreenLive
 import tw.jptranslator.engine.vision.ScreenSettle
 import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.ui.MainActivity
@@ -117,10 +117,11 @@ class ScreenTranslateService : LifecycleService() {
 
     private var holdMode = false
 
-    // ── 即時翻譯（tracker、settle 只在 worker 這條執行緒上讀寫）──
+    // ── 即時翻譯（live 只在 worker 這條執行緒上讀寫）──
     private val worker = Dispatchers.Default.limitedParallelism(1)
-    private val tracker = ScreenLiveTracker()
-    private val settle = ScreenSettle(scale = THUMB_FACTOR)
+    private val live = ScreenLive(scale = THUMB_FACTOR)
+    private val tracker = live.tracker
+    private val settle = live.settle
 
     /** 浮動按鈕上的進度（任何執行緒都可以改，主執行緒負責畫）。 */
     private val progress = MutableStateFlow(BubbleProgress())
@@ -380,9 +381,10 @@ class ScreenTranslateService : LifecycleService() {
     private fun startLive() {
         if (liveJob != null || capture == null) return
         // 蓋在上面的視窗等有譯文要顯示時才加上去（見 pushLive）
+        // 重新開始（換方向、旋轉之後）：狀態列重新問一次
+        statusBarAt = 0L
         liveJob = lifecycleScope.launch(worker) {
-            tracker.reset()
-            settle.reset()
+            live.reset()
             roundTotal = 0
             lastPending = 0
             liveLoop()
@@ -430,13 +432,14 @@ class ScreenTranslateService : LifecycleService() {
 
             try {
                 // 翻好的馬上貼上去：螢幕從上次看過之後都沒變的話，不用等下一次看畫面
-                if (cap.seq == lastSeq && tracker.place(tr.translations.value)) pushLive()
+                if (cap.seq == lastSeq && tracker.place(tr.translations.value, SystemClock.uptimeMillis())) pushLive()
 
                 (MIN_GAP_MS - (SystemClock.uptimeMillis() - lastLook)).let { if (it > 0) delay(it) }
                 // 我們自己剛改過螢幕上的譯文：等它真的畫到螢幕上，才不會把自己的譯文當成原文
                 (SETTLE_MS - (SystemClock.uptimeMillis() - lastMutationAt)).let { if (it > 0) delay(it) }
                 lastLook = SystemClock.uptimeMillis()
-                lastSeq = look(cap, tr.source, lastSeq)
+                val looked = look(cap, tr.source, lastSeq)
+                lastSeq = looked.seq
 
                 // 翻譯失敗的（例如網路斷了一下）隔一段時間自動再試
                 if (lastLook - lastRetry > RETRY_FAILED_MS) {
@@ -444,7 +447,9 @@ class ScreenTranslateService : LifecycleService() {
                     if (tr.failedTexts.isNotEmpty()) tr.retryFailed()
                 }
                 val translations = tr.translations.value
-                if (tracker.place(translations)) pushLive()
+                // 辨識要花一段時間：途中畫面又變了的話，等著貼的字還沒和新的畫面比對過，等下一次看完畫面再貼
+                val canPlace = !looked.stale || cap.seq == looked.seq
+                if (canPlace && tracker.place(translations, SystemClock.uptimeMillis())) pushLive()
                 // 這一輪途中被暫停或關閉：不要再排新的翻譯
                 currentCoroutineContext().ensureActive()
                 tr.want(tracker.wanted(translations, tr.failedTexts))
@@ -458,50 +463,51 @@ class ScreenTranslateService : LifecycleService() {
     }
 
     /**
-     * 看一次畫面：有新畫面就和上一張比、檢查貼上去的譯文底下有沒有變；畫面停下來了就辨識一次。
-     * 回傳看過的畫面編號（[ScreenCapture.seq]）。
+     * 看一次畫面的結果。[seq] 是比對過的畫面編號（[ScreenCapture.seq]）；
+     * [stale]：這次辨識了，花了一段時間，途中可能又有新畫面還沒比對過。
      */
-    private suspend fun look(cap: ScreenCapture, source: Lang, lastSeq: Long): Long {
+    private class Looked(val seq: Long, val stale: Boolean)
+
+    /** 看一次畫面：有新畫面就和上一張比、檢查貼上去的譯文底下有沒有變；畫面停下來了就辨識一次。 */
+    private suspend fun look(cap: ScreenCapture, source: Lang, lastSeq: Long): Looked {
         val now = SystemClock.uptimeMillis()
         val t0 = SystemClock.elapsedRealtime()
         val extra = listOfNotNull(bubbleBox())
-        val bar = statusBarBox(cap)
+        val ignore = extra + listOfNotNull(statusBarBox(cap))
         val seq = cap.seq
         var frame: Bitmap? = null
         if (seq != lastSeq) {
-            val f = cap.snapshot() ?: return lastSeq
-            val removed = tracker.checkShown { box -> crop(f, box) }
-            if (removed.isNotEmpty()) {
-                // 譯文底下的字換了：拿掉。這張畫面上還蓋著那些譯文，不能拿來比對、辨識，等下一張
-                f.recycle()
-                for (b in removed) settle.touch(b, now)
-                pushLive()
-                return seq
-            }
+            val f = cap.snapshot() ?: return Looked(lastSeq, stale = true)
             val (thumb, thumbWidth) = thumbnail(f)
-            settle.onFrame(thumb, thumbWidth, tracker.masks(extra) + listOfNotNull(bar), now)
+            val removed = live.onFrame(thumb, thumbWidth, ignore, now) { box -> crop(f, box) }
+            if (removed.isNotEmpty()) {
+                // 譯文底下的字換了：拿掉。這張畫面上還蓋著那些譯文，不能拿來辨識，等下一張
+                f.recycle()
+                live.refresh(now)
+                pushLive()
+                return Looked(seq, stale = false)
+            }
             frame = f
         }
         // 上次辨識之後底下又變了的字不要了；那時還在動、之後停下來的字可以翻了
-        val at = settle.lastOcrAt
-        tracker.refresh(changed = { settle.changedAfter(it, at) }, stable = { settle.stableSince(it, at, now) })
+        live.refresh(now)
 
         val why = settle.decide(now)
         if (why == ScreenSettle.Why.NONE) {
             frame?.recycle()
-            return seq
+            return Looked(seq, stale = false)
         }
         if (frame == null) {
             // 畫面一直沒有新的影像（靜止）：拿目前這張來辨識
-            frame = cap.snapshot() ?: return seq
+            frame = cap.snapshot() ?: return Looked(seq, stale = false)
             if (cap.seq != seq) {
                 // 剛好又動了：這張還沒比對過，下一輪再說
                 frame.recycle()
-                return seq
+                return Looked(seq, stale = false)
             }
         }
         // 自己的譯文、浮動按鈕、狀態列塗掉，辨識時才不會讀到
-        mask(frame, tracker.masks(extra) + listOfNotNull(bar))
+        mask(frame, tracker.masks(ignore))
         // 畫面停下來的辨識才在按鈕上轉圈；一直在動的畫面偶爾檢查一下，不用每次都轉
         if (why == ScreenSettle.Why.SETTLED) progress.update { it.copy(ocr = true) }
         val width = frame.width
@@ -515,8 +521,8 @@ class ScreenTranslateService : LifecycleService() {
         } catch (e: Throwable) {
             frame.recycle()
             progress.update { it.copy(ocr = false) }
-            // 辨識失敗也算這一輪看過了，不要馬上又重來
-            settle.onOcr(now, why, productive = false)
+            // 辨識失敗：隔一下再試，不要馬上又重來
+            live.onOcrFailed(now)
             throw e
         } finally {
             if (!currentCoroutineContext().isActive) progress.value = BubbleProgress()
@@ -527,10 +533,8 @@ class ScreenTranslateService : LifecycleService() {
             .map { ScreenText(drawBox(it.box, width, height), it.text) }
         val t2 = SystemClock.elapsedRealtime()
         ScreenTranslateBus._timing.update { it.copy(lookMs = t1 - t0, ocrMs = t2 - t1, blocks = texts.size) }
-        // 辨識的那一刻底下已經靜止一陣子的字：直接翻
-        val productive = tracker.onOcr(texts, extra) { settle.quietAt(it, now) }
-        settle.onOcr(now, why, productive)
-        return seq
+        live.onOcr(now, why, texts, extra)
+        return Looked(seq, stale = true)
     }
 
     /**

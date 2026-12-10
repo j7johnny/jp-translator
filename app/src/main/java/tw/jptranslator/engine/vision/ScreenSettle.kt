@@ -11,8 +11,9 @@ import kotlin.math.min
  *   辨識到的字只要底下一直是靜止的，就可以直接翻（見 [quietAt]），不必等第二次辨識結果相同。
  * - 一直在動、超過 [forceAfterMs] 還沒停（影片、動態背景）：不等了，照樣辨識（[Why.FORCED]），
  *   但這種地方要連續兩次看到差不多的字才翻；什麼新字都沒看到的話，下次隔久一點（最多 [maxForceGapMs]）。
- * - 一直閃的小地方（游標、動畫的小圖示）：停下來觸發辨識、卻沒有任何新的字，
- *   那幾格之後要多等一陣子才能再觸發（越閃越久，最多 [maxNoiseHoldMs]），不會一直佔著處理器和翻譯模型搶。
+ * - 一直閃的地方（游標、動畫的小圖示、「タップしてスタート」）：停下來觸發辨識、卻沒有任何新的字，
+ *   那幾格之後要多等一陣子才能再觸發（越閃越久；小地方最多 [maxNoiseHoldMs]，一大片最多 [maxBigHoldMs]），
+ *   不會一直佔著處理器和翻譯模型搶。一大片變成「之前沒看過的樣子」（捲動、翻頁）就不用等。
  *
  * 會一直變、但不用翻的地方（我們自己的譯文、浮動按鈕、狀態列的時間和網速）由呼叫端從 [onFrame] 的 ignore 排除。
  * 所有的框都用原畫面的座標；縮圖是原畫面的 1/[scale]。
@@ -26,8 +27,11 @@ class ScreenSettle(
     private val forceGapMs: Long = 1000,
     private val maxForceGapMs: Long = 6000,
     private val maxNoiseHoldMs: Long = 30_000,
+    private val maxBigHoldMs: Long = 2000,
     private val tolerance: Int = 10,
 ) {
+    /** 兩次變動隔這麼久以上，才算新的一段變動（太短的話，每秒閃三四次的動畫會一直被當成剛開始動）。 */
+    private val motionGapMs = quietMs * 2
     enum class Why { NONE, SETTLED, FORCED }
 
     private var thumb: IntArray? = null
@@ -48,6 +52,14 @@ class ScreenSettle(
     /** 這次辨識是哪幾格觸發的（[decide] 記下，[onOcr] 用）。 */
     private var triggered = IntArray(0)
 
+    /** 每一格最近出現過的幾種樣子（雜湊）：一直在兩三種樣子之間閃的，不算「新的畫面」。 */
+    private var states = IntArray(0)
+    private var stateNext = IntArray(0)
+    private var stateFill = IntArray(0)
+
+    /** 一大片剛開始動、在等它停下來，從什麼時候開始等的（最多等 [forceAfterMs]）。 */
+    private var blockedSince = NEVER
+
     /** 第一張畫面的時間：那時「變動」的只是我們剛開始看，不是真的在動。 */
     private var startedAt = NEVER
 
@@ -55,6 +67,10 @@ class ScreenSettle(
     var lastOcrAt = NEVER
         private set
     private var forcedMisses = 0
+
+    /** 連續辨識失敗幾次，和在那之前不再試的時間。 */
+    private var failures = 0
+    private var retryAt = NEVER
 
     fun reset() {
         thumb = null
@@ -65,6 +81,9 @@ class ScreenSettle(
         lastOcrAt = NEVER
         forcedMisses = 0
         triggered = IntArray(0)
+        blockedSince = NEVER
+        failures = 0
+        retryAt = NEVER
     }
 
     /**
@@ -76,7 +95,10 @@ class ScreenSettle(
         if (prev == null || frameWidth != width || frame.size != prev.size || frameWidth <= 0) {
             setUp(frameWidth, frame.size / max(1, frameWidth))
             startedAt = now
-            for (t in lastChange.indices) markChanged(t, now, fresh = true)
+            for (t in lastChange.indices) {
+                markChanged(t, now, fresh = true)
+                remember(t, tileHash(frame, t))
+            }
             thumb = frame
             return
         }
@@ -89,29 +111,35 @@ class ScreenSettle(
             }
         }
         val changed = ArrayList<Int>()
+        val novel = ArrayList<Int>()
         for (ty in 0 until rows) {
             for (tx in 0 until cols) {
                 val t = ty * cols + tx
                 if (tileChanged(prev, frame, skip, tx, ty)) {
                     markChanged(t, now)
                     changed += t
+                    if (remember(t, tileHash(frame, t))) novel += t
                 }
             }
         }
-        // 一大片一起變（捲動、翻頁、換場景）不是閃爍：之前沒看到新字而在等的格子，這次不用等
-        if (changed.size >= bigTiles()) for (t in changed) clearNoise(t)
+        // 一大片一起變成沒看過的樣子（捲動、翻頁、換場景）不是閃爍：之前沒看到新字而在等的格子，這次不用等。
+        // 在幾種樣子之間來回閃的一大片（「タップしてスタート」）不算
+        if (changed.size >= bigTiles()) for (t in novel) clearNoise(t)
         thumb = frame
     }
 
-    /** 我們知道這塊地方的字剛換了（貼上去的譯文底下變了、拿掉）：一直在動的地方也要早點重新辨識。 */
-    fun touch(box: Box, now: Long) {
+    /**
+     * 我們知道這塊地方剛變了（貼上去的譯文底下變了、拿掉）。
+     * [urgent]：原本是靜止的字換了，一直在動的地方也要早點重新辨識。
+     */
+    fun touch(box: Box, now: Long, urgent: Boolean = true) {
         forTiles(box) { markChanged(it, now) }
-        forcedMisses = 0
+        if (urgent) forcedMisses = 0
     }
 
     /** 現在要不要辨識。要的話記下是哪幾格觸發的，辨識完呼叫 [onOcr]。 */
     fun decide(now: Long): Why {
-        if (thumb == null) return Why.NONE
+        if (thumb == null || now < retryAt) return Why.NONE
         val settled = ArrayList<Int>()
         var forced = false
         var justMoving = 0
@@ -125,8 +153,14 @@ class ScreenSettle(
                 forced = true
             }
         }
-        // 一大片才剛開始動（捲動、翻頁、換畫面的動畫還沒結束）：等它停，不要辨識到一半的畫面
-        if (justMoving >= bigTiles()) return Why.NONE
+        // 一大片才剛開始動（捲動、翻頁、換畫面的動畫還沒結束）：等它停，不要辨識到一半的畫面。
+        // 最多等 [forceAfterMs]，免得一直有一大片在動的畫面永遠不辨識
+        if (justMoving >= bigTiles()) {
+            if (blockedSince == NEVER) blockedSince = now
+            if (now - blockedSince < forceAfterMs) return Why.NONE
+        } else {
+            blockedSince = NEVER
+        }
         if (settled.isNotEmpty()) {
             triggered = settled.toIntArray()
             return Why.SETTLED
@@ -139,29 +173,45 @@ class ScreenSettle(
     }
 
     /**
-     * 辨識完成。[at] 是辨識的那張畫面的時間，[productive] 是有沒有看到新的字。
-     * 沒看到新字的話，觸發這次辨識的那幾格之後要多等一陣子。
+     * 辨識完成。[at] 是辨識的那張畫面的時間；[productive]：看到最近沒看過的字；
+     * [changed]：看到的字和上次辨識不一樣（可能是最近看過的，例如切回看過的分頁）。
+     * 沒什麼用的辨識，觸發的那幾格之後要多等一陣子。
      */
-    fun onOcr(at: Long, why: Why, productive: Boolean) {
+    fun onOcr(at: Long, why: Why, productive: Boolean, changed: Boolean = productive) {
         for (t in dirty.indices) if (lastChange[t] <= at) dirty[t] = false
-        // 一大片停下來卻沒有字（捲到沒有日文的地方）不算閃爍，只有一小塊一直觸發才要等
-        val flicker = !productive && triggered.size < bigTiles()
+        // 一大片：辨識到的字和上次不一樣就算有用（切回看過的分頁、翻回上一頁，要馬上把譯文貼回去）；
+        // 什麼字都沒變的話等一下下（最多 [maxBigHoldMs]；變成沒看過的樣子時就不用等，見 onFrame）。
+        // 小地方（游標、一閃一閃的字）：要看到最近沒看過的字才算，不然越等越久
+        val big = triggered.size >= bigTiles()
+        val useful = if (big) changed else productive
         for (t in triggered) {
             if (t !in noise.indices) continue
-            if (flicker) {
-                noise[t]++
-                holdUntil[t] = at + noiseHold(noise[t])
-            } else if (productive) {
+            if (useful) {
                 clearNoise(t)
+            } else {
+                noise[t]++
+                holdUntil[t] = at + noiseHold(noise[t], big)
             }
         }
         triggered = IntArray(0)
+        failures = 0
+        retryAt = NEVER
         forcedMisses = when {
-            productive -> 0
+            changed -> 0
             why == Why.FORCED -> forcedMisses + 1
             else -> forcedMisses
         }
         lastOcrAt = at
+    }
+
+    /**
+     * 辨識失敗（[at] 是那張畫面的時間）：就當這次沒辨識，畫面上的變動都還在等辨識，
+     * 但隔一下再試（連續失敗的話越隔越久，最多 [MAX_RETRY_MS]），不要一直重來。
+     */
+    fun onOcrFailed(at: Long) {
+        triggered = IntArray(0)
+        failures++
+        retryAt = at + min(MAX_RETRY_MS, RETRY_MS shl min(failures - 1, 4))
     }
 
     /** 這一塊（原畫面座標）最後一次變動的時間；還沒有畫面時當作一直在變。 */
@@ -216,7 +266,33 @@ class ScreenSettle(
 
     private fun forceGap(): Long = min(maxForceGapMs, forceGapMs shl min(forcedMisses, 4))
 
-    private fun noiseHold(n: Int): Long = min(maxNoiseHoldMs, NOISE_HOLD_MS shl min(n - 1, 10))
+    private fun noiseHold(n: Int, big: Boolean): Long =
+        min(if (big) maxBigHoldMs else maxNoiseHoldMs, NOISE_HOLD_MS shl min(n - 1, 10))
+
+    /** 記下這一格現在的樣子；回傳是不是最近沒出現過的樣子。 */
+    private fun remember(t: Int, hash: Int): Boolean {
+        val base = t * STATES
+        for (i in 0 until stateFill[t]) if (states[base + i] == hash) return false
+        states[base + stateNext[t]] = hash
+        stateNext[t] = (stateNext[t] + 1) % STATES
+        if (stateFill[t] < STATES) stateFill[t]++
+        return true
+    }
+
+    private fun tileHash(frame: IntArray, t: Int): Int {
+        val tx = t % cols
+        val ty = t / cols
+        val x0 = tx * tile
+        val x1 = min(width, x0 + tile)
+        val y1 = min(height, (ty + 1) * tile)
+        var h = 17
+        for (y in ty * tile until y1) {
+            val row = y * width
+            // 只看每個顏色的高位元：差一兩級的雜訊不算不同的樣子
+            for (x in x0 until x1) h = h * 31 + (frame[row + x] and 0xF0F0F0)
+        }
+        return h
+    }
 
     private fun setUp(w: Int, h: Int) {
         width = w
@@ -230,11 +306,15 @@ class ScreenSettle(
         noise = IntArray(n)
         holdUntil = LongArray(n)
         triggered = IntArray(0)
+        states = IntArray(n * STATES)
+        stateNext = IntArray(n)
+        stateFill = IntArray(n)
+        blockedSince = NEVER
     }
 
     private fun markChanged(t: Int, now: Long, fresh: Boolean = false) {
         // 停過一陣子之後又動了：新的一段變動
-        if (fresh || now - lastChange[t] >= quietMs) movingSince[t] = now
+        if (fresh || now - lastChange[t] >= motionGapMs) movingSince[t] = now
         lastChange[t] = now
         dirty[t] = true
     }
@@ -265,5 +345,10 @@ class ScreenSettle(
     companion object {
         const val NEVER = Long.MIN_VALUE / 4
         private const val NOISE_HOLD_MS = 500L
+        private const val RETRY_MS = 1000L
+        private const val MAX_RETRY_MS = 8000L
+
+        /** 每一格記住最近幾種樣子。 */
+        private const val STATES = 4
     }
 }

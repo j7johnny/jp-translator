@@ -8,7 +8,7 @@ data class ScreenText(val box: Box, val text: String)
  * 純邏輯，不碰 Android 的類別；實際的擷取、辨識、畫圖由 ScreenTranslateService 負責，
  * 畫面停下來了沒、什麼時候該重新辨識由 [ScreenSettle] 判斷。
  *
- * 每一輪的流程（由呼叫端依序呼叫）：
+ * 每一輪的流程（由 [ScreenLive] 依序呼叫）：
  * 1. [checkShown]：檢查每塊譯文底下的畫面有沒有變，變了就拿掉。
  * 2. 要重新辨識的話，辨識完呼叫 [onOcr]；每一輪都呼叫 [refresh]（辨識之後底下又變了的字不要了、
  *    辨識時還在動但之後停下來的字可以翻了）。
@@ -19,8 +19,12 @@ class ScreenLiveTracker(
     /** 一次最多排幾塊去翻譯。 */
     private val maxWanted: Int = 12,
 ) {
-    /** 一塊已經貼在螢幕上的譯文。[ref] 是貼上去之後那塊區域的像素，用來發現底下的畫面變了。 */
-    class Shown(val box: Box, val text: String, val translation: String) {
+    /**
+     * 一塊已經貼在螢幕上的譯文。[ref] 是貼上去之後那塊區域的像素，用來發現底下的畫面變了。
+     * [moving]：原文在一直動的背景上（影片字幕、動態背景上的對話），透出來的背景本來就一直在變，
+     * 所以貼上去之後至少留 [MOVING_MIN_SHOW_MS]，不然會一貼上就被拿掉、一直閃。
+     */
+    class Shown(val box: Box, val text: String, val translation: String, val moving: Boolean = false, val placedAt: Long = 0) {
         var ref: IntArray? = null
     }
 
@@ -37,20 +41,24 @@ class ScreenLiveTracker(
     /** 在一直動的地方、靠「連續兩次都看到」確認的文字：底下的畫面本來就一直在動，不能因為又動了就不要。 */
     private var seenTwice: Set<ScreenText> = emptySet()
 
+    /** 最近幾次辨識看過的字：又看到一樣的字不算「有新的字」（一直閃的標題、翻回看過的頁）。 */
+    private val recentTexts = LinkedHashSet<String>()
+
     /** 全部重來（暫停、換方向、螢幕旋轉）。 */
     fun reset() {
         _shown.clear()
         candidates = emptyList()
         lastBlocks = emptyList()
         seenTwice = emptySet()
+        recentTexts.clear()
     }
 
     /**
      * 檢查每塊譯文底下的畫面。[crop] 回傳目前畫面上某一塊區域的像素。
-     * 回傳被拿掉的譯文的位置：不是空的話，這張畫面上還蓋著它們，不能拿來辨識，等下一張。
+     * 回傳被拿掉的譯文：不是空的話，這張畫面上還蓋著它們，不能拿來辨識，等下一張。
      */
-    fun checkShown(crop: (Box) -> IntArray): List<Box> {
-        val removed = ArrayList<Box>()
+    fun checkShown(now: Long, crop: (Box) -> IntArray): List<Shown> {
+        val removed = ArrayList<Shown>()
         val it = _shown.iterator()
         while (it.hasNext()) {
             val s = it.next()
@@ -58,15 +66,19 @@ class ScreenLiveTracker(
             val ref = s.ref
             if (ref == null) {
                 s.ref = cur
+            } else if (s.moving && now - s.placedAt < MOVING_MIN_SHOW_MS) {
+                // 一直動的背景上的譯文：先留著
             } else if (ScreenDiff.regionChanged(ref, cur)) {
                 it.remove()
-                removed += s.box
+                removed += s
             }
         }
         if (removed.isNotEmpty()) {
-            // 那些地方的字換了：之前在那裡看到的文字都不算了
-            candidates = candidates.filter { c -> removed.none { it.intersects(c.box) } }
-            lastBlocks = lastBlocks.filter { c -> removed.none { it.intersects(c.box) } }
+            // 那些地方的字換了：之前在那裡看到的文字都不算了。
+            // 一直動的背景上的字幕例外：下次辨識在同一個地方又看到一樣的字，就馬上貼回去（譯文已經有了），不用再等第二次
+            candidates = candidates.filter { c -> removed.none { it.box.intersects(c.box) } }
+            lastBlocks = lastBlocks.filter { c -> removed.none { it.box.intersects(c.box) } } +
+                removed.filter { it.moving }.map { ScreenText(it.box, it.text) }
         }
         return removed
     }
@@ -79,9 +91,9 @@ class ScreenLiveTracker(
      * [settled] 判斷一塊文字辨識的時候底下是不是已經靜止了一陣子：是的話馬上可以翻；
      * 還在動的（影片、動態背景、一個字一個字跑出來的對話），要上次辨識也在差不多的位置看到差不多的字才翻，
      * 或是等之後停下來（[refresh]）。
-     * 回傳這次有沒有看到上次沒有的字。
+     * 回傳這次看到的字和之前比起來有什麼不一樣（[Found]）。
      */
-    fun onOcr(blocks: List<ScreenText>, extra: List<Box> = emptyList(), settled: (Box) -> Boolean): Boolean {
+    fun onOcr(blocks: List<ScreenText>, extra: List<Box> = emptyList(), settled: (Box) -> Boolean): Found {
         val covered = masks(extra)
         val fresh = blocks.filter { b -> !b.box.isEmpty && covered.none { it.intersects(b.box) } }
         val prev = lastBlocks
@@ -90,15 +102,44 @@ class ScreenLiveTracker(
         candidates = fresh.filter { it in quiet || it in twice }
         seenTwice = twice
         lastBlocks = fresh
-        return fresh.any { b -> prev.none { it.box.intersects(b.box) && similar(it.text, b.text) } }
+        val changed = fresh.filter { b -> prev.none { it.box.intersects(b.box) && similar(it.text, b.text) } }
+        val found = when {
+            changed.isEmpty() -> Found.NOTHING_NEW
+            changed.all { it.text in recentTexts } -> Found.SEEN_BEFORE
+            else -> Found.NEW
+        }
+        for (b in fresh) {
+            recentTexts.remove(b.text)
+            recentTexts.add(b.text)
+        }
+        while (recentTexts.size > MAX_RECENT) recentTexts.remove(recentTexts.first())
+        return found
+    }
+
+    /** 一次辨識看到的字，和之前比起來。 */
+    enum class Found {
+        /** 和上次辨識一樣（或只是少了一些字）。 */
+        NOTHING_NEW,
+
+        /** 和上次不一樣，但都是最近看過的字（切回看過的分頁、翻回上一頁、一閃一閃的字）。 */
+        SEEN_BEFORE,
+
+        /** 有最近沒看過的字。 */
+        NEW,
     }
 
     /**
      * 每一輪：[changed] 說辨識之後底下的畫面又變了的地方（那裡的字不算了，等停下來重新辨識）；
-     * [stable] 說辨識時還在動、但之後就停下來沒再變的地方（那時辨識到的字可以翻了）。
+     * [stable] 說辨識時還在動、但之後就停下來沒再變的地方（那時辨識到的字可以翻了）；
+     * [quiet] 說現在靜止的地方。靠「看到兩次」確認的字，背景本來就一直在動，所以變了也先留著，
+     * 但那裡停下來了而且和辨識時不一樣（換成別的字了），就不要了。
      */
-    fun refresh(changed: (Box) -> Boolean, stable: (Box) -> Boolean) {
-        if (candidates.isNotEmpty()) candidates = candidates.filter { it in seenTwice || !changed(it.box) }
+    fun refresh(changed: (Box) -> Boolean, stable: (Box) -> Boolean, quiet: (Box) -> Boolean) {
+        if (candidates.isNotEmpty()) {
+            candidates = candidates.filter { c ->
+                !changed(c.box) || (c in seenTwice && !quiet(c.box))
+            }
+        }
         if (lastBlocks.isEmpty()) return
         val more = lastBlocks.filter { b ->
             b !in candidates && stable(b.box) && _shown.none { it.box.intersects(b.box) }
@@ -106,8 +147,8 @@ class ScreenLiveTracker(
         if (more.isNotEmpty()) candidates = candidates + more
     }
 
-    /** 把已經有譯文的文字貼到螢幕上。回傳 true 代表螢幕上的譯文有變、需要重畫。 */
-    fun place(translations: Map<String, String>): Boolean {
+    /** 把已經有譯文的文字貼到螢幕上（[now] 是現在的時間）。回傳 true 代表螢幕上的譯文有變、需要重畫。 */
+    fun place(translations: Map<String, String>, now: Long = 0): Boolean {
         var changed = false
         val waiting = ArrayList<ScreenText>()
         for (c in candidates) {
@@ -118,7 +159,7 @@ class ScreenLiveTracker(
                 // 譯文和原文一樣（例如手機介面本來就是中文）：不用蓋一塊一樣的字上去
                 t.trim() == c.text.trim() -> {}
                 else -> {
-                    _shown += Shown(c.box, c.text, t)
+                    _shown += Shown(c.box, c.text, t, moving = c in seenTwice, placedAt = now)
                     changed = true
                 }
             }
@@ -143,6 +184,11 @@ class ScreenLiveTracker(
     companion object {
         /** 譯文的框畫出來會比文字的範圍大一點（邊框、圓角），遮的時候多留幾個像素。 */
         const val MASK_MARGIN = 3
+
+        /** 一直動的背景上的譯文，貼上去之後至少留多久。 */
+        const val MOVING_MIN_SHOW_MS = 2500L
+
+        private const val MAX_RECENT = 64
 
         /** 兩次辨識之間，畫面在動的地方文字辨識結果會有一兩個字不同，差不多就算同一句。 */
         private const val SIMILAR = 0.8f
