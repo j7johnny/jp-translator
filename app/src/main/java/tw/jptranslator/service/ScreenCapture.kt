@@ -39,6 +39,10 @@ class ScreenCapture(private val projection: MediaProjection) {
     var seq = 0L
         private set
 
+    /** 收到新畫面時通知（在擷取用的執行緒上呼叫，要很快回傳）。 */
+    @Volatile
+    var onNewFrame: (() -> Unit)? = null
+
     /** 開始擷取。一個 MediaProjection 只能呼叫一次（Android 14 起的限制）。 */
     fun start(width: Int, height: Int, densityDpi: Int) {
         this.width = width
@@ -56,15 +60,18 @@ class ScreenCapture(private val projection: MediaProjection) {
             setOnImageAvailableListener({ r ->
                 // 讀取器可能剛好被換掉或關閉，拿不到就算了
                 val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-                synchronized(lock) {
+                val fresh = synchronized(lock) {
                     if (r !== reader) {
                         img.close()
+                        false
                     } else {
                         latest?.close()
                         latest = img
                         seq++
+                        true
                     }
                 }
+                if (fresh) onNewFrame?.invoke()
             }, handler)
         }
 
