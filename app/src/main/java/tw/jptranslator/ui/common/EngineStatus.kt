@@ -44,6 +44,7 @@ import tw.jptranslator.engine.asr.AsrStatus
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.models.shortModelName
 import tw.jptranslator.ui.theme.stateColors
+import tw.jptranslator.ui.theme.wafu
 
 enum class NoticeKind { LOADING, DONE, ERROR }
 
@@ -150,12 +151,13 @@ fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) 
             }
         }
         val scheme = MaterialTheme.colorScheme
+        val w = wafu
         Row(
             modifier
-                .clip(RoundedCornerShape(50))
-                .background(if (usable) scheme.surfaceContainerHigh else scheme.errorContainer)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (usable) w.chip else scheme.errorContainer)
                 .then(click)
-                .padding(start = 12.dp, end = if (interactive) 6.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 11.dp, end = if (interactive) 5.dp else 11.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -163,7 +165,7 @@ fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) 
                 tint = when {
                     !usable -> scheme.onErrorContainer
                     ready -> stateColors.ok
-                    else -> scheme.onSurfaceVariant
+                    else -> w.onChip.copy(alpha = 0.7f)
                 },
             )
             Spacer(Modifier.width(6.dp))
@@ -171,12 +173,12 @@ fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) 
                 text,
                 Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.labelLarge,
-                color = if (usable) scheme.onSurface else scheme.onErrorContainer,
+                color = if (usable) w.onChip else scheme.onErrorContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (interactive) {
-                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(20.dp), tint = w.onChip.copy(alpha = 0.6f))
             }
         }
     }
@@ -231,7 +233,7 @@ internal fun NoticeChip(notice: EngineNotice, now: Long, modifier: Modifier, cli
     Row(
         modifier
             .animateContentSize()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(bg)
             .then(click)
             .padding(horizontal = 12.dp, vertical = 7.dp),

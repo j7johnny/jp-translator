@@ -154,7 +154,7 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
     }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader { DirectionSwitch(ui.source, { vm.setSource(ui.source.other) }) }
+        ScreenHeader("螢幕") { DirectionSwitch(ui.source, { vm.setSource(ui.source.other) }) }
 
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),

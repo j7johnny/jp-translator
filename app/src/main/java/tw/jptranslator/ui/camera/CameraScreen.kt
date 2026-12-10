@@ -118,7 +118,7 @@ fun CameraScreen(vm: CameraViewModel) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader { DirectionSwitch(ui.source, { vm.setSource(ui.source.other) }) }
+        ScreenHeader("相機") { DirectionSwitch(ui.source, { vm.setSource(ui.source.other) }) }
         CameraBody(vm, ui, holdMode)
     }
 }

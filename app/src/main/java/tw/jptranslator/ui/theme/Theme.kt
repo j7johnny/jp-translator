@@ -14,89 +14,152 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import tw.jptranslator.R
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.ThemeMode
 
 /*
- * 配色的想法：和紙、墨、藍染、朱印。
- * - 底色是帶一點暖的紙白（深色時是墨黑），長時間看不刺眼。
- * - 主色是藍染的靛藍：按鈕、選取中的項目。
- * - 朱色只留給「正在進行」的東西（聆聽中、即時翻譯中）和日文，像蓋上去的印章一樣醒目。
- * - 「忙碌中」用山吹色（琥珀），「完成」用松葉綠，和上面兩個顏色一眼就能分開。
+ * 風格：濃和風——藍染的布、生成色的和紙、浮世繪的朱色題箋。
+ * - 底是生成色的和紙（深色主題是藍染的夜色，不是純黑）。
+ * - 每一頁最上面、最下面各有一條藍染的布（[WafuColors.band]），上面是青海波的紋樣。
+ * - 朱色只留給「正在進行」的東西和日文，像蓋上去的朱印一樣醒目；
+ *   出錯用臙脂色，和朱色分得開。
+ * - 「忙碌中」用山吹色，「完成」用松葉色。
+ * - 標題用明體（Noto Serif TC），內文和譯文用黑體，小字也清楚。
  */
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF22407A),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDAE2FF),
-    onPrimaryContainer = Color(0xFF0A1B45),
-    secondary = Color(0xFF55607A),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDDE3F2),
-    onSecondaryContainer = Color(0xFF121C31),
-    tertiary = Color(0xFFC8361F),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFDAD2),
-    onTertiaryContainer = Color(0xFF3F0700),
-    error = Color(0xFFB3261E),
-    onError = Color.White,
-    errorContainer = Color(0xFFF9DEDC),
-    onErrorContainer = Color(0xFF410E0B),
-    background = Color(0xFFFBF8F2),
-    onBackground = Color(0xFF1D1B18),
-    surface = Color(0xFFFBF8F2),
-    onSurface = Color(0xFF1D1B18),
-    surfaceVariant = Color(0xFFE8E2D6),
-    onSurfaceVariant = Color(0xFF4E4A42),
-    outline = Color(0xFF807A6E),
-    outlineVariant = Color(0xFFD2CBBD),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF6F2EA),
-    surfaceContainer = Color(0xFFF1ECE2),
-    surfaceContainerHigh = Color(0xFFEBE5DA),
-    surfaceContainerHighest = Color(0xFFE5DFD3),
-    inverseSurface = Color(0xFF32302C),
-    inverseOnSurface = Color(0xFFF5F0E7),
-    inversePrimary = Color(0xFFAFC5FF),
+    primary = Color(0xFF1B3358),
+    onPrimary = Color(0xFFF8F2E4),
+    primaryContainer = Color(0xFFCBD8E6),
+    onPrimaryContainer = Color(0xFF0E1F3A),
+    secondary = Color(0xFF4A5A70),
+    onSecondary = Color(0xFFF8F2E4),
+    secondaryContainer = Color(0xFFD9DED8),
+    onSecondaryContainer = Color(0xFF1A2536),
+    tertiary = Color(0xFFC23B22),
+    onTertiary = Color(0xFFFFF8EE),
+    tertiaryContainer = Color(0xFFF6D5C8),
+    onTertiaryContainer = Color(0xFF4A1206),
+    error = Color(0xFF8E2433),
+    onError = Color(0xFFFFF8EE),
+    errorContainer = Color(0xFFF1D3D2),
+    onErrorContainer = Color(0xFF3D0A12),
+    background = Color(0xFFF4EDDD),
+    onBackground = Color(0xFF1E1A16),
+    surface = Color(0xFFF4EDDD),
+    onSurface = Color(0xFF1E1A16),
+    surfaceVariant = Color(0xFFE6DCC5),
+    onSurfaceVariant = Color(0xFF554C3E),
+    outline = Color(0xFF8A7E69),
+    outlineVariant = Color(0xFFCFC3A8),
+    surfaceContainerLowest = Color(0xFFFCF8EE),
+    surfaceContainerLow = Color(0xFFF8F2E4),
+    surfaceContainer = Color(0xFFEFE7D4),
+    surfaceContainerHigh = Color(0xFFE8DFC9),
+    surfaceContainerHighest = Color(0xFFE0D6BE),
+    inverseSurface = Color(0xFF1B2A44),
+    inverseOnSurface = Color(0xFFF4EDDD),
+    inversePrimary = Color(0xFFA9C3E6),
+    scrim = Color(0xFF0A101C),
 )
 
 private val Dark = darkColorScheme(
-    primary = Color(0xFFAFC5FF),
-    onPrimary = Color(0xFF0D2A66),
-    primaryContainer = Color(0xFF263B6E),
-    onPrimaryContainer = Color(0xFFDAE2FF),
-    secondary = Color(0xFFBDC6DC),
-    onSecondary = Color(0xFF273046),
-    secondaryContainer = Color(0xFF3D465A),
-    onSecondaryContainer = Color(0xFFD9E2F8),
-    tertiary = Color(0xFFFFB4A3),
-    onTertiary = Color(0xFF621004),
-    tertiaryContainer = Color(0xFF5E2A20),
-    onTertiaryContainer = Color(0xFFFFDAD2),
-    error = Color(0xFFF2B8B5),
-    onError = Color(0xFF601410),
-    errorContainer = Color(0xFF4F2422),
-    onErrorContainer = Color(0xFFF9DEDC),
-    background = Color(0xFF131416),
-    onBackground = Color(0xFFE6E2DA),
-    surface = Color(0xFF131416),
-    onSurface = Color(0xFFE6E2DA),
-    surfaceVariant = Color(0xFF44464C),
-    onSurfaceVariant = Color(0xFFC6C2B8),
-    outline = Color(0xFF908C82),
-    outlineVariant = Color(0xFF44464C),
-    surfaceContainerLowest = Color(0xFF0E0F10),
-    surfaceContainerLow = Color(0xFF1A1B1E),
-    surfaceContainer = Color(0xFF1F2023),
-    surfaceContainerHigh = Color(0xFF292A2E),
-    surfaceContainerHighest = Color(0xFF343539),
-    inverseSurface = Color(0xFFE6E2DA),
-    inverseOnSurface = Color(0xFF32302C),
-    inversePrimary = Color(0xFF22407A),
+    primary = Color(0xFFA9C3E6),
+    onPrimary = Color(0xFF0D2242),
+    primaryContainer = Color(0xFF26406B),
+    onPrimaryContainer = Color(0xFFD7E3F5),
+    secondary = Color(0xFFB5C0D2),
+    onSecondary = Color(0xFF1F2B40),
+    secondaryContainer = Color(0xFF334260),
+    onSecondaryContainer = Color(0xFFD5DEEE),
+    tertiary = Color(0xFFF27B63),
+    onTertiary = Color(0xFF4A0E04),
+    tertiaryContainer = Color(0xFF6A2A1D),
+    onTertiaryContainer = Color(0xFFFFD9CF),
+    error = Color(0xFFF2A7AE),
+    onError = Color(0xFF4F0F1A),
+    errorContainer = Color(0xFF5A1F29),
+    onErrorContainer = Color(0xFFFFD9DC),
+    background = Color(0xFF0E1524),
+    onBackground = Color(0xFFEDE4D0),
+    surface = Color(0xFF0E1524),
+    onSurface = Color(0xFFEDE4D0),
+    surfaceVariant = Color(0xFF2A3650),
+    onSurfaceVariant = Color(0xFFB9B09B),
+    outline = Color(0xFF7F8798),
+    outlineVariant = Color(0xFF33405A),
+    surfaceContainerLowest = Color(0xFF0A101C),
+    surfaceContainerLow = Color(0xFF131C2E),
+    surfaceContainer = Color(0xFF172238),
+    surfaceContainerHigh = Color(0xFF1E2B45),
+    surfaceContainerHighest = Color(0xFF273654),
+    inverseSurface = Color(0xFFEDE4D0),
+    inverseOnSurface = Color(0xFF1B2A44),
+    inversePrimary = Color(0xFF1B3358),
+    scrim = Color(0xFF05080F),
 )
+
+/** 和風元件用的顏色：藍染的布條、紙片、朱印、金。 */
+@Immutable
+data class WafuColors(
+    /** 藍染的布（每頁最上面的橫條、最下面的分頁列）。 */
+    val band: Color,
+    /** 布上的字。 */
+    val onBand: Color,
+    /** 布上紋樣的線。 */
+    val bandLine: Color,
+    /** 布上的紙片（狀態、方向切換等小元件的底）。 */
+    val chip: Color,
+    val onChip: Color,
+    /** 紙上紋樣的線（很淡）。 */
+    val paperLine: Color,
+    /** 朱印、題箋。 */
+    val seal: Color,
+    val onSeal: Color,
+    /** 金（山吹色）的點綴。 */
+    val gold: Color,
+    /** 紙卡片的框線。 */
+    val ink: Color,
+)
+
+private val LightWafu = WafuColors(
+    band = Color(0xFF1B3358),
+    onBand = Color(0xFFF4EDDD),
+    bandLine = Color(0x24F4EDDD),
+    chip = Color(0xFFFCF8EE),
+    onChip = Color(0xFF1E1A16),
+    paperLine = Color(0x121B3358),
+    seal = Color(0xFFC23B22),
+    onSeal = Color(0xFFFFF8EE),
+    gold = Color(0xFFB8860B),
+    ink = Color(0xFF3A332A),
+)
+
+private val DarkWafu = WafuColors(
+    band = Color(0xFF16233D),
+    onBand = Color(0xFFEDE4D0),
+    bandLine = Color(0x1FA9C3E6),
+    chip = Color(0xFF273654),
+    onChip = Color(0xFFEDE4D0),
+    paperLine = Color(0x14A9C3E6),
+    seal = Color(0xFFE0553B),
+    onSeal = Color(0xFFFFF8EE),
+    gold = Color(0xFFE9B85B),
+    ink = Color(0xFF8E9AB2),
+)
+
+private val LocalWafu = staticCompositionLocalOf { LightWafu }
+
+/** 目前主題的和風配色。 */
+val wafu: WafuColors
+    @Composable @ReadOnlyComposable get() = LocalWafu.current
 
 /** 「現在在做什麼」的顏色：進行中（朱）、忙碌（山吹）、完成（松葉）。 */
 @Immutable
@@ -115,29 +178,29 @@ data class StateColors(
 )
 
 private val LightState = StateColors(
-    live = Color(0xFFC8361F),
-    onLive = Color.White,
-    liveContainer = Color(0xFFFFDAD2),
-    onLiveContainer = Color(0xFF3F0700),
-    busy = Color(0xFF8A5300),
-    busyContainer = Color(0xFFFFDDB0),
-    onBusyContainer = Color(0xFF2C1700),
-    ok = Color(0xFF1E6B4A),
-    okContainer = Color(0xFFC9EFD9),
-    onOkContainer = Color(0xFF002114),
+    live = Color(0xFFC23B22),
+    onLive = Color(0xFFFFF8EE),
+    liveContainer = Color(0xFFF6D5C8),
+    onLiveContainer = Color(0xFF4A1206),
+    busy = Color(0xFF8A6200),
+    busyContainer = Color(0xFFF4E0AE),
+    onBusyContainer = Color(0xFF2E2000),
+    ok = Color(0xFF2F6B45),
+    okContainer = Color(0xFFCFE6CF),
+    onOkContainer = Color(0xFF0A2613),
 )
 
 private val DarkState = StateColors(
-    live = Color(0xFFFF8A70),
+    live = Color(0xFFF27B63),
     onLive = Color(0xFF4A0E04),
-    liveContainer = Color(0xFF5E2A20),
-    onLiveContainer = Color(0xFFFFDAD2),
-    busy = Color(0xFFFFB95C),
-    busyContainer = Color(0xFF5C3A00),
-    onBusyContainer = Color(0xFFFFDDB0),
-    ok = Color(0xFF8AD6AE),
-    okContainer = Color(0xFF0B5136),
-    onOkContainer = Color(0xFFC9EFD9),
+    liveContainer = Color(0xFF6A2A1D),
+    onLiveContainer = Color(0xFFFFD9CF),
+    busy = Color(0xFFF0BE5A),
+    busyContainer = Color(0xFF5A4208),
+    onBusyContainer = Color(0xFFFBE5B0),
+    ok = Color(0xFF9BD3A0),
+    okContainer = Color(0xFF1F4A2C),
+    onOkContainer = Color(0xFFCFEBD0),
 )
 
 private val LocalStateColors = staticCompositionLocalOf { LightState }
@@ -151,20 +214,34 @@ val stateColors: StateColors
 val isAppDark: Boolean
     @Composable @ReadOnlyComposable get() = LocalDarkTheme.current
 
+// 和風的東西多半是方正的：紙片、木牌、印章。圓角只留一點點
 private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(2.dp),
+    small = RoundedCornerShape(4.dp),
+    medium = RoundedCornerShape(6.dp),
+    large = RoundedCornerShape(8.dp),
+    extraLarge = RoundedCornerShape(14.dp),
+)
+
+/** 明體（只含介面用得到的字，見 scripts/subset-fonts.py；缺的字會用系統字型）。 */
+val Mincho = FontFamily(
+    Font(R.font.noto_serif_tc_bold, FontWeight.Bold),
+    Font(R.font.noto_serif_tc_black, FontWeight.Black),
 )
 
 private val AppTypography = Typography().let { t ->
+    fun TextStyle.mincho(weight: FontWeight = FontWeight.Bold) =
+        copy(fontFamily = Mincho, fontWeight = weight, letterSpacing = 0.5.sp)
     t.copy(
-        headlineSmall = t.headlineSmall.copy(fontWeight = FontWeight.Bold),
-        titleLarge = t.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-        titleMedium = t.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-        titleSmall = t.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        displayLarge = t.displayLarge.mincho(FontWeight.Black),
+        displayMedium = t.displayMedium.mincho(FontWeight.Black),
+        displaySmall = t.displaySmall.mincho(FontWeight.Black),
+        headlineLarge = t.headlineLarge.mincho(FontWeight.Black),
+        headlineMedium = t.headlineMedium.mincho(FontWeight.Black),
+        headlineSmall = t.headlineSmall.mincho(FontWeight.Black),
+        titleLarge = t.titleLarge.mincho(),
+        titleMedium = t.titleMedium.mincho(),
+        titleSmall = t.titleSmall.mincho(),
         labelLarge = t.labelLarge.copy(fontWeight = FontWeight.SemiBold),
     )
 }
@@ -178,6 +255,7 @@ fun JpTranslatorTheme(mode: ThemeMode = ThemeMode.SYSTEM, content: @Composable (
     }
     CompositionLocalProvider(
         LocalStateColors provides if (dark) DarkState else LightState,
+        LocalWafu provides if (dark) DarkWafu else LightWafu,
         LocalDarkTheme provides dark,
     ) {
         MaterialTheme(
@@ -199,7 +277,11 @@ private val JA_LOCALE = LocaleList("ja-JP")
 private val ZH_LOCALE = LocaleList("zh-TW")
 
 /**
- * 中日文共用很多漢字，但字形不同（例如「直」「骨」）。指定語系，日文才會用日文字形顯示。
+ * 原文、譯文用的字：中日文共用很多漢字，但字形不同（例如「直」「骨」），指定語系，日文才會用日文字形顯示。
+ * 一律用系統的黑體——明體只含介面用得到的字，拿來顯示任意內容會缺字。
  */
 fun TextStyle.forLang(lang: Lang): TextStyle =
-    copy(localeList = if (lang == Lang.JA) JA_LOCALE else ZH_LOCALE)
+    copy(localeList = if (lang == Lang.JA) JA_LOCALE else ZH_LOCALE, fontFamily = FontFamily.Default, letterSpacing = 0.sp)
+
+/** 任意內容（模型輸出、錯誤訊息）用黑體顯示，避免明體缺字。 */
+fun TextStyle.plain(): TextStyle = copy(fontFamily = FontFamily.Default, letterSpacing = 0.sp)

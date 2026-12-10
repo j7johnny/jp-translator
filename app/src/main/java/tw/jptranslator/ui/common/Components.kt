@@ -77,6 +77,29 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.ripple
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import tw.jptranslator.ui.theme.Band
+import tw.jptranslator.ui.theme.Seal
+import tw.jptranslator.ui.theme.SectionTitle
+import tw.jptranslator.ui.theme.TitlePlate
+import tw.jptranslator.ui.theme.asanoha
+import tw.jptranslator.ui.theme.paper
+import tw.jptranslator.ui.theme.plain
+import tw.jptranslator.ui.theme.pressScale
+import tw.jptranslator.ui.theme.seigaiha
+import tw.jptranslator.ui.theme.stampIn
+import tw.jptranslator.ui.theme.wafu
+import tw.jptranslator.ui.theme.washi
 import tw.jptranslator.ui.theme.forLang
 import tw.jptranslator.ui.theme.langColor
 import tw.jptranslator.ui.theme.stateColors
@@ -118,7 +141,7 @@ fun BigTextDialog(
     val angle by animateFloatAsState(if (flipped) 180f else 0f, label = "flip")
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().padding(20.dp)) {
+            Column(Modifier.fillMaxSize().washi().asanoha(wafu.paperLine, 56.dp).padding(20.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "關閉") }
                     Row {
@@ -165,27 +188,29 @@ fun LevelMeter(level: Float, modifier: Modifier = Modifier, color: Color = Mater
     val v by animateFloatAsState((level * 8f).coerceIn(0.05f, 1f), label = "level")
     Box(
         modifier
-            .height(6.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .height(5.dp)
+            .clip(RoundedCornerShape(1.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
     ) {
-        Box(Modifier.fillMaxWidth(v).height(6.dp).clip(CircleShape).background(color))
+        Box(Modifier.fillMaxWidth(v).height(5.dp).background(color))
     }
 }
 
-/** 可點的小標籤。 */
+/** 可點的小標籤（像一張小紙籤）：選到的染成藍色。 */
 @Composable
 fun Pill(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
-    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(4.dp)
+    val bg by animateColorAsState(if (selected) scheme.primary else scheme.surfaceContainerLowest, label = "pill")
     Text(
         text,
         modifier
-            .clip(RoundedCornerShape(50))
+            .clip(shape)
             .background(bg)
+            .border(1.dp, if (selected) scheme.primary else scheme.outlineVariant, shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
-        color = fg,
+        color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
         style = MaterialTheme.typography.labelLarge,
     )
 }
@@ -219,15 +244,16 @@ fun StatePill(kind: StateKind, text: String, modifier: Modifier = Modifier, onIm
     val scheme = MaterialTheme.colorScheme
     val accent = when (kind) {
         StateKind.IDLE -> if (onImage) Color.White else scheme.onSurfaceVariant
-        StateKind.LIVE -> if (onImage) Color(0xFFFF8A70) else sc.live
+        StateKind.LIVE -> if (onImage) Color(0xFFFF8A70) else sc.onLive
         StateKind.BUSY -> if (onImage) Color(0xFFFFC870) else sc.busy
         StateKind.DONE -> if (onImage) Color(0xFF8AD6AE) else sc.ok
         StateKind.ERROR -> if (onImage) Color(0xFFFFB4AB) else scheme.error
     }
     val bg = when {
-        onImage -> Color.Black.copy(alpha = 0.72f)
-        kind == StateKind.IDLE -> scheme.surfaceContainerHigh
-        kind == StateKind.LIVE -> sc.liveContainer
+        onImage -> Color(0xFF0A101C).copy(alpha = 0.78f)
+        kind == StateKind.IDLE -> scheme.surfaceContainerLowest
+        // 進行中：整塊朱色，像蓋上去的印
+        kind == StateKind.LIVE -> sc.live
         kind == StateKind.BUSY -> sc.busyContainer
         kind == StateKind.DONE -> sc.okContainer
         else -> scheme.errorContainer
@@ -235,28 +261,37 @@ fun StatePill(kind: StateKind, text: String, modifier: Modifier = Modifier, onIm
     val fg = when {
         onImage -> Color.White
         kind == StateKind.IDLE -> scheme.onSurfaceVariant
-        kind == StateKind.LIVE -> sc.onLiveContainer
+        kind == StateKind.LIVE -> sc.onLive
         kind == StateKind.BUSY -> sc.onBusyContainer
         kind == StateKind.DONE -> sc.onOkContainer
         else -> scheme.onErrorContainer
     }
+    val shape = RoundedCornerShape(4.dp)
     Row(
         modifier
-            // 一行時是膠囊形，文字換成兩行時是圓角方塊
-            .clip(RoundedCornerShape(18.dp))
+            // 變成「進行中」時像蓋章一樣落下來
+            .then(if (kind == StateKind.LIVE) Modifier.stampIn(kind) else Modifier)
+            .clip(shape)
             .background(bg)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .then(if (kind == StateKind.IDLE && !onImage) Modifier.border(1.dp, scheme.outlineVariant, shape) else Modifier)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         when (kind) {
-            StateKind.IDLE -> Box(Modifier.size(8.dp).clip(CircleShape).background(accent.copy(alpha = 0.6f)))
+            StateKind.IDLE -> Box(Modifier.size(7.dp).rotate(45f).background(accent.copy(alpha = 0.6f)))
             StateKind.LIVE -> PulsingDot(accent)
             StateKind.BUSY -> CircularProgressIndicator(Modifier.size(14.dp), color = accent, strokeWidth = 2.dp)
             StateKind.DONE -> Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = accent)
             StateKind.ERROR -> Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = accent)
         }
         Spacer(Modifier.width(8.dp))
-        Text(text, color = fg, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            text,
+            color = fg,
+            style = MaterialTheme.typography.labelLarge.let { if (kind == StateKind.LIVE) it.copy(fontWeight = FontWeight.Bold) else it },
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -275,7 +310,7 @@ fun PulsingDot(color: Color, modifier: Modifier = Modifier) {
 
 // ── 選擇用的元件 ──────────────────────────────────────────────────
 
-/** 二選一（或少數幾個選項）的切換條，選到的那格會填滿主色。 */
+/** 二選一（或少數幾個選項）的切換條，選到的那格染成藍色。 */
 @Composable
 fun <T> SegmentedChoice(
     options: List<Pair<T, String>>,
@@ -284,24 +319,29 @@ fun <T> SegmentedChoice(
     modifier: Modifier = Modifier,
     fill: Boolean = false,
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val outer = RoundedCornerShape(6.dp)
+    val inner = RoundedCornerShape(4.dp)
     Row(
         modifier
-            .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .clip(outer)
+            .background(scheme.surfaceContainerLowest)
+            .border(1.dp, scheme.outlineVariant, outer)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         for ((value, label) in options) {
             val on = value == selected
+            val bg by animateColorAsState(if (on) scheme.primary else Color.Transparent, label = "segment")
             Text(
                 label,
                 (if (fill) Modifier.weight(1f) else Modifier)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .clip(inner)
+                    .background(bg)
                     .clickable(role = Role.RadioButton) { onSelect(value) }
                     // 平均分配寬度時，文字可以用到整格
                     .padding(horizontal = if (fill) 4.dp else 18.dp, vertical = 9.dp),
-                color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (on) scheme.onPrimary else scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelLarge,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -311,7 +351,7 @@ fun <T> SegmentedChoice(
     }
 }
 
-/** 可以選取的大卡片（圖示、標題、一兩行說明），用在「選一種方式」的地方。 */
+/** 可以選取的大卡片（圖示、標題、一兩行說明），用在「選一種方式」的地方。選到的那張右上角蓋一個朱印。 */
 @Composable
 fun ChoiceCard(
     icon: ImageVector,
@@ -322,15 +362,12 @@ fun ChoiceCard(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.large
+    val shape = RoundedCornerShape(6.dp)
     Column(
         modifier
             .clip(shape)
-            .background(if (selected) scheme.primaryContainer else scheme.surfaceContainerLow)
-            .border(
-                BorderStroke(if (selected) 2.dp else 1.dp, if (selected) scheme.primary else scheme.outlineVariant),
-                shape,
-            )
+            .background(if (selected) scheme.surfaceContainerLowest else scheme.surfaceContainerLow)
+            .border(BorderStroke(if (selected) 2.dp else 1.dp, if (selected) scheme.primary else scheme.outlineVariant), shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(14.dp),
     ) {
@@ -341,21 +378,25 @@ fun ChoiceCard(
                 title,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
-                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                color = scheme.onSurface,
                 maxLines = 1,
             )
-            if (selected) Icon(Icons.Outlined.CheckCircle, "已選取", Modifier.size(20.dp), tint = scheme.primary)
+            if (selected) {
+                Seal(
+                    "選",
+                    Modifier.stampIn().semantics { contentDescription = "已選取" },
+                    filled = true,
+                    tilt = -6f,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            body,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-        )
+        Text(body, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
     }
 }
 
-/** 每頁最主要的那顆大按鈕：開始時是主色，執行中變成朱色的「停止」。 */
+/** 每頁最主要的那顆大按鈕：一塊藍染的布；執行中變成朱色的「停止」。 */
 @Composable
 fun BigActionButton(
     text: String,
@@ -366,65 +407,107 @@ fun BigActionButton(
     enabled: Boolean = true,
 ) {
     val sc = stateColors
-    Button(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().height(60.dp),
-        enabled = enabled,
-        shape = RoundedCornerShape(20.dp),
-        colors = if (running) {
-            ButtonDefaults.buttonColors(containerColor = sc.live, contentColor = sc.onLive)
-        } else {
-            ButtonDefaults.buttonColors()
+    val w = wafu
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val source = remember { MutableInteractionSource() }
+    val ground by animateColorAsState(
+        when {
+            !enabled -> scheme.onSurface.copy(alpha = 0.12f).compositeOver(scheme.surface)
+            running -> sc.live
+            else -> w.band
         },
+        label = "action",
+    )
+    val content = when {
+        !enabled -> scheme.onSurface.copy(alpha = 0.38f)
+        running -> sc.onLive
+        else -> w.onBand
+    }
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .pressScale(source)
+            .clip(shape)
+            .seigaiha(line = if (enabled) w.onBand.copy(alpha = 0.10f) else Color.Transparent, ground = ground, radius = 18.dp)
+            .border(1.dp, w.gold.copy(alpha = if (enabled && !running) 0.55f else 0f), shape)
+            .clickable(interactionSource = source, indication = ripple(color = content), enabled = enabled, role = Role.Button) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(if (running) Icons.Outlined.Stop else icon, null, Modifier.size(24.dp))
+        Icon(if (running) Icons.Outlined.Stop else icon, null, Modifier.size(24.dp), tint = content)
         Spacer(Modifier.width(10.dp))
-        Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(text, style = MaterialTheme.typography.titleMedium, color = content)
     }
 }
 
-/** 翻譯方向：點一下就對調（日→中 ⇄ 中→日）。 */
+/** 翻譯方向：點一下就對調（日→中 ⇄ 中→日）。像布條上的一張紙籤。 */
 @Composable
 fun DirectionSwitch(source: Lang, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val target = source.other
+    val w = wafu
+    val shape = RoundedCornerShape(4.dp)
+    val turn by animateFloatAsState(if (source == Lang.JA) 0f else 180f, label = "swap")
     Row(
         modifier
-            .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clip(shape)
+            .background(w.chip)
             .clickable(role = Role.Button, onClick = onToggle)
             .semantics { contentDescription = "翻譯方向：${source.label}翻成${target.label}，點一下對調" }
-            .padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(source.short, color = langColor(source), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(" → ", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
-        Text(target.short, color = langColor(target), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(source.short, color = langColor(source), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
+        Text(" → ", color = w.onChip.copy(alpha = 0.6f), style = MaterialTheme.typography.titleMedium.plain())
+        Text(target.short, color = langColor(target), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
         Spacer(Modifier.width(6.dp))
-        Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(20.dp).rotate(turn), tint = w.onChip.copy(alpha = 0.6f))
     }
 }
 
 /**
- * 每頁最上面那一列：左邊是引擎狀態（點了可以快速切換），右邊放這一頁自己的按鈕。
+ * 每頁最上面那一條藍染的布：左邊是朱色的直書頁名和引擎狀態（點了可以快速切換），右邊放這一頁自己的按鈕。
  * [engineNotice]：還沒有任何可用的翻譯引擎時，在下面多一張提醒（設定分頁本身就在管模型，不用顯示）。
  */
 @Composable
 fun ScreenHeader(
+    title: String,
     modifier: Modifier = Modifier,
     engineNotice: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp).heightIn(min = 44.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // 狀態列可以用到右邊按鈕以外的全部寬度（載入中的說明比較長）
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { EngineStatusBar() }
-            trailing()
+        Band(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    // 布條一路鋪到狀態列後面
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TitlePlate(title)
+                // 狀態可以用到右邊按鈕以外的全部寬度（載入中的說明比較長）
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { EngineStatusBar() }
+                trailing()
+            }
         }
-        if (engineNotice) EngineMissingNotice(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp))
+        if (engineNotice) EngineMissingNotice(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp))
+    }
+}
+
+/** 布條上的圓形圖示按鈕（紙色的圖示）。 */
+@Composable
+fun BandIconButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(onClick = onClick, modifier = modifier.size(40.dp)) {
+        Icon(icon, description, tint = wafu.onBand)
     }
 }
 
@@ -438,15 +521,19 @@ fun NoticeCard(
     onAction: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(6.dp)
     Row(
         modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
+            .clip(shape)
             .background(scheme.errorContainer)
-            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+            .border(1.dp, scheme.error.copy(alpha = 0.35f), shape)
+            // 左邊一條臙脂色的粗線
+            .drawBehind { drawRect(scheme.error, size = Size(4.dp.toPx(), size.height)) }
+            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.WarningAmber, null, tint = scheme.onErrorContainer)
+        Icon(Icons.Outlined.WarningAmber, null, tint = scheme.error)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             if (title != null) {
@@ -468,15 +555,16 @@ fun NoticeCard(
 @Composable
 fun TipCard(text: String, actionLabel: String, onAction: () -> Unit, modifier: Modifier = Modifier, title: String? = null) {
     val scheme = MaterialTheme.colorScheme
+    val gold = wafu.gold
     Row(
         modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .background(scheme.surfaceContainerLow)
-            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            .paper()
+            .drawBehind { drawRect(gold, size = Size(4.dp.toPx(), size.height)) }
+            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.TipsAndUpdates, null, Modifier.size(22.dp), tint = scheme.primary)
+        Icon(Icons.Outlined.TipsAndUpdates, null, Modifier.size(22.dp), tint = gold)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             if (title != null) Text(title, style = MaterialTheme.typography.titleSmall)
@@ -489,10 +577,9 @@ fun TipCard(text: String, actionLabel: String, onAction: () -> Unit, modifier: M
 /** 小標題（卡片外面的分組名稱）。 */
 @Composable
 fun GroupLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        modifier.padding(start = 4.dp),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    SectionTitle(text, modifier.padding(start = 2.dp))
 }
+
+/** 頁面的底：生成色的和紙，帶一點纖維。 */
+@Composable
+fun Modifier.pageGround(): Modifier = background(MaterialTheme.colorScheme.background).washi()

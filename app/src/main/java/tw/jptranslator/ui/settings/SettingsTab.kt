@@ -25,7 +25,7 @@ enum class SettingsPage(val label: String) {
 fun SettingsTab(page: SettingsPage, onPage: (SettingsPage) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         // 換模型後馬上看得到「切換中／載入中／已就緒」
-        ScreenHeader(engineNotice = false)
+        ScreenHeader("設定", engineNotice = false)
         SegmentedChoice(
             SettingsPage.entries.map { it to it.label },
             page,

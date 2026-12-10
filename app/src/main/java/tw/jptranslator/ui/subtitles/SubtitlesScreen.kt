@@ -206,7 +206,7 @@ fun SubtitlesScreen(autoStart: Boolean = false, onAutoStartConsumed: () -> Unit 
     }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader()
+        ScreenHeader("字幕")
 
         LazyColumn(
             state = listState,

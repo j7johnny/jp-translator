@@ -27,6 +27,7 @@ import tw.jptranslator.engine.llm.LlmConfig
 import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.ocr.OcrEngine
+import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
@@ -68,6 +69,7 @@ class AppGraph(val app: Application) {
     }
     val cloud = CloudService()
     val translator = TranslationService(app, settings, models, llm, cloud, openCC)
+    val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
     val asr = AsrEngine(models, settings, openCC, CloudAsr())
     val speech = SpeechPipeline(app.assets, asr)
     val ocr = OcrEngine()

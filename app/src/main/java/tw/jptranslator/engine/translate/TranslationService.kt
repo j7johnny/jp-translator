@@ -15,6 +15,7 @@ import tw.jptranslator.engine.cloud.CloudException
 import tw.jptranslator.engine.cloud.CloudService
 import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.engine.llm.LlmModel
+import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
@@ -157,6 +158,27 @@ class TranslationService(
         return Translation(out, "本地・${spec.name}", local = true)
     }
 
+    /**
+     * 用目前選的本地模型測速：[threads] 條執行緒、同時翻 [parallel] 句，把幾句固定的日文各翻一遍。
+     */
+    suspend fun benchmark(threads: Int, parallel: Int): LlmPerf {
+        val spec = localModel() ?: throw TranslateException("還沒有下載本地翻譯模型")
+        return llm.benchmark(
+            model = LlmModel(models.primaryFile(spec), spec.name),
+            sampling = spec.sampling,
+            threads = threads,
+            parallel = parallel,
+            maxTokens = 64,
+            prompts = BENCH_TEXTS.map { text ->
+                { template ->
+                    Prompts.localPrompt(spec.promptStyle, text, Lang.JA, Lang.ZH, emptyList(), Purpose.SCREEN) { system, user ->
+                        template(system, user)
+                    }
+                }
+            },
+        )
+    }
+
     private suspend fun translateCloud(
         text: String,
         from: Lang,
@@ -174,5 +196,19 @@ class TranslationService(
             throw TranslateException(e.message ?: "雲端翻譯失敗")
         }
         return Translation(finish(raw, to), "雲端・${cfg.label}", local = false)
+    }
+
+    companion object {
+        /** 測速用的句子：招牌、廣播、對話、漫畫台詞，長短都有。 */
+        val BENCH_TEXTS = listOf(
+            "まもなく、3番線に電車が参ります。危ないですから、黄色い線の内側までお下がりください。",
+            "いらっしゃいませ。何名様ですか？",
+            "この先、工事中のため通行止めです。",
+            "お会計は現金のみとなっております。",
+            "すみません、この近くにコンビニはありますか？",
+            "本日は定休日です。またのご来店をお待ちしております。",
+            "お前、本気で言ってるのか？",
+            "逃げろ！ここは俺に任せて先に行け！",
+        )
     }
 }

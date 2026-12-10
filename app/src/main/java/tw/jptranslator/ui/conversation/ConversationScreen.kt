@@ -138,7 +138,7 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        ScreenHeader {
+        ScreenHeader("對話") {
             // 說中文後要不要自動把日文念出來：常用，放在最上面一眼看得到
             FilledTonalIconToggleButton(
                 checked = settings.autoSpeak,
