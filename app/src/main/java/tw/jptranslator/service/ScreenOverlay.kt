@@ -39,7 +39,7 @@ class ScreenOverlayView(context: Context) : View(context) {
     private class Laid(val box: Rect, val layout: StaticLayout, val dy: Float, val ink: TextInk?)
 
     /** 排版結果的快取：按住翻譯時每翻好一塊就會重畫一次，已經排過的不用重排。 */
-    private data class FitKey(val text: String, val width: Int, val height: Int)
+    private data class FitKey(val text: String, val width: Int, val height: Int, val maxSize: Int)
 
     private var fitted: Map<FitKey, StaticLayout> = emptyMap()
 
@@ -73,8 +73,11 @@ class ScreenOverlayView(context: Context) : View(context) {
         val next = HashMap<FitKey, StaticLayout>()
         laid = items.map { item ->
             val w = (item.box.width() - pad * 2).coerceAtLeast(8)
-            val key = FitKey(item.text, w, item.box.height())
-            val layout = fitted[key] ?: fit(item.text, w, item.box.height())
+            // 原文的字有多大：譯文最大就到差不多那麼大（短的譯文不會放得比原文大很多）
+            val original = item.ink?.size ?: 0
+            val maxSize = if (original > 0) (original * ORIGINAL_SIZE_RATIO).toInt() else (MAX_SIZE_DP * dpScale).toInt()
+            val key = FitKey(item.text, w, item.box.height(), maxSize)
+            val layout = fitted[key] ?: fit(item.text, w, item.box.height(), maxSize.toFloat())
             next[key] = layout
             Laid(item.box, layout, ((item.box.height() - layout.height) / 2f).coerceAtLeast(0f), item.ink)
         }
@@ -82,10 +85,10 @@ class ScreenOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** 找出放得進框裡的最大字級（大約和原文一樣大）。 */
-    private fun fit(text: String, width: Int, height: Int): StaticLayout {
+    /** 找出放得進框裡、又不超過 [maxSize] 的最大字級。 */
+    private fun fit(text: String, width: Int, height: Int, maxSize: Float): StaticLayout {
         var lo = 7f * dpScale
-        var hi = (36f * dpScale).coerceAtMost(height.toFloat()).coerceAtLeast(lo)
+        var hi = maxSize.coerceAtMost(height.toFloat()).coerceAtLeast(lo)
         var best = build(text, width, lo)
         repeat(6) {
             val mid = (lo + hi) / 2
@@ -148,6 +151,11 @@ class ScreenOverlayView(context: Context) : View(context) {
     }
 
     private companion object {
+        /** 不知道原文多大時，譯文最大的字級（dp）。 */
+        const val MAX_SIZE_DP = 36f
+
+        /** 原文一行的高度裡，字本身大約佔多少（辨識到的框比字大一點點）。 */
+        const val ORIGINAL_SIZE_RATIO = 0.85f
         val COVER_PX = (ScreenLiveTracker.MASK_MARGIN - 1).toFloat()
         val PAPER_DEFAULT = Color.rgb(253, 250, 242)
         val INK_DEFAULT = Color.rgb(24, 20, 16)

@@ -5,11 +5,11 @@ import kotlin.math.max
 import kotlin.math.pow
 
 /**
- * 一塊字原本的樣子：底色 [background] 和字的顏色 [text]（都是不透明的 ARGB）。
- * 譯文照這兩個顏色畫在原文的位置，看起來就像把原文直接換成中文（和系統「畫圈搜尋」的翻譯一樣），
+ * 一塊字原本的樣子：底色 [background] 和字的顏色 [text]（都是不透明的 ARGB），以及一個字大約多大 [size]（像素，0 = 不知道）。
+ * 譯文照這兩個顏色、差不多的大小畫在原文的位置，看起來就像把原文直接換成中文（和系統「畫圈搜尋」的翻譯一樣），
  * 不用另外框起來。
  */
-data class TextInk(val background: Int, val text: Int) {
+data class TextInk(val background: Int, val text: Int, val size: Int = 0) {
     companion object {
         /** 字和底色至少要有這麼大的對比（WCAG 的對比值），不夠就改用黑字或白字。 */
         private const val MIN_CONTRAST = 3.0
@@ -82,6 +82,15 @@ data class TextInk(val background: Int, val text: Int) {
             }
             if (maxDelta < MIN_INK_DELTA || contrast(fg, bg) < MIN_CONTRAST) fg = readableOn(bg)
             return TextInk(opaque(bg), opaque(fg))
+        }
+
+        /**
+         * 一個字大約多大（像素）：每一行（直排是每一欄）比較窄的那一邊，取中位數。[lines] 是每一行的範圍；
+         * 沒有的話用整塊的範圍（當作只有一行）。
+         */
+        fun glyphSize(lines: List<Box>, block: Box): Int {
+            val sizes = (lines.ifEmpty { listOf(block) }).map { minOf(it.width, it.height) }.filter { it > 0 }.sorted()
+            return if (sizes.isEmpty()) 0 else sizes[sizes.size / 2]
         }
 
         /** 在 [bg] 上看得清楚的黑字或白字。 */

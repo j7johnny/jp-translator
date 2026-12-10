@@ -431,15 +431,41 @@ class VisualCheckTest(private val dark: Boolean) {
         app("7-first-run", "camera")
     }
 
-    /** 浮動按鈕的各種樣子（待命、暫停、找字中、翻譯中、靠左）、拖曳時的目標，和捷徑、快速設定方塊的圖示。 */
+    /** 畫一顆浮動按鈕：[cx]、[cy] 是圓心；靠邊時（[docked]）圓心離螢幕邊 dockDp，有一塊在畫面外面被切掉。 */
+    private fun drawSeal(
+        c: Canvas, screenW: Int, style: tw.jptranslator.service.BubbleStyle, right: Boolean, cy: Float,
+        progress: BubbleProgress = BubbleProgress(), paused: Boolean = false, pressed: Boolean = false, cx: Float? = null,
+    ) {
+        val ctx = rule.activity
+        val density = ctx.resources.displayMetrics.density
+        val v = ScreenBubble.SealView(ctx, density)
+        v.style = style
+        v.paused = paused
+        v.pressedNow = pressed
+        v.setProgress(progress)
+        // 轉圈的動畫停在固定的位置，截圖才會一樣
+        v.spin.cancel()
+        v.phase = 120f
+        val x = cx ?: if (right) screenW - style.dockDp * density else style.dockDp * density
+        v.setEdge(right, if (right) screenW - x else x)
+        val size = (style.windowDp * density).toInt()
+        v.measure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY))
+        v.layout(0, 0, size, size)
+        c.save()
+        c.clipRect(0, 0, screenW, c.height)
+        c.translate(x - size / 2f, cy - size / 2f)
+        v.draw(c)
+        c.restore()
+    }
+
+    /** 浮動按鈕的各種樣子（大小、靠邊的方式、底座、待命、暫停、找字中、翻譯中、拖曳中），和捷徑、快速設定方塊的圖示。 */
     @Test
     fun bubbleAndIcons() {
         if (dark) return
         val ctx = rule.activity
-        val density = ctx.resources.displayMetrics.density
         val bmp = Bitmap.createBitmap(1080, 1560, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        // 像一般 App 的畫面：上半淺色、下半深色，看底座在兩種畫面上都清楚
+        // 像一般 App 的畫面：上半淺色、下半深色，看按鈕在兩種畫面上都清楚
         c.drawColor(Color.rgb(246, 246, 248))
         val line = Paint().apply { color = Color.rgb(214, 216, 222) }
         for (y in 30 until 500 step 44) c.drawRect(60f, y.toFloat(), 1020f, y + 18f, line)
@@ -447,35 +473,24 @@ class VisualCheckTest(private val dark: Boolean) {
         line.color = Color.rgb(70, 74, 86)
         for (y in 550 until 1000 step 44) c.drawRect(60f, y.toFloat(), 1020f, y + 18f, line)
 
-        fun seal(right: Boolean, top: Float, progress: BubbleProgress = BubbleProgress(), paused: Boolean = false, docked: Boolean = true, pressed: Boolean = false, left: Float? = null) {
-            val v = ScreenBubble.SealView(ctx, density)
-            v.onRight = right
-            v.paused = paused
-            v.docked = docked
-            v.pressedNow = pressed
-            v.setProgress(progress)
-            // 轉圈的動畫停在固定的位置，截圖才會一樣
-            v.spin.cancel()
-            v.phase = 120f
-            val size = (ScreenBubble.SealView.WIDTH_DP * density).toInt()
-            v.measure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY))
-            v.layout(0, 0, size, size)
-            c.save()
-            c.translate(left ?: if (right) 1080f - size else 0f, top)
-            v.draw(c)
-            c.restore()
-        }
-        // 淺色畫面：右邊閒著、左邊翻譯中（剩 5 句）；暫停、辨識文字中；拖曳中（離開底座）
-        seal(right = true, top = 30f)
-        seal(right = false, top = 30f, progress = BubbleProgress(done = 3, total = 8))
-        seal(right = true, top = 280f, paused = true)
-        seal(right = false, top = 280f, progress = BubbleProgress(ocr = true))
-        seal(right = true, top = 150f, docked = false, pressed = true, left = 430f)
-        // 深色畫面
-        seal(right = false, top = 550f)
-        seal(right = true, top = 550f, progress = BubbleProgress(done = 6, total = 8))
-        seal(right = false, top = 790f, pressed = true)
-        seal(right = true, top = 790f, docked = false, left = 640f)
+        val std = tw.jptranslator.service.BubbleStyle()
+        val holder = std.copy(tuck = tw.jptranslator.core.BubbleTuck.NONE, holder = true)
+        // 淺色畫面（預設：中、吃進一點、沒有底座）：右邊閒著、左邊翻譯中（剩 5 句）；暫停、辨識文字中；有底座的兩種
+        drawSeal(c, 1080, std, right = true, cy = 90f)
+        drawSeal(c, 1080, std, right = false, cy = 90f, progress = BubbleProgress(done = 3, total = 8))
+        drawSeal(c, 1080, std, right = true, cy = 250f, paused = true)
+        drawSeal(c, 1080, std, right = false, cy = 250f, progress = BubbleProgress(ocr = true))
+        drawSeal(c, 1080, holder, right = true, cy = 420f)
+        drawSeal(c, 1080, std.copy(holder = true), right = false, cy = 420f, progress = BubbleProgress(done = 5, total = 8))
+        drawSeal(c, 1080, std, right = true, cy = 250f, pressed = true, cx = 540f)
+        // 深色畫面：預設、小＋吃進多一點、大＋整顆露出、有底座＋吃進多一點
+        drawSeal(c, 1080, std, right = false, cy = 600f)
+        drawSeal(c, 1080, std, right = true, cy = 600f, progress = BubbleProgress(done = 6, total = 8))
+        drawSeal(c, 1080, std.copy(sealDp = 50f, tuck = tw.jptranslator.core.BubbleTuck.MORE), right = false, cy = 770f)
+        drawSeal(c, 1080, std.copy(sealDp = 70f, tuck = tw.jptranslator.core.BubbleTuck.NONE), right = true, cy = 770f)
+        drawSeal(c, 1080, std.copy(tuck = tw.jptranslator.core.BubbleTuck.MORE, holder = true), right = false, cy = 930f)
+        drawSeal(c, 1080, std, right = true, cy = 930f, pressed = true)
+        drawSeal(c, 1080, std, right = false, cy = 770f, progress = BubbleProgress(ocr = true), cx = 540f)
         var x = 60f
         val icons = listOf(
             R.drawable.ic_shortcut_screen, R.drawable.ic_shortcut_subtitles, R.drawable.ic_shortcut_camera,
@@ -496,7 +511,10 @@ class VisualCheckTest(private val dark: Boolean) {
         File(out, "8-bubble-icons.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    /** 拖曳浮動按鈕時：兩邊會吸過去的底座、下方的 ✕（左：還沒碰到，右：拖到 ✕ 上面）；以及選單。 */
+    /**
+     * 拖曳浮動按鈕時的提示：從右邊往內拉出來（還不夠遠、夠遠了放開就開選單）、拉過中間（會吸到左邊）、
+     * 拖到 ✕ 上面；以及選單。
+     */
     @Test
     fun bubbleDragAndMenu() {
         if (dark) return
@@ -504,10 +522,13 @@ class VisualCheckTest(private val dark: Boolean) {
         val density = ctx.resources.displayMetrics.density
         val w = 1080
         val h = 2340
-        val bmp = Bitmap.createBitmap(w * 3 + 60, h, Bitmap.Config.ARGB_8888)
+        val panels = 5
+        val bmp = Bitmap.createBitmap(w * panels + 30 * (panels - 1), h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.rgb(128, 128, 128))
-        val size = (ScreenBubble.SealView.WIDTH_DP * density).toInt()
+        val style = tw.jptranslator.service.BubbleStyle()
+        val safe = Rect(0, 80, w, h - 130)
+        val closeY = h - 130 - 64 * density
         fun app(left: Float) {
             c.save()
             c.translate(left, 0f)
@@ -519,28 +540,24 @@ class VisualCheckTest(private val dark: Boolean) {
             for (y in 300 until h - 200 step 70) c.drawRect(60f, y.toFloat(), (w - 60 - (y * 7) % 300).toFloat(), y + 26f, line)
             c.restore()
         }
-        fun seal(left: Float, x: Float, y: Float, right: Boolean, docked: Boolean, pressed: Boolean) {
-            val v = ScreenBubble.SealView(ctx, density)
-            v.onRight = right
-            v.docked = docked
-            v.pressedNow = pressed
-            v.measure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY))
-            v.layout(0, 0, size, size)
-            c.save()
-            c.translate(left + x, y)
-            v.draw(c)
-            c.restore()
-        }
-        val safe = Rect(0, 80, w, h - 130)
-        for ((i, hot) in listOf(false, true).withIndex()) {
+        val dockX = w - style.dockDp * density
+        val dockY = 1100f
+        // 每一格：按鈕在哪、拉出來的狀態、要吸到哪一邊、是不是在 ✕ 上面
+        data class Frame(val cx: Float, val cy: Float, val tether: ScreenBubble.DragLayerView.Tether?, val right: Boolean, val hot: Boolean)
+        val frames = listOf(
+            Frame(dockX - 40 * density, dockY + 10f, ScreenBubble.DragLayerView.Tether(dockX, dockY, armed = false), true, false),
+            Frame(dockX - 120 * density, dockY + 60f, ScreenBubble.DragLayerView.Tether(dockX, dockY, armed = true), true, false),
+            Frame(380f, 1400f, null, false, false),
+            Frame(w / 2f, closeY, null, false, true),
+        )
+        for ((i, f) in frames.withIndex()) {
             val left = i * (w + 30f)
             app(left)
-            val sealX = if (hot) w / 2f - size / 2f else 640f
-            val sealY = if (hot) h - 130 - 64 * density - size / 2f else 1100f
             val layer = ScreenBubble.DragLayerView(ctx, density)
+            layer.style = style
             layer.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
             layer.layout(0, 0, w, h)
-            layer.set(safe, sealY + size / 2f, nearRight = sealX + size / 2 > w / 2, closeX = w / 2f, closeY = h - 130 - 64 * density, hot = hot)
+            layer.set(safe, f.cx, f.cy, f.right, f.tether, closeX = w / 2f, closeY = closeY, hot = f.hot)
             c.save()
             c.translate(left, 0f)
             c.clipRect(0, 0, w, h)
@@ -548,24 +565,25 @@ class VisualCheckTest(private val dark: Boolean) {
             c.saveLayerAlpha(0f, 0f, w.toFloat(), h.toFloat(), 204)
             layer.draw(c)
             c.restore()
+            drawSeal(c, w, style, right = f.right, cy = f.cy, pressed = true, cx = f.cx)
             c.restore()
-            seal(left, sealX, sealY, right = true, docked = false, pressed = true)
         }
-        // 選單：坐在右邊底座上的按鈕，往內側甩一下（或長按）叫出來
+        // 選單：靠在右邊的按鈕，拉出來放開（或長按）叫出來
         run {
-            val left = 2 * (w + 30f)
+            val left = 4 * (w + 30f)
             app(left)
-            val sealY = 1250f
             c.save()
             c.translate(left, 0f)
+            c.clipRect(0, 0, w, h)
+            drawSeal(c, w, style, right = true, cy = dockY)
             c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { color = Color.argb(70, 0, 0, 0) })
             val card = ScreenBubble.menuCard(ctx, density, tw.jptranslator.core.ScreenMode.TAP_HOLD) {}
             card.layout(0, 0, card.measuredWidth, card.measuredHeight)
             val gap = 8 * density
-            c.translate(w - size - gap - card.measuredWidth, (sealY + size / 2f - card.measuredHeight / 2f))
+            val sealR = style.windowDp * density / 2f
+            c.translate(dockX - sealR - gap - card.measuredWidth, dockY - card.measuredHeight / 2f)
             card.draw(c)
             c.restore()
-            seal(left, (w - size).toFloat(), sealY, right = true, docked = true, pressed = false)
         }
         File(out, "8b-bubble-drag-menu.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -584,22 +602,25 @@ class VisualCheckTest(private val dark: Boolean) {
         val c = Canvas(screen)
         c.drawColor(Color.WHITE)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT }
-        val boxes = ArrayList<Pair<Rect, String>>()
+        class Found(val box: Rect, val lines: List<Rect>, val translation: String)
+        val boxes = ArrayList<Found>()
         fun write(lines: List<String>, x: Float, y: Float, size: Float, color: Int, translation: String) {
             text.textSize = size
             text.color = color
             val all = Rect()
+            val each = ArrayList<Rect>()
             lines.forEachIndexed { i, s ->
                 val by = y + i * size * 1.35f
                 c.drawText(s, x, by, text)
                 val r = Rect()
                 text.getTextBounds(s, 0, s.length, r)
                 r.offset(x.toInt(), by.toInt())
+                // 文字辨識找到的框比字大一點點
+                each += Rect(r).apply { inset(-4, -4) }
                 if (i == 0) all.set(r) else all.union(r)
             }
-            // 文字辨識找到的框比字大一點點
             all.inset(-4, -4)
-            boxes += all to translation
+            boxes += Found(all, each, translation)
         }
         // 上方的標題列（深底白字）
         c.drawRect(0f, 0f, w.toFloat(), 170f, Paint().apply { color = Color.rgb(31, 42, 68) })
@@ -608,7 +629,8 @@ class VisualCheckTest(private val dark: Boolean) {
         val bubble = Paint(Paint.ANTI_ALIAS_FLAG)
         bubble.color = Color.rgb(236, 236, 236)
         c.drawRoundRect(40f, 220f, 800f, 420f, 36f, 36f, bubble)
-        write(listOf("明日の朝9時に駅で", "待ち合わせしましょう"), 76f, 300f, 46f, Color.rgb(20, 20, 20), "明天早上9點在車站碰面吧")
+        // 兩行的原文、譯文比較短：字不會放得比原文大
+        write(listOf("明日の朝9時に駅で", "待ち合わせしましょう"), 76f, 300f, 46f, Color.rgb(20, 20, 20), "明早9點車站見")
         bubble.color = Color.rgb(141, 224, 138)
         c.drawRoundRect(420f, 460f, 1040f, 580f, 36f, 36f, bubble)
         write(listOf("了解です！楽しみ！"), 456f, 538f, 46f, Color.rgb(20, 20, 20), "了解！好期待！")
@@ -624,17 +646,18 @@ class VisualCheckTest(private val dark: Boolean) {
         write(listOf("ここから先は立入禁止です"), 150f, 1250f, 56f, Color.WHITE, "前方禁止進入")
 
         // 和服務裡一樣：框外面一圈當底色、框裡的筆畫當字色
-        fun inkOf(r: Rect): tw.jptranslator.engine.vision.TextInk? {
-            val box = tw.jptranslator.engine.vision.Box(r.left, r.top, r.right, r.bottom)
+        fun Rect.toBox() = tw.jptranslator.engine.vision.Box(left, top, right, bottom)
+        fun inkOf(f: Found): tw.jptranslator.engine.vision.TextInk? {
+            val box = f.box.toBox()
             val region = box.inflate(6).clip(w, h)
             val px = IntArray(region.width * region.height)
             screen.getPixels(px, 0, region.width, region.left, region.top, region.width, region.height)
             return tw.jptranslator.engine.vision.TextInk.sample(
                 px, region.width,
                 tw.jptranslator.engine.vision.Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top),
-            )
+            )?.copy(size = tw.jptranslator.engine.vision.TextInk.glyphSize(f.lines.map { it.toBox() }, box))
         }
-        val items = boxes.map { (r, t) -> tw.jptranslator.service.OverlayItem(r, t, inkOf(r)) }
+        val items = boxes.map { f -> tw.jptranslator.service.OverlayItem(f.box, f.translation, inkOf(f)) }
 
         val outBmp = Bitmap.createBitmap(w * 3 + 60, h, Bitmap.Config.ARGB_8888)
         val o = Canvas(outBmp)

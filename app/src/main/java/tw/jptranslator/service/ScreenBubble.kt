@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -21,6 +20,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -28,17 +28,23 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import tw.jptranslator.R
+import tw.jptranslator.core.BubbleTuck
 import tw.jptranslator.core.ScreenMode
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * 浮動按鈕上顯示的進度：正在辨識文字（[ocr]），或這一輪要翻 [total] 句、翻好了 [done] 句。
@@ -50,14 +56,47 @@ data class BubbleProgress(val ocr: Boolean = false, val done: Int = 0, val total
 }
 
 /**
- * 螢幕翻譯的浮動按鈕（浮在其他 App 上面）：一顆朱印「譯」，平常坐在螢幕左邊或右邊的底座上。
+ * 浮動按鈕的樣子（設定裡可以調）：圓圈的直徑 [sealDp]（含外圈的進度）、靠邊時吃進螢幕邊多少 [tuck]、
+ * 靠邊時要不要畫底座 [holder]。
+ */
+data class BubbleStyle(val sealDp: Float = 60f, val tuck: BubbleTuck = BubbleTuck.SOME, val holder: Boolean = false) {
+    val radiusDp: Float get() = sealDp / 2f
+
+    /** 圓圈外面留的空間：有底座時底座比圓圈大一圈。 */
+    val marginDp: Float get() = if (holder) HOLDER_EXTRA_DP + 1f else 2f
+
+    /** 按鈕視窗的邊長。 */
+    val windowDp: Float get() = sealDp + marginDp * 2f
+
+    /** 靠邊時圓心離螢幕邊多遠：整顆露出時視窗剛好貼著邊；吃進去時比半徑還近，有一小塊在螢幕外面。 */
+    val dockDp: Float get() = when (tuck) {
+        BubbleTuck.NONE -> radiusDp + marginDp
+        BubbleTuck.SOME -> radiusDp * 0.6f
+        BubbleTuck.MORE -> radiusDp * 0.4f
+    }
+
+    /** 中間朱色那一塊的半徑（外面一圈留給進度）。 */
+    val discDp: Float get() = radiusDp - 6f
+
+    companion object {
+        /** 底座比圓圈大多少。 */
+        const val HOLDER_EXTRA_DP = 4f
+    }
+}
+
+/**
+ * 螢幕翻譯的浮動按鈕（浮在其他 App 上面）：一顆朱印「譯」，平常靠在螢幕左邊或右邊、一小塊吃進螢幕邊裡。
  *
- * - 點一下 → [onTap]（即時翻譯：暫停／繼續；點一下翻譯：翻目前的畫面，再點一下清掉）。
+ * - 點一下 → [onTap]（即時翻譯：暫停／繼續；點一下翻譯：翻目前的畫面，再點一下收起來）。
  * - 按住（按住翻譯、點一下＋按住）→ [onHoldStart]，放開 → [onHoldEnd]。
- * - 叫出選單（換翻譯方式、結束）：往畫面內側甩一下；即時、點一下翻譯時也可以長按。
- * - 拖曳：移動位置；拖曳時兩邊出現可以停靠的底座，放開會吸到比較近的那一邊；下方出現 ✕，拖到上面就結束。
+ * - 叫出選單（換翻譯方式、結束）：從邊上往畫面內側拉出來再放開（拉的時候後面有一條跟著拉長的底座）；
+ *   即時、點一下翻譯時也可以長按。
+ * - 拖曳：移動位置，放開會吸到比較近的那一邊（拉過畫面中間，另一邊會顯示它要吸過去的位置）；
+ *   下方出現 ✕，拖到上面就結束。
  * - [onPress]：手指一碰到按鈕就呼叫（點一下＋按住時，先把上一次點一下的譯文收掉）。
- * - 外圈是進度：轉圈＝正在辨識文字；一圈慢慢填滿＝這一輪翻好幾句了，旁邊的小數字是還剩幾句。閒著時沒有外圈。
+ * - 外圈是進度：轉圈＝正在辨識文字；慢慢填滿＝這一輪翻好幾句了，旁邊的小數字是還剩幾句。閒著時沒有外圈。
+ *
+ * 按鈕的範圍不讓系統的「返回」手勢用：從螢幕邊往內拉，本來就是返回的手勢，不排除的話系統會把手指搶走。
  */
 @SuppressLint("ClickableViewAccessibility")
 class ScreenBubble(
@@ -79,11 +118,16 @@ class ScreenBubble(
     private var paused = false
     private var attached = false
 
-    /** 按鈕吸在右邊（進度的小數字就放在朝畫面裡面的那一邊）。 */
+    /** 按鈕靠在右邊。 */
     private var onRight = true
     private var snap: ValueAnimator? = null
 
-    /** 目前按鈕在螢幕上的位置（辨識文字時要避開它）。可以從任何執行緒讀。 */
+    private var style = BubbleStyle()
+
+    /** 按鈕視窗的邊長（正方形）。 */
+    private val size: Int get() = (style.windowDp * density).roundToInt()
+
+    /** 目前按鈕在螢幕上的位置（辨識文字時要避開它；吃進螢幕邊的那一小塊不算）。可以從任何執行緒讀。 */
     @Volatile
     var bounds: Rect = Rect()
         private set
@@ -111,10 +155,12 @@ class ScreenBubble(
     private val seal = SealView(context, density)
 
     private val params = WindowManager.LayoutParams(
-        dp(SealView.WIDTH_DP),
-        dp(SealView.HEIGHT_DP),
+        size,
+        size,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        // 靠邊時有一小塊在螢幕外面
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT,
     ).apply {
         gravity = Gravity.TOP or Gravity.START
@@ -123,7 +169,7 @@ class ScreenBubble(
         fitInsetsTypes = 0
     }
 
-    // ── 拖曳時的提示（兩邊的底座、下方的 ✕）：放在按鈕底下的一層，平常隱藏 ──
+    // ── 拖曳時的提示（拉長的底座、要吸過去的位置、下方的 ✕）：放在按鈕底下的一層，平常隱藏 ──
 
     private val layer = DragLayerView(context, density).apply { visibility = View.INVISIBLE }
     private var layerAttached = false
@@ -168,13 +214,12 @@ class ScreenBubble(
 
     fun show(): Boolean {
         if (attached) return true
+        params.width = size
+        params.height = size
         val safe = safeArea()
-        // 預設吸在右邊、中間偏下，單手按得到
+        // 預設靠在右邊、中間偏下，單手按得到
         onRight = true
-        params.x = edgeX(safe, true)
-        params.y = safe.top + (safe.height() * 0.55f).toInt()
-        seal.docked = true
-        seal.holderAlpha = 1f
+        moveTo(edgeX(safe, true), safe.top + (safe.height() * 0.55f).toInt())
         refresh()
         seal.setOnTouchListener(Gestures())
         // 提示層先加，按鈕才會在它上面
@@ -184,29 +229,33 @@ class ScreenBubble(
         return attached
     }
 
+    /** 拖曳時的狀態。 */
+    private enum class Pull {
+        /** 一般的移動（上下移、拉到另一邊）。 */
+        NONE,
+
+        /** 從邊上往內拉，還不夠遠：放開就彈回去。 */
+        PULLING,
+
+        /** 拉得夠遠了：放開就打開選單。 */
+        ARMED,
+    }
+
     /** 手指在按鈕上的各種動作。 */
     private inner class Gestures : View.OnTouchListener {
         private var downX = 0f
         private var downY = 0f
-        private var downAt = 0L
         private var startX = 0
         private var startY = 0
         private var down = false
         private var dragging = false
-        private var dragAt = 0L
-
-        /** 按下時已經坐在底座上（甩一下才會叫出選單）。 */
-        private var dockedAtDown = false
 
         /** 這次按下時的模式：按著的途中模式被切換，這次手勢仍照按下時的模式收尾。 */
         private var gestureMode = ScreenMode.LIVE
         private var holding = false
         private var menuOpened = false
-
-        /** 最近幾個點（時間、x），算甩的速度。 */
-        private val times = LongArray(SAMPLES)
-        private val xs = FloatArray(SAMPLES)
-        private var samples = 0
+        private var pull = Pull.NONE
+        private var towardRight = true
 
         private val longPress = Runnable {
             if (down && !dragging) {
@@ -226,22 +275,21 @@ class ScreenBubble(
         override fun onTouch(v: View, e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    // 還在吸過去的途中就又按下去：直接吸到底，從底座上開始
-                    snap?.end()
+                    // 還在吸過去的途中就又按下去：直接吸到底，從邊上開始。
+                    // 動畫已經結束的話不能再呼叫 end()：那會把上一次的動畫重播一次，按鈕會跳回舊的位置
+                    if (snap?.isRunning == true) snap?.end()
                     dismissMenu()
                     downX = e.rawX
                     downY = e.rawY
-                    downAt = e.eventTime
                     startX = params.x
                     startY = params.y
                     down = true
                     dragging = false
                     holding = false
                     menuOpened = false
-                    dockedAtDown = seal.docked
+                    pull = Pull.NONE
+                    towardRight = onRight
                     gestureMode = mode
-                    samples = 0
-                    addSample(e)
                     setPressed(true)
                     onPress()
                     when (gestureMode) {
@@ -257,7 +305,6 @@ class ScreenBubble(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!down || menuOpened) return true
-                    addSample(e)
                     val dx = e.rawX - downX
                     val dy = e.rawY - downY
                     // 按住翻譯時手指難免會抖，要拖得比較遠才算是想移動按鈕
@@ -266,18 +313,15 @@ class ScreenBubble(
                         dragging = true
                         this@ScreenBubble.dragging = true
                         updateBusy()
-                        dragAt = SystemClock.uptimeMillis()
                         cancelPending()
                         if (holding) {
                             holding = false
                             onHoldEnd()
                         }
-                        setDocked(false)
                     }
                     if (dragging) {
                         moveTo(startX + dx.toInt(), startY + dy.toInt())
-                        // 很快甩一下的話不用顯示提示，免得閃一下
-                        if (SystemClock.uptimeMillis() - dragAt > SHOW_LAYER_AFTER_MS) showLayer(e.rawX, e.rawY)
+                        updatePull(e.rawX, e.rawY)
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -286,19 +330,20 @@ class ScreenBubble(
                     cancelPending()
                     setPressed(false)
                     this@ScreenBubble.dragging = false
+                    // 被系統取消（例如系統的手勢搶走了手指）時，什麼都不做，回到邊上
                     val up = e.actionMasked == MotionEvent.ACTION_UP
-                    if (up) addSample(e)
                     when {
                         dragging -> {
                             val close = up && hotClose
-                            val flick = up && dockedAtDown && isInwardFlick(e)
+                            val open = up && !close && pull == Pull.ARMED
                             hideLayer()
                             when {
                                 close -> onClose()
-                                flick -> {
-                                    snapToEdge(animate = true, keepSide = true)
+                                open -> {
+                                    // 像橡皮筋一樣彈回原本的位置，選單從旁邊出來
+                                    springBack(startY)
                                     seal.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                                    showMenu()
+                                    showMenu(startY)
                                 }
                                 else -> snapToEdge(animate = true)
                             }
@@ -320,77 +365,101 @@ class ScreenBubble(
             handler.removeCallbacks(holdStart)
         }
 
-        private fun addSample(e: MotionEvent) {
-            val i = samples % SAMPLES
-            // 用事件發生的時間（不是處理的時間），速度才準
-            times[i] = e.eventTime
-            xs[i] = e.rawX
-            samples++
-        }
-
-        /** 從底座往畫面內側很快地甩了一下（不是慢慢拖）。 */
-        private fun isInwardFlick(e: MotionEvent): Boolean {
-            val now = e.eventTime
-            if (now - downAt > FLICK_MAX_MS) return false
-            val inward = if (onRight) downX - e.rawX else e.rawX - downX
-            if (inward < dp(FLICK_MIN_DP) || inward < abs(e.rawY - downY) * 1.2f) return false
-            // 很快地甩到另一邊去：是要換邊，不是叫選單
-            if (inward > dp(FLICK_MAX_DP)) return false
-            // 最近一小段時間的速度（每毫秒幾 dp）
-            val n = min(samples, SAMPLES)
-            var oldest = (samples - 1) % SAMPLES
-            for (k in 1 until n) {
-                val i = (samples - 1 - k) % SAMPLES
-                if (now - times[i] > VELOCITY_WINDOW_MS) break
-                oldest = i
+        /** 拖曳中：判斷是在「往內拉出來」還是一般的移動，並畫出對應的提示。 */
+        private fun updatePull(rawX: Float, rawY: Float) {
+            val safe = safeArea()
+            val half = size / 2f
+            val cx = params.x + half
+            val cy = params.y + half
+            val right = cx > (safe.left + safe.right) / 2f
+            val anchorX = dockCenterX(safe, onRight)
+            val anchorY = startY + half
+            // 從原本那一邊往內拉了多遠、上下偏了多少
+            val inward = if (onRight) anchorX - cx else cx - anchorX
+            val sideways = abs(cy - anchorY)
+            val next = when {
+                // 拉過畫面中間：放開會吸到另一邊，不是要開選單
+                right != onRight -> Pull.NONE
+                // 大致是橫著往內拉（斜的不超過 45 度）
+                inward > dp(PULL_START_DP) && sideways <= inward -> if (inward >= dp(PULL_DP)) Pull.ARMED else Pull.PULLING
+                else -> Pull.NONE
             }
-            val last = (samples - 1) % SAMPLES
-            val dt = (times[last] - times[oldest]).coerceAtLeast(1)
-            val v = (xs[last] - xs[oldest]) / dt / density * (if (onRight) -1 else 1)
-            return v >= FLICK_DP_PER_MS
+            if ((next == Pull.ARMED && pull != Pull.ARMED) || right != towardRight) {
+                seal.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+            pull = next
+            towardRight = right
+            showLayer(
+                safe, rawX, rawY, cx, cy, right,
+                if (next == Pull.NONE) null else DragLayerView.Tether(anchorX, anchorY, armed = next == Pull.ARMED),
+            )
         }
     }
 
-    private fun edgeX(safe: Rect, right: Boolean): Int =
-        if (right) safe.right - dp(SealView.WIDTH_DP) else safe.left
+    /** 靠在左邊或右邊時按鈕中心的 x（離螢幕邊 [BubbleStyle.dockDp]）。 */
+    private fun dockCenterX(safe: Rect, right: Boolean): Float =
+        if (right) safe.right - dp(style.dockDp) else safe.left + dp(style.dockDp)
+
+    /** 換大小、靠邊的方式、要不要底座（設定一改就套用）。 */
+    fun setStyle(value: BubbleStyle) {
+        if (value == style) return
+        style = value
+        seal.style = value
+        layer.style = value
+        params.width = size
+        params.height = size
+        if (menu != null) dismissMenu()
+        // 照新的大小重新靠邊（還在原本那一邊、原本的高度）
+        if (attached) snapToEdge(animate = false, keepSide = true) else moveTo(params.x, params.y)
+    }
+
+    private fun edgeX(safe: Rect, right: Boolean): Int = (dockCenterX(safe, right) - size / 2f).roundToInt()
 
     private fun moveTo(x: Int, y: Int) {
         val safe = safeArea()
-        val w = dp(SealView.WIDTH_DP)
-        val h = dp(SealView.HEIGHT_DP)
-        params.x = x.coerceIn(safe.left, (safe.right - w).coerceAtLeast(safe.left))
-        params.y = y.coerceIn(safe.top, (safe.bottom - h).coerceAtLeast(safe.top))
+        val minX = edgeX(safe, false)
+        params.x = x.coerceIn(minX, edgeX(safe, true).coerceAtLeast(minX))
+        params.y = y.coerceIn(safe.top, (safe.bottom - size).coerceAtLeast(safe.top))
         if (attached) runCatching { wm.updateViewLayout(seal, params) }
+        // 按鈕離哪一邊的螢幕邊比較近、多近：吃進螢幕邊時，外圈的進度只畫看得到的那一段
+        val cx = params.x + size / 2f
+        val right = cx > (safe.left + safe.right) / 2f
+        seal.setEdge(right, if (right) safe.right - cx else cx - safe.left)
         updateBounds()
     }
 
-    /** 吸到比較近的左邊或右邊的底座。[keepSide] 時留在原本那一邊（螢幕旋轉、甩一下叫出選單）。 */
+    /** 吸到比較近的左邊或右邊。[keepSide] 時留在原本那一邊（螢幕旋轉）。 */
     private fun snapToEdge(animate: Boolean, keepSide: Boolean = false) {
-        snap?.cancel()
         val safe = safeArea()
-        val w = dp(SealView.WIDTH_DP)
-        if (!keepSide) onRight = params.x + w / 2 > (safe.left + safe.right) / 2
+        if (!keepSide) onRight = params.x + size / 2 > (safe.left + safe.right) / 2
         refresh()
-        val toX = edgeX(safe, onRight)
+        animateTo(edgeX(safe, onRight), params.y, animate, SNAP_MS, DecelerateInterpolator())
+    }
+
+    /** 拉出來放開：彈回原本靠邊的位置（[y] 是按下時的高度）。 */
+    private fun springBack(y: Int) {
+        animateTo(edgeX(safeArea(), onRight), y, animate = true, SPRING_MS, OvershootInterpolator(1.2f))
+    }
+
+    private fun animateTo(toX: Int, toY: Int, animate: Boolean, duration: Long, interpolator: android.animation.TimeInterpolator) {
+        snap?.cancel()
+        snap = null
         if (!animate || !attached) {
-            moveTo(toX, params.y)
-            setDocked(true, animate = false)
+            moveTo(toX, toY)
             updateBusy()
             return
         }
         val fromX = params.x
-        snap = ValueAnimator.ofInt(fromX, toX).apply {
-            duration = SNAP_MS
-            interpolator = DecelerateInterpolator()
+        val fromY = params.y
+        snap = ValueAnimator.ofFloat(0f, 1f).apply {
+            this.duration = duration
+            this.interpolator = interpolator
             addUpdateListener {
-                moveTo(it.animatedValue as Int, params.y)
-                // 快到底座時底座浮出來
-                if (it.animatedFraction > 0.6f) setDocked(true)
+                val f = it.animatedValue as Float
+                moveTo((fromX + (toX - fromX) * f).roundToInt(), (fromY + (toY - fromY) * f).roundToInt())
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
-                    // 被取消（又按下去）時也會走到這裡
-                    setDocked(true)
                     updateBusy()
                 }
             })
@@ -399,30 +468,15 @@ class ScreenBubble(
         updateBusy()
     }
 
-    /** 坐在底座上（[docked]）時畫出底座，拖曳時收起來。 */
-    private fun setDocked(docked: Boolean, animate: Boolean = true) {
-        if (seal.docked == docked) return
-        seal.docked = docked
-        if (!docked || !animate) {
-            seal.holderAlpha = if (docked) 1f else 0f
-            seal.invalidate()
-            return
-        }
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = HOLDER_FADE_MS
-            addUpdateListener {
-                seal.holderAlpha = it.animatedValue as Float
-                seal.invalidate()
-            }
-            start()
-        }
-    }
-
     private fun updateBounds() {
-        bounds = Rect(params.x, params.y, params.x + dp(SealView.WIDTH_DP), params.y + dp(SealView.HEIGHT_DP))
+        // 吃進螢幕邊外面的那一塊不算
+        val screen = wm.maximumWindowMetrics.bounds
+        bounds = Rect(params.x, params.y, params.x + size, params.y + size).apply {
+            if (!intersect(0, 0, screen.width(), screen.height())) setEmpty()
+        }
     }
 
-    /** 螢幕旋轉後：還吸在原本那一邊，而且在畫面裡。 */
+    /** 螢幕旋轉後：還靠在原本那一邊，而且在畫面裡。 */
     fun keepOnScreen() {
         if (attached) snapToEdge(animate = false, keepSide = true)
         if (menu != null) dismissMenu()
@@ -430,21 +484,18 @@ class ScreenBubble(
 
     // ── 拖曳時的提示 ──
 
-    private fun showLayer(rawX: Float, rawY: Float) {
+    private fun showLayer(safe: Rect, rawX: Float, rawY: Float, cx: Float, cy: Float, right: Boolean, tether: DragLayerView.Tether?) {
         if (!layerAttached) return
-        val safe = safeArea()
         val nav = runCatching {
             wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
         }.getOrDefault(0)
-        val cy = params.y + dp(SealView.HEIGHT_DP) / 2f
-        val nearRight = params.x + dp(SealView.WIDTH_DP) / 2 > (safe.left + safe.right) / 2
         val screen = wm.maximumWindowMetrics.bounds
         val closeX = screen.width() / 2f
         val closeY = screen.height() - nav - dp(64f)
         val hot = hypot(rawX - closeX, rawY - closeY) < dp(HOVER_DP)
         if (hot && !hotClose) seal.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         hotClose = hot
-        layer.set(safe, cy, nearRight, closeX, closeY, hot)
+        layer.set(safe, cx, cy, right, tether, closeX, closeY, hot)
         layer.visibility = View.VISIBLE
         updateBusy()
     }
@@ -457,8 +508,11 @@ class ScreenBubble(
 
     // ── 選單 ──
 
-    /** 在按鈕旁邊（朝畫面內側）叫出選單：換翻譯方式、結束。 */
-    fun showMenu() {
+    /**
+     * 在按鈕旁邊（朝畫面內側）叫出選單：換翻譯方式、結束。[dockY] 是按鈕靠邊時的高度（拉出來放開時，按鈕正在彈回去）。
+     * 點選單外面、或用系統的「返回」都會收起來（不會變成底下的 App 返回上一頁）。
+     */
+    fun showMenu(dockY: Int = params.y) {
         if (menu != null || !attached) return
         val safe = safeArea()
         val screen = wm.maximumWindowMetrics.bounds
@@ -468,17 +522,13 @@ class ScreenBubble(
             dismissMenu()
             if (choice == null) onClose() else if (choice != mode) onModeChosen(choice)
         }
-        val scrim = object : FrameLayout(context) {
-            override fun onTouchEvent(event: MotionEvent): Boolean {
-                // 點選單外面：收起來
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) dismissMenu()
-                return true
-            }
-        }.apply { setBackgroundColor(Color.argb(70, 0, 0, 0)) }
+        val scrim = MenuScrim(context) { dismissMenu() }.apply { setBackgroundColor(Color.argb(70, 0, 0, 0)) }
         val w = card.measuredWidth
         val h = card.measuredHeight
-        val x = if (onRight) params.x - w - gap else params.x + dp(SealView.WIDTH_DP) + gap
-        val cy = params.y + dp(SealView.HEIGHT_DP) / 2
+        val sealR = size / 2
+        val dock = dockCenterX(safe, onRight).roundToInt()
+        val x = if (onRight) dock - sealR - gap - w else dock + sealR + gap
+        val cy = dockY + size / 2
         val y = (cy - h / 2).coerceIn(safe.top + gap, (safe.bottom - h - gap).coerceAtLeast(safe.top + gap))
         scrim.addView(card, FrameLayout.LayoutParams(w, h).apply {
             leftMargin = x.coerceIn(gap, (screen.width() - w - gap).coerceAtLeast(gap))
@@ -488,8 +538,8 @@ class ScreenBubble(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            // 選單開著時接收按鍵（系統的「返回」用來收起選單）
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -498,6 +548,7 @@ class ScreenBubble(
         }
         if (runCatching { wm.addView(scrim, p) }.isFailure) return
         menu = scrim
+        scrim.requestFocus()
         updateBusy()
         card.alpha = 0f
         card.translationX = dp(if (onRight) 16f else -16f)
@@ -509,6 +560,44 @@ class ScreenBubble(
         menu = null
         runCatching { wm.removeView(m) }
         updateBusy()
+    }
+
+    /** 選單後面暗下來的那一層：點它、或按系統的「返回」就收起選單。 */
+    @SuppressLint("ViewConstructor")
+    private class MenuScrim(context: Context, private val onDismiss: () -> Unit) : FrameLayout(context) {
+        private var back: OnBackInvokedCallback? = null
+
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) onDismiss()
+            return true
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) onDismiss()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            // 系統改用新的返回方式（預測返回）時，「返回」不會變成按鍵，改從這裡收到
+            back = OnBackInvokedCallback { onDismiss() }.also { cb ->
+                runCatching { findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb) }
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            back?.let { cb -> runCatching { findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(cb) } }
+            back = null
+            super.onDetachedFromWindow()
+        }
     }
 
     private fun setPressed(pressed: Boolean) {
@@ -536,9 +625,12 @@ class ScreenBubble(
     private fun refresh() {
         val pausedNow = paused && mode == ScreenMode.LIVE
         seal.paused = pausedNow
-        seal.onRight = onRight
         seal.alpha = if (seal.pressedNow) 1f else ALPHA_IDLE
-        val more = "往畫面內側甩一下可以換翻譯方式或結束；拖曳可以移動"
+        val more = if (mode.holds) {
+            "從邊上往畫面內側拉出來再放開，可以換翻譯方式或結束；拖曳可以移動"
+        } else {
+            "長按、或從邊上往畫面內側拉出來再放開，可以換翻譯方式或結束；拖曳可以移動"
+        }
         seal.contentDescription = when (mode) {
             ScreenMode.LIVE -> if (pausedNow) "即時翻譯已暫停，點一下繼續。$more" else "即時翻譯中，點一下暫停。$more"
             ScreenMode.TAP -> "點一下翻譯目前的畫面，再點一下收起譯文。$more"
@@ -565,8 +657,9 @@ class ScreenBubble(
     }
 
     /**
-     * 按鈕本體：一顆朱印「譯」，外面一圈進度；坐在螢幕邊上時，後面有一個貼著邊的底座（[docked]）。
-     * 轉圈＝辨識文字中；一圈慢慢填滿＝翻好幾句了（還在翻時有一小段亮光繞著跑，表示有在動）；
+     * 按鈕本體：一顆朱印「譯」，外面一圈進度。靠邊時有一小塊在螢幕外面（[setEdge]），
+     * 這時外圈的進度只用看得到的那一段：從上面的切口沿著朝畫面內側的那半圈，畫到下面的切口。
+     * 轉圈（來回掃）＝辨識文字中；慢慢填滿＝翻好幾句了（還在翻時有一小段亮光在跑，表示有在動）；
      * 小圓裡的數字＝還剩幾句。
      */
     internal class SealView(context: Context, private val density: Float) : View(context) {
@@ -575,12 +668,17 @@ class ScreenBubble(
         var paused = false
         var pressedNow = false
 
-        /** 吸在右邊：底座貼右邊，剩幾句的小數字放在左上（朝畫面裡面）。 */
-        var onRight = true
+        var style = BubbleStyle()
+            set(value) {
+                field = value
+                invalidate()
+            }
 
-        /** 坐在底座上；[holderAlpha] 是底座浮出來的程度（0～1）。 */
-        var docked = true
-        var holderAlpha = 1f
+        /** 離哪一邊的螢幕邊比較近（剩幾句的小數字放在另一側，朝畫面裡面）、圓心離那個邊多遠（px）。 */
+        internal var edgeRight = true
+            private set
+        internal var edgeGap = Float.MAX_VALUE
+            private set
 
         private var progress = BubbleProgress()
         internal var phase = 0f
@@ -651,19 +749,36 @@ class ScreenBubble(
             invalidate()
         }
 
+        fun setEdge(right: Boolean, gap: Float) {
+            if (right == edgeRight && gap == edgeGap) return
+            edgeRight = right
+            edgeGap = gap
+            invalidate()
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            // 從螢幕邊往內拉按鈕，正是系統「返回」的手勢：按鈕這一塊不讓系統搶
+            systemGestureExclusionRects = listOf(Rect(0, 0, width, height))
+        }
+
         override fun onDetachedFromWindow() {
             spin.cancel()
             super.onDetachedFromWindow()
         }
 
         override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
             val cy = height / 2f
-            val fromEdge = px(EDGE_GAP_DP + SEAL_DP / 2f)
-            val cx = if (onRight) width - fromEdge else fromEdge
-            val ringR = px(SEAL_DP / 2f) - px(RING_DP) / 2f - px(1f)
+            val ringR = px(style.radiusDp) - px(RING_DP) / 2f - px(1f)
             val r = ringR - px(RING_DP) / 2f - px(1.5f)
+            val k = style.sealDp / 60f
 
-            if (docked && holderAlpha > 0f) drawHolder(canvas, cx, cy)
+            // 底座：靠到邊上時才浮出來（離靠邊的位置越近越明顯）
+            if (style.holder) {
+                val a = (1f - (edgeGap - px(style.dockDp)) / px(16f)).coerceIn(0f, 1f)
+                if (a > 0f) drawHolder(canvas, cx, cy, a)
+            }
 
             fill.color = when {
                 pressedNow -> COLOR_PRESSED
@@ -674,44 +789,67 @@ class ScreenBubble(
             canvas.drawCircle(cx, cy, r - px(1f), border)
 
             val label = if (paused) "暫停" else "譯"
-            text.textSize = if (paused) px(13f) else px(21f)
+            text.textSize = if (paused) px(13f * k) else px(21f * k)
             canvas.drawText(label, cx, cy - (text.descent() + text.ascent()) / 2f, text)
 
             val p = progress
             if (paused || p.idle) return
             arc.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
             canvas.drawCircle(cx, cy, ringR, track)
+            val span = visibleArc(ringR)
             if (p.ocr) {
-                // 辨識文字中：一段弧一直轉
-                canvas.drawArc(arc, phase - 90f, 100f, false, ring)
+                if (span.full) {
+                    // 辨識文字中：一段弧一直轉
+                    canvas.drawArc(arc, phase - 90f, 100f, false, ring)
+                } else {
+                    // 有一段在螢幕外面：在看得到的那段來回掃
+                    val t = phase / 360f
+                    val tri = if (t < 0.5f) t * 2f else 2f - t * 2f
+                    canvas.drawArc(arc, span.start + span.dir * tri * (span.sweep - 100f), span.dir * 100f, false, ring)
+                }
             } else if (p.total > 0) {
-                // 翻好的比例填滿一圈；剩下的那段有一小段亮光繞著跑，表示還在翻
-                val sweep = 360f * p.done / p.total
-                if (sweep > 0f) canvas.drawArc(arc, -90f, sweep, false, ring)
-                val rest = 360f - sweep
-                if (rest > 24f) canvas.drawArc(arc, -90f + sweep + (phase / 360f) * (rest - 18f), 18f, false, comet)
+                // 翻好的比例填滿；剩下的那段有一小段亮光在跑，表示還在翻
+                val done = span.sweep * p.done / p.total
+                if (done > 0f) canvas.drawArc(arc, span.start, span.dir * done, false, ring)
+                val rest = span.sweep - done
+                if (rest > 24f) {
+                    canvas.drawArc(arc, span.start + span.dir * (done + (phase / 360f) * (rest - 18f)), span.dir * 18f, false, comet)
+                }
                 drawBadge(canvas, cx, cy, ringR, p.remaining)
             }
         }
 
-        /** 底座：貼著螢幕邊、把按鈕包起來的半圓（像印章的座）。 */
-        private fun drawHolder(canvas: Canvas, cx: Float, cy: Float) {
-            val hr = px(HOLDER_R_DP)
+        /** 外圈看得到的那一段：從 [start] 度往 [dir] 的方向畫 [sweep] 度。 */
+        private class Span(val start: Float, val dir: Float, val sweep: Float, val full: Boolean)
+
+        private fun visibleArc(ringR: Float): Span {
+            val g = edgeGap - px(1f)
+            if (g >= ringR) return Span(-90f, 1f, 360f, true)
+            // 圓圈超出螢幕邊的那段：以靠邊的方向為中心、左右各 hidden 度
+            val hidden = Math.toDegrees(acos((g / ringR).coerceIn(-1f, 1f).toDouble())).toFloat()
+            val sweep = 360f - 2f * hidden
+            // 從上面的切口開始，沿著朝畫面內側的那半圈往下畫
+            return if (edgeRight) Span(-hidden, -1f, sweep, false) else Span(180f + hidden, 1f, sweep, false)
+        }
+
+        /** 底座：貼著螢幕邊、把按鈕包起來的半圓（像印章的座），朝畫面內側描一圈細細的金邊。 */
+        private fun drawHolder(canvas: Canvas, cx: Float, cy: Float, a: Float) {
+            val hr = px(style.radiusDp + BubbleStyle.HOLDER_EXTRA_DP)
+            val edge = if (edgeRight) width.toFloat() else 0f
             holderPath.reset()
             holderPath.addCircle(cx, cy, hr, Path.Direction.CW)
-            if (onRight) holderPath.addRect(cx, cy - hr, width.toFloat(), cy + hr, Path.Direction.CW)
-            else holderPath.addRect(0f, cy - hr, cx, cy + hr, Path.Direction.CW)
+            if (edgeRight) holderPath.addRect(cx, cy - hr, edge, cy + hr, Path.Direction.CW)
+            else holderPath.addRect(edge, cy - hr, cx, cy + hr, Path.Direction.CW)
             holder.color = COLOR_INK
-            holder.alpha = (HOLDER_ALPHA * holderAlpha).toInt()
+            holder.alpha = (225 * a).toInt()
             canvas.drawPath(holderPath, holder)
-            // 朝畫面內側的半圓描一圈細細的金邊
             holderRim.color = COLOR_GOLD
-            holderRim.alpha = (150 * holderAlpha).toInt()
-            arc.set(cx - hr + px(0.6f), cy - hr + px(0.6f), cx + hr - px(0.6f), cy + hr - px(0.6f))
-            canvas.drawArc(arc, if (onRight) 90f else -90f, 180f, false, holderRim)
-            val edge = if (onRight) width.toFloat() else 0f
-            canvas.drawLine(cx, cy - hr + px(0.6f), edge, cy - hr + px(0.6f), holderRim)
-            canvas.drawLine(cx, cy + hr - px(0.6f), edge, cy + hr - px(0.6f), holderRim)
+            holderRim.alpha = (150 * a).toInt()
+            val inset = px(0.6f)
+            arc.set(cx - hr + inset, cy - hr + inset, cx + hr - inset, cy + hr - inset)
+            canvas.drawArc(arc, if (edgeRight) 90f else -90f, 180f, false, holderRim)
+            canvas.drawLine(cx, cy - hr + inset, edge, cy - hr + inset, holderRim)
+            canvas.drawLine(cx, cy + hr - inset, edge, cy + hr - inset, holderRim)
         }
 
         private fun drawBadge(canvas: Canvas, cx: Float, cy: Float, ringR: Float, n: Int) {
@@ -719,7 +857,7 @@ class ScreenBubble(
             val br = px(8.5f)
             // 外圈朝畫面內側、偏上的位置
             val d = ringR * 0.72f
-            val bx = if (onRight) cx - d else cx + d
+            val bx = if (edgeRight) cx - d else cx + d
             val by = cy - d
             canvas.drawCircle(bx, by, br, badgeFill)
             canvas.drawCircle(bx, by, br, badgeRim)
@@ -727,42 +865,40 @@ class ScreenBubble(
             canvas.drawText(s, bx, by - (badgeText.descent() + badgeText.ascent()) / 2f, badgeText)
         }
 
-        companion object {
-            /** 按鈕（含外圈）的直徑。 */
-            const val SEAL_DP = 60f
-
-            /** 按鈕離螢幕邊多遠、底座比按鈕大一圈多少。 */
-            const val EDGE_GAP_DP = 6f
-            const val HOLDER_R_DP = 33f
-
-            /** 整個視窗（含底座）的大小。 */
-            const val WIDTH_DP = 72
-            const val HEIGHT_DP = 72
-            private const val HOLDER_ALPHA = 225
-        }
     }
 
     /**
-     * 拖曳時的提示（整個螢幕，不接收觸控）：左右兩邊會吸過去的底座（比較近的那一邊比較明顯），
-     * 下方中間的 ✕（拖到上面就結束；靠近時變大、變朱色）。
+     * 拖曳時的提示（整個螢幕，不接收觸控）：
+     * - 從邊上往內拉（[Tether]）：原本靠邊的地方長出一條跟著拉長的底座，拉夠遠變金邊，放開就打開選單；
+     * - 一般的移動：要吸過去的那一邊、按鈕放開後會停的位置；
+     * - 下方中間的 ✕（拖到上面就結束；靠近時變大、變朱色）。
      */
     internal class DragLayerView(context: Context, private val density: Float) : View(context) {
         private fun px(v: Float) = v * density
 
+        /** 從 [anchorX]、[anchorY]（原本靠邊時按鈕的中心）拉出來；[armed]：拉得夠遠了，放開就打開選單。 */
+        data class Tether(val anchorX: Float, val anchorY: Float, val armed: Boolean)
+
+        var style = BubbleStyle()
+
         private var safe = Rect()
+        private var cx = 0f
         private var cy = 0f
-        private var nearRight = true
+        private var dockRight = true
+        private var tether: Tether? = null
         private var closeX = 0f
         private var closeY = 0f
         private var hot = false
         private val loc = IntArray(2)
         private val path = Path()
-        private val ghostFill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val ghostLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val rimPath = Path()
+        private val oval = RectF()
+        private val inkFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_INK }
+        private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = px(1.5f)
+            strokeCap = Paint.Cap.ROUND
         }
-        private val dash = DashPathEffect(floatArrayOf(px(5f), px(4f)), 0f)
+        private val slot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_GOLD }
         private val shade = Paint()
         private val closeFill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val closeRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -784,11 +920,16 @@ class ScreenBubble(
             setShadowLayer(px(2f), 0f, px(1f), Color.BLACK)
         }
 
-        /** [cy]：按鈕中心的高度；[nearRight]：放開會吸到右邊。座標都是整個螢幕的座標。 */
-        fun set(safe: Rect, cy: Float, nearRight: Boolean, closeX: Float, closeY: Float, hot: Boolean) {
+        /**
+         * [cx]、[cy]：按鈕中心；[dockRight]：放開會吸到右邊；[tether] 不是 null 時是在往內拉。
+         * 座標都是整個螢幕的座標。
+         */
+        fun set(safe: Rect, cx: Float, cy: Float, dockRight: Boolean, tether: Tether?, closeX: Float, closeY: Float, hot: Boolean) {
             this.safe = safe
+            this.cx = cx
             this.cy = cy
-            this.nearRight = nearRight
+            this.dockRight = dockRight
+            this.tether = tether
             this.closeX = closeX
             this.closeY = closeY
             this.hot = hot
@@ -799,10 +940,10 @@ class ScreenBubble(
             getLocationOnScreen(loc)
             canvas.save()
             canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
-            // 拖到 ✕ 上面時，放開就是結束，不用再提示會吸到哪一邊
+            // 拖到 ✕ 上面時，放開就是結束，不用再提示別的
             if (!hot) {
-                ghost(canvas, right = false, near = !nearRight)
-                ghost(canvas, right = true, near = nearRight)
+                val t = tether
+                if (t != null) drawTether(canvas, t) else drawDock(canvas)
             }
 
             // 下方漸層，讓 ✕ 在任何畫面上都看得清楚
@@ -823,23 +964,89 @@ class ScreenBubble(
             canvas.restore()
         }
 
-        /** 一邊的底座輪廓：放開時會吸到 [near] 的那一邊。 */
-        private fun ghost(canvas: Canvas, right: Boolean, near: Boolean) {
-            val hr = px(SealView.HOLDER_R_DP)
-            val fromEdge = px(SealView.EDGE_GAP_DP + SealView.SEAL_DP / 2f)
-            val edge = if (right) safe.right.toFloat() else safe.left.toFloat()
-            val cx = if (right) edge - fromEdge else edge + fromEdge
+        /**
+         * 從原本靠邊的地方拉出來的底座：邊上那一端是一個圓（一半在螢幕外面），中間收細，
+         * 另一端藏在按鈕底下；拉得越長，靠邊那端越小、中間越細，像拉長的橡皮筋。
+         */
+        private fun drawTether(canvas: Canvas, t: Tether) {
+            val ax = t.anchorX
+            val ay = t.anchorY
+            val len = hypot(cx - ax, cy - ay)
+            if (len < 1f) return
+            val ux = (cx - ax) / len
+            val uy = (cy - ay) / len
+            val nx = -uy
+            val ny = ux
+            val stretch = (len / px(220f)).coerceAtMost(1f)
+            // 有底座時從底座拉出來（比較粗），沒有時從按鈕原本的位置拉出來
+            val ra = px(if (style.holder) style.radiusDp + BubbleStyle.HOLDER_EXTRA_DP else style.discDp) * (1f - 0.35f * stretch)
+            val rb = px(style.discDp - 4f)
+            val waist = minOf(ra, rb) * (0.85f - 0.4f * stretch)
+            val mx = (ax + cx) / 2f
+            val my = (ay + cy) / 2f
             path.reset()
-            path.addCircle(cx, cy, hr, Path.Direction.CW)
-            if (right) path.addRect(cx, cy - hr, edge, cy + hr, Path.Direction.CW)
-            else path.addRect(edge, cy - hr, cx, cy + hr, Path.Direction.CW)
-            ghostFill.color = COLOR_INK
-            ghostFill.alpha = if (near) 170 else 70
-            canvas.drawPath(path, ghostFill)
-            ghostLine.color = if (near) COLOR_GOLD else COLOR_PAPER
-            ghostLine.alpha = if (near) 230 else 140
-            ghostLine.pathEffect = if (near) null else dash
-            canvas.drawCircle(cx, cy, hr, ghostLine)
+            path.moveTo(ax + nx * ra, ay + ny * ra)
+            path.quadTo(mx + nx * waist, my + ny * waist, cx + nx * rb, cy + ny * rb)
+            path.lineTo(cx - nx * rb, cy - ny * rb)
+            path.quadTo(mx - nx * waist, my - ny * waist, ax - nx * ra, ay - ny * ra)
+            path.close()
+            canvas.drawPath(path, inkFill)
+            canvas.drawCircle(ax, ay, ra, inkFill)
+            canvas.drawCircle(cx, cy, rb, inkFill)
+
+            // 外緣描邊：拉夠遠了是金色（放開就打開選單），還不夠是淡淡的白色
+            rim.color = if (t.armed) COLOR_GOLD else COLOR_PAPER
+            rim.alpha = if (t.armed) 255 else 140
+            rim.strokeWidth = px(if (t.armed) 2f else 1.2f)
+            rimPath.reset()
+            rimPath.moveTo(ax + nx * ra, ay + ny * ra)
+            rimPath.quadTo(mx + nx * waist, my + ny * waist, cx + nx * rb, cy + ny * rb)
+            rimPath.moveTo(cx - nx * rb, cy - ny * rb)
+            rimPath.quadTo(mx - nx * waist, my - ny * waist, ax - nx * ra, ay - ny * ra)
+            canvas.drawPath(rimPath, rim)
+            // 靠邊那端背對按鈕的半圈
+            oval.set(ax - ra, ay - ra, ax + ra, ay + ra)
+            val back = Math.toDegrees(kotlin.math.atan2(-uy.toDouble(), -ux.toDouble())).toFloat()
+            canvas.drawArc(oval, back - 90f, 180f, false, rim)
+
+            label.alpha = if (t.armed) 255 else 190
+            val text = if (t.armed) "放開打開選單" else "往內拉出來打開選單"
+            val above = cy - px(44f)
+            val ly = if (above - px(16f) > safe.top) above else cy + px(56f)
+            // 按鈕還靠近邊上時，字不要超出螢幕
+            val half = label.measureText(text) / 2f + px(8f)
+            val lx = if (safe.width() > half * 2) cx.coerceIn(safe.left + half, safe.right - half) else cx
+            canvas.drawText(text, lx, ly, label)
+            label.alpha = 255
+        }
+
+        /** 一般的移動：放開後按鈕會停的位置（要吸過去的那一邊、按鈕現在的高度）。 */
+        private fun drawDock(canvas: Canvas) {
+            val edge = if (dockRight) safe.right.toFloat() else safe.left.toFloat()
+            val gx = if (dockRight) edge - px(style.dockDp) else edge + px(style.dockDp)
+            val r = px(style.discDp)
+            inkFill.alpha = 170
+            if (style.holder) {
+                // 有底座：畫出底座的樣子
+                val hr = px(style.radiusDp + BubbleStyle.HOLDER_EXTRA_DP)
+                path.reset()
+                path.addCircle(gx, cy, hr, Path.Direction.CW)
+                if (dockRight) path.addRect(gx, cy - hr, edge, cy + hr, Path.Direction.CW)
+                else path.addRect(edge, cy - hr, gx, cy + hr, Path.Direction.CW)
+                canvas.drawPath(path, inkFill)
+            } else {
+                canvas.drawCircle(gx, cy, r, inkFill)
+            }
+            inkFill.alpha = 255
+            rim.color = COLOR_GOLD
+            rim.alpha = 230
+            rim.strokeWidth = px(1.5f)
+            canvas.drawCircle(gx, cy, r, rim)
+            // 螢幕邊上一小條金色的「槽」
+            val w = px(3f)
+            val h = px(28f)
+            oval.set(if (dockRight) edge - w else edge, cy - h, if (dockRight) edge else edge + w, cy + h)
+            canvas.drawRoundRect(oval, w, w, slot)
         }
     }
 
@@ -847,7 +1054,7 @@ class ScreenBubble(
         private const val RING_DP = 3.5f
         private const val HOVER_DP = 64f
         private const val SNAP_MS = 220L
-        private const val HOLDER_FADE_MS = 160L
+        private const val SPRING_MS = 260L
         private const val SPIN_MS = 1100L
         private const val MENU_ANIM_MS = 140L
         private const val ALPHA_IDLE = 0.9f
@@ -856,16 +1063,9 @@ class ScreenBubble(
         private const val LONG_PRESS_MS = 450L
         private const val HOLD_DELAY_MS = 220L
 
-        /** 拖曳超過這麼久才顯示兩邊的底座和 ✕（甩一下不顯示）。 */
-        private const val SHOW_LAYER_AFTER_MS = 140L
-
-        /** 甩一下：整個動作在這麼短的時間內、往內側至少這麼遠、而且最後的速度夠快。 */
-        private const val FLICK_MAX_MS = 400L
-        private const val FLICK_MIN_DP = 24f
-        private const val FLICK_MAX_DP = 160f
-        private const val FLICK_DP_PER_MS = 0.5f
-        private const val VELOCITY_WINDOW_MS = 90L
-        private const val SAMPLES = 8
+        /** 往內拉多遠開始顯示拉長的底座、拉多遠放開就打開選單。 */
+        private const val PULL_START_DP = 12f
+        private const val PULL_DP = 56f
 
         /** 提示收起來之後，等這麼久才相信擷取到的畫面上已經沒有它們。 */
         private const val QUIET_AFTER_MS = 300L

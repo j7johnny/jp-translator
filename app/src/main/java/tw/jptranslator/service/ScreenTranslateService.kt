@@ -268,6 +268,7 @@ class ScreenTranslateService : LifecycleService() {
             onModeChosen = { m -> g.settings.update { it.copy(screenMode = m) } },
             onClose = { stopSelf() },
         )
+        b.setStyle(bubbleStyle(g.settings.current))
         if (!b.show()) {
             // 拖曳提示的那層可能已經加上去了
             b.remove()
@@ -282,6 +283,10 @@ class ScreenTranslateService : LifecycleService() {
 
         lifecycleScope.launch {
             g.settings.state.map { it.screenMode }.distinctUntilChanged().collect { applyMode(it) }
+        }
+        // 浮動按鈕的大小、靠邊的方式、底座：設定一改就套用
+        lifecycleScope.launch {
+            g.settings.state.map { bubbleStyle(it) }.distinctUntilChanged().collect { bubble?.setStyle(it) }
         }
         // PP-OCR 出了問題、改用內建的：說一聲（不然只有設定頁看得到）
         lifecycleScope.launch {
@@ -322,6 +327,9 @@ class ScreenTranslateService : LifecycleService() {
         return START_NOT_STICKY
     }
 
+    private fun bubbleStyle(s: tw.jptranslator.core.Settings) =
+        BubbleStyle(sealDp = s.bubbleSize.sealDp, tuck = s.bubbleTuck, holder = s.bubbleHolder)
+
     /** 前幾次開始時說一下浮動按鈕怎麼用（換方式、結束都收在選單裡）。 */
     private fun showBubbleHint() {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -329,8 +337,8 @@ class ScreenTranslateService : LifecycleService() {
         if (shown >= BUBBLE_HINTS) return
         prefs.edit().putInt(KEY_BUBBLE_HINTS_V2, shown + 1).apply()
         // 這時還沒套用設定裡的翻譯方式，直接看設定
-        val open = if (g.settings.current.screenMode.holds) "把「譯」往畫面內側甩一下" else "長按「譯」或往畫面內側甩一下"
-        Toast.makeText(this, "浮動按鈕：${open}叫出選單，可以換翻譯方式或結束", Toast.LENGTH_LONG).show()
+        val open = if (g.settings.current.screenMode.holds) "把「譯」從邊上往內拉出來再放開" else "長按「譯」、或從邊上往內拉出來再放開"
+        Toast.makeText(this, "浮動按鈕：${open}，叫出選單換翻譯方式或結束", Toast.LENGTH_LONG).show()
     }
 
     /** 即時翻譯、點一下翻譯時畫面上沒有地方顯示錯誤，用系統的短訊息提示（不要一直跳）。 */
@@ -594,7 +602,7 @@ class ScreenTranslateService : LifecycleService() {
             if (!currentCoroutineContext().isActive) progress.value = BubbleProgress()
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
-            .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it.box, masked)) }
+            .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it, masked)) }
         frame.recycle()
         progress.update { it.copy(ocr = false) }
         val t2 = SystemClock.elapsedRealtime()
@@ -741,7 +749,7 @@ class ScreenTranslateService : LifecycleService() {
             return
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
-            .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it.box, ignore)) }
+            .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it, ignore)) }
         frame.recycle()
         ScreenTranslateBus._timing.update { it.copy(ocrMs = SystemClock.elapsedRealtime() - t1, blocks = texts.size) }
         currentCoroutineContext().ensureActive()
@@ -874,7 +882,7 @@ class ScreenTranslateService : LifecycleService() {
                         val found = g.ocr.recognize(forOcr, source, UseCase.SCREEN, g.settings.current.mergeVertical, thorough = true)
                         // 原文的底色和字色，趁複本還在時取
                         found.filter { wantsTranslation(it, source) }
-                            .map { HoldBlock(it, inkOf(forOcr, it.box, masked)) }
+                            .map { HoldBlock(it, inkOf(forOcr, it, masked)) }
                             .also { forOcr.recycle() }
                     } catch (e: CancellationException) {
                         // 辨識途中放開了按鈕：ML Kit 可能還在讀這張圖，不回收，交給 GC
@@ -974,10 +982,11 @@ class ScreenTranslateService : LifecycleService() {
             .clip(width, height)
 
     /**
-     * 原文的底色和字色（[r] 是辨識到的字的範圍）：框外面一圈當底色，框裡最不像底色的當字色。
-     * 譯文照這兩個顏色畫，看起來就像把原文直接換成中文。
+     * 原文的樣子（[block] 是辨識到的一塊字）：框外面一圈當底色，框裡最不像底色的當字色，每一行的高度當字的大小。
+     * 譯文照這些畫，看起來就像把原文直接換成中文。
      */
-    private fun inkOf(frame: Bitmap, r: Rect, masked: List<Box>): TextInk? = runCatching {
+    private fun inkOf(frame: Bitmap, block: OcrBlock, masked: List<Box>): TextInk? = runCatching {
+        val r = block.box
         val box = Box(r.left, r.top, r.right, r.bottom)
         val region = box.inflate(INK_MARGIN).clip(frame.width, frame.height)
         if (region.isEmpty) return@runCatching null
@@ -992,7 +1001,8 @@ class ScreenTranslateService : LifecycleService() {
             }
         }
         val inner = Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top)
-        TextInk.sample(px, region.width, inner)
+        val lines = block.lineBoxes.map { Box(it.left, it.top, it.right, it.bottom) }
+        TextInk.sample(px, region.width, inner)?.copy(size = TextInk.glyphSize(lines, box))
     }.getOrNull()
 
     private fun bubbleBox(): Box? =
@@ -1077,7 +1087,7 @@ class ScreenTranslateService : LifecycleService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("螢幕翻譯已開啟")
-            .setContentText("用畫面上的浮動按鈕「譯」操作；長按或往內側甩叫出選單可以結束，或按這裡的「停止」")
+            .setContentText("用畫面上的浮動按鈕「譯」操作；把它往內拉出來（或長按）叫出選單可以結束，或按這裡的「停止」")
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(0, "停止", stop)
@@ -1118,7 +1128,7 @@ class ScreenTranslateService : LifecycleService() {
 
         /** 前幾次開始螢幕翻譯時提示浮動按鈕的用法。 */
         private const val PREFS = "screen-translate"
-        private const val KEY_BUBBLE_HINTS_V2 = "bubbleHints2"
+        private const val KEY_BUBBLE_HINTS_V2 = "bubbleHints3"
         private const val BUBBLE_HINTS = 3
         private const val ERROR_TOAST_GAP_MS = 20_000L
         private const val THUMB_FACTOR = 4

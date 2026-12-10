@@ -55,6 +55,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import tw.jptranslator.App
+import tw.jptranslator.core.BubbleSize
+import tw.jptranslator.core.BubbleTuck
 import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.ui.common.LocalAppNav
 import tw.jptranslator.models.ModelCatalog
@@ -297,6 +299,36 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 }
             }
 
+            // 浮動按鈕的樣子：執行中改了馬上套用
+            Column(
+                Modifier.fillMaxWidth().paper().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("浮動按鈕「譯」", style = MaterialTheme.typography.bodyLarge)
+                Text("大小", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SegmentedChoice(
+                    BubbleSize.entries.map { it to it.label },
+                    settings.bubbleSize,
+                    { v -> App.graph.settings.update { it.copy(bubbleSize = v) } },
+                    Modifier.fillMaxWidth(),
+                    fill = true,
+                )
+                Text("靠邊時", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SegmentedChoice(
+                    BubbleTuck.entries.map { it to it.label },
+                    settings.bubbleTuck,
+                    { v -> App.graph.settings.update { it.copy(bubbleTuck = v) } },
+                    Modifier.fillMaxWidth(),
+                    fill = true,
+                )
+                SwitchRow(
+                    "靠邊時顯示底座",
+                    settings.bubbleHolder,
+                    { on -> App.graph.settings.update { it.copy(bubbleHolder = on) } },
+                    body = "按鈕後面加一個貼著邊的半圓底座。吃進邊緣時不加也看得出靠在邊上，畫面比較乾淨。",
+                )
+            }
+
             SpeedPanel(showSpeed, { showSpeed = !showSpeed }, running)
 
             // 注意事項平常收起來，畫面乾淨一點
@@ -402,8 +434,8 @@ private fun seconds(ms: Long): String = "%.1f 秒".format(ms / 1000.0)
 private val NOTES = listOf(
     "開始時系統會問是否允許擷取螢幕，請選「整個螢幕」。",
     "畫面只在手機上辨識文字；只有設定使用雲端翻譯時，辨識出來的文字才會送到雲端。",
-    "浮動按鈕「譯」平常坐在螢幕左邊或右邊的底座上。可以拖曳，放開會吸到比較近的那一邊；拖曳時下方會出現 ✕，拖到上面就結束。",
-    "長按「譯」、或把它往畫面內側甩一下，會叫出選單：換翻譯方式、結束。按住翻譯、點一下＋按住時長按是翻譯，請用甩的。通知列也有「停止」。",
+    "浮動按鈕「譯」平常靠在螢幕左邊或右邊（大小、吃進邊緣多少、要不要底座可以在上面調）。可以拖曳，放開會吸到比較近的那一邊；拖曳時下方會出現 ✕，拖到上面就結束。",
+    "把「譯」從邊上往畫面內側拉出來再放開，會叫出選單：換翻譯方式、結束。拉的時候會出現一條跟著拉長的底座，拉夠遠變成金邊、上面寫「放開打開選單」；拉過畫面中間就是換到另一邊。即時、點一下翻譯時長按也可以。通知列也有「停止」。",
     "翻譯時按鈕外圈是進度：轉圈＝正在找字；一圈慢慢填滿＝翻好幾句了，旁邊的小數字是還剩幾句。",
     "譯文直接用原文的底色和字色蓋在原文的位置（和系統「畫圈搜尋」的翻譯一樣），不另外加框。",
     "即時翻譯、點一下翻譯的譯文最多只能 80% 不透明（Android 的規定，這樣才能照常點下面的 App），底下會隱約看到原文；按住翻譯是暫停的畫面，看不到原文。",

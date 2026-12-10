@@ -341,6 +341,17 @@ class ScreenTapTest {
     }
 
     @Test
+    fun glyphSizeComesFromTheLines() {
+        // 橫排兩行：一個字的大小是一行的高度
+        assertEquals(30, TextInk.glyphSize(listOf(Box(0, 0, 400, 30), Box(0, 40, 260, 70)), Box(0, 0, 400, 70)))
+        // 直排（漫畫）三欄：一個字的大小是一欄的寬度
+        assertEquals(28, TextInk.glyphSize(listOf(Box(0, 0, 28, 300), Box(40, 0, 68, 260), Box(80, 0, 110, 200)), Box(0, 0, 110, 300)))
+        // 不知道每一行在哪：整塊當作一行
+        assertEquals(36, TextInk.glyphSize(emptyList(), Box(10, 10, 300, 46)))
+        assertEquals(0, TextInk.glyphSize(emptyList(), Box(10, 10, 10, 46)))
+    }
+
+    @Test
     fun inkSkipsAreasThatWereMaskedOut() {
         // 字的左邊被浮動按鈕遮掉（塗成灰色）：標成透明的地方不算，底色還是白的
         val width = 40

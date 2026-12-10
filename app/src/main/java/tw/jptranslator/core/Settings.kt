@@ -34,6 +34,20 @@ enum class ScreenMode(val label: String, val blurb: String) {
     val holds: Boolean get() = this == HOLD || this == TAP_HOLD
 }
 
+/** 螢幕翻譯浮動按鈕「譯」的大小（圓圈的直徑）。 */
+enum class BubbleSize(val label: String, val sealDp: Float) {
+    SMALL("小", 50f),
+    MEDIUM("中", 60f),
+    LARGE("大", 70f),
+}
+
+/** 浮動按鈕靠邊時，圓圈吃進螢幕邊多少。 */
+enum class BubbleTuck(val label: String) {
+    NONE("整顆露出"),
+    SOME("吃進一點"),
+    MORE("吃進多一點"),
+}
+
 /** 介面的深淺色。 */
 enum class ThemeMode(val label: String) {
     SYSTEM("跟隨系統"),
@@ -109,6 +123,10 @@ data class Settings(
     val holdToTranslate: Boolean = false,
     /** 螢幕翻譯的方式。 */
     val screenMode: ScreenMode = ScreenMode.LIVE,
+    /** 螢幕翻譯浮動按鈕的大小、靠邊時吃進螢幕邊多少、靠邊時要不要畫底座。 */
+    val bubbleSize: BubbleSize = BubbleSize.MEDIUM,
+    val bubbleTuck: BubbleTuck = BubbleTuck.SOME,
+    val bubbleHolder: Boolean = false,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
 
@@ -222,6 +240,11 @@ class SettingsStore(context: Context) {
             screenMode = prefs.getString("screenMode", null)
                 ?.let { runCatching { ScreenMode.valueOf(it) }.getOrNull() }
                 ?: if (prefs.getBoolean("holdToTranslate", false)) ScreenMode.HOLD else d.screenMode,
+            bubbleSize = prefs.getString("bubbleSize", null)
+                ?.let { runCatching { BubbleSize.valueOf(it) }.getOrNull() } ?: d.bubbleSize,
+            bubbleTuck = prefs.getString("bubbleTuck", null)
+                ?.let { runCatching { BubbleTuck.valueOf(it) }.getOrNull() } ?: d.bubbleTuck,
+            bubbleHolder = prefs.getBoolean("bubbleHolder", d.bubbleHolder),
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
@@ -297,6 +320,9 @@ class SettingsStore(context: Context) {
             .putBoolean("subtitleTileAdded", s.subtitleTileAdded)
             .putBoolean("holdToTranslate", s.holdToTranslate)
             .putString("screenMode", s.screenMode.name)
+            .putString("bubbleSize", s.bubbleSize.name)
+            .putString("bubbleTuck", s.bubbleTuck.name)
+            .putBoolean("bubbleHolder", s.bubbleHolder)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
             .putString("style", s.style.name)
