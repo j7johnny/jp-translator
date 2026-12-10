@@ -21,6 +21,7 @@ import tw.jptranslator.models.ModelSpec
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 
 /** 工作無法繼續的原因（訊息直接顯示給使用者）。 */
@@ -40,6 +41,12 @@ class VideoSubtitleRunner(
     private val context: Context,
     private val store: VideoJobStore,
     private val graph: AppGraph,
+    /** 每有一點實際進展（讀到一段聲音、辨識或翻好一句）就呼叫一次，服務用它判斷工作是不是卡住了。 */
+    private val alive: () -> Unit = {},
+    /**
+     * 每做完一小段就問一次「可以繼續嗎」：手機太熱時在裡面等到降溫，電量太低時丟出 [VideoJobException]。
+     */
+    private val guard: suspend (jobId: String) -> Unit = {},
 ) {
     private val exporter = SubtitleExporter(context)
     private val recognizer = VideoRecognizer(context.assets, graph.asr)
@@ -157,7 +164,9 @@ class VideoSubtitleRunner(
 
         val cues = CueBuilder.build(checkpoint.segments)
         if (cues.isEmpty()) {
-            throw VideoJobException("這部影片沒有辨識到任何語音（可能沒有人說話，或說的不是所選的語言）")
+            // 把辨識結果丟掉：之後按「繼續」會重新辨識一次，而不是馬上又得到同樣的錯誤
+            withContext(Dispatchers.IO) { store.resetRecognition(id) }
+            throw VideoJobException("這部影片沒有辨識到任何語音（可能沒有人說話，或說的不是所選的語言）。按「繼續」會重新辨識一次")
         }
         store.update(id) { it.copy(recognitionProgress = 1f, recognizedCount = checkpoint.segments.size) }
         val translated = translate(id, cues, clock)
@@ -230,7 +239,9 @@ class VideoSubtitleRunner(
         }
         clock.startPhase(fraction(from.resumeMs))
 
-        val audio = VideoAudioDecoder.decode(context, uri, from.resumeMs, lang) { info ->
+        // 離結尾還很遠就讀不到資料了（在解碼的執行緒上通知）
+        val truncatedAt = AtomicLong(-1L)
+        val audio = VideoAudioDecoder.decode(context, uri, from.resumeMs, lang, onTruncated = { truncatedAt.set(it) }) { info ->
             // 這時才知道影片多長（在解碼的執行緒上）
             durationMs.set(info.durationMs)
             store.update(id) { it.copy(durationMs = info.durationMs, recognitionProgress = fraction(from.resumeMs)) }
@@ -240,6 +251,7 @@ class VideoSubtitleRunner(
         var position = from.resumeMs
         var savedAt = from.resumeMs
         recognizer.recognize(audio, from.resumeMs, lang, model).collect { event ->
+            alive()
             when (event) {
                 is RecognitionEvent.Recognized -> {
                     // 先存檔再更新畫面：存檔裡有的才算數
@@ -248,6 +260,7 @@ class VideoSubtitleRunner(
                     val preview = previewOfSegments(segments)
                     val count = segments.size
                     store.update(id) { it.copy(recognizedCount = count, preview = preview, elapsedMs = clock.elapsed()) }
+                    guard(id)
                 }
                 is RecognitionEvent.Position -> {
                     position = max(position, event.positionMs)
@@ -261,8 +274,21 @@ class VideoSubtitleRunner(
                 }
             }
         }
-        store.saveRecognitionState(id, RecognitionState(max(position, durationMs.get()), complete = true))
-        return RecognitionCheckpoint(segments, position, complete = true)
+        val cutAt = truncatedAt.get()
+        if (cutAt >= 0 && abs(cutAt - from.truncatedAtMs) > SAME_PLACE_MS) {
+            // 第一次在這裡中斷：可能只是儲存空間暫時讀不到，先停下來讓使用者再試一次
+            store.saveRecognitionState(id, RecognitionState(position, complete = false, truncatedAtMs = cutAt))
+            throw VideoJobException(
+                "影片讀到 ${timeLabel(cutAt)} 就讀不下去了（全長 ${timeLabel(durationMs.get())}）。" +
+                    "可能是檔案不完整，或儲存空間暫時讀不到。按「繼續」再試一次；還是一樣的話，會用讀得到的部分做字幕",
+            )
+        }
+        // 同一個地方連續兩次都讀不下去：影片就只到這裡，用讀得到的部分做字幕
+        store.saveRecognitionState(
+            id,
+            RecognitionState(if (cutAt >= 0) position else max(position, durationMs.get()), complete = true, truncatedAtMs = cutAt),
+        )
+        return RecognitionCheckpoint(segments, position, complete = true, truncatedAtMs = cutAt)
     }
 
     // ── 第二階段：翻譯 ───────────────────────────────────────────
@@ -306,6 +332,8 @@ class VideoSubtitleRunner(
         for (i in cues.indices) {
             val cue = result[i]
             if (cue.translation.isNotBlank()) continue
+            alive()
+            guard(id)
             val from = Lang.fromCode(cue.lang) ?: Lang.JA
             val text: String? = if (from == Lang.ZH) {
                 // 本來就是中文（辨識時已轉成台灣正體），不用翻
@@ -397,12 +425,17 @@ class VideoSubtitleRunner(
             it.copy(phase = VideoJobPhase.SAVING, translationProgress = 1f, etaMs = null, elapsedMs = clock.elapsed())
         }
         val job = store.get(id) ?: return
-        val (outputs, note) = exportLock.withLock {
+        alive()
+        val (outputs, exportNote) = exportLock.withLock {
             withContext(Dispatchers.IO) {
                 store.saveCues(id, cues)
                 writeAndExport(job, cues, job.options.outputMode)
             }
         }
+        // 影片沒有讀完的話，字幕只到那裡：要讓使用者知道
+        val cutAt = withContext(Dispatchers.IO) { store.loadRecognition(id).truncatedAtMs }
+        val cutNote = if (cutAt >= 0) "影片讀到 ${timeLabel(cutAt)} 就讀不下去了，字幕只做到那裡" else null
+        val note = listOfNotNull(cutNote, exportNote).joinToString("\n").ifBlank { null }
         store.update(id, save = true) {
             it.copy(
                 phase = VideoJobPhase.DONE,
@@ -516,6 +549,15 @@ class VideoSubtitleRunner(
         private const val CONTEXT_LINES = 3
         private const val CONTEXT_WINDOW_MS = 30_000L
         private const val STATE_SAVE_INTERVAL_MS = 30_000L
+
+        /** 兩次中斷的位置差不到這麼多，就當作是同一個地方。 */
+        private const val SAME_PLACE_MS = 5_000L
+
+        /** 83000 → 「1:23」 */
+        internal fun timeLabel(ms: Long): String {
+            val s = max(0L, ms) / 1000
+            return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+        }
         private const val MAX_CONSECUTIVE_TRANSLATION_FAILURES = 10
 
         /** 同一時間只匯出一個工作的檔案（完成時的匯出和使用者按「重新匯出」不會撞在一起）。 */

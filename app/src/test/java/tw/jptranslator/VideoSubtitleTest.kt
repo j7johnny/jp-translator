@@ -549,6 +549,53 @@ class VideoSubtitleTest {
     }
 
     @Test
+    fun storeFallsBackToTheBackupWhenTheJobListIsUnreadable() {
+        val dir = tempDir()
+        val store = VideoJobStore(dir)
+        store.add(VideoJob(id = "job-1", uri = "content://x/1", displayName = "a.mp4", phase = VideoJobPhase.DONE))
+        store.flush()
+        store.add(VideoJob(id = "job-2", uri = "content://x/2", displayName = "b.mp4", phase = VideoJobPhase.DONE))
+        store.flush()
+
+        // 清單檔壞掉了（內容不完整）：用上一次存好的那份，不會整個清單變空
+        File(dir, "jobs.json").writeText("[{\"id\":\"job-1\",\"uri\":")
+        val reopened = VideoJobStore(dir)
+        assertEquals(listOf("job-1"), reopened.jobs.value.map { it.id })
+        // 壞掉的那份留著，沒有被蓋掉
+        assertTrue(File(dir, "jobs.json.bad").exists())
+
+        // 清單檔不見了（剛好在換檔的那一瞬間被關掉）也一樣
+        reopened.add(VideoJob(id = "job-3", uri = "content://x/3", displayName = "c.mp4", phase = VideoJobPhase.DONE))
+        reopened.flush()
+        reopened.add(VideoJob(id = "job-4", uri = "content://x/4", displayName = "d.mp4", phase = VideoJobPhase.DONE))
+        reopened.flush()
+        File(dir, "jobs.json").delete()
+        assertEquals(listOf("job-1", "job-3"), VideoJobStore(dir).jobs.value.map { it.id })
+    }
+
+    @Test
+    fun recognitionStateRemembersWhereTheFileCouldNotBeRead() {
+        val dir = tempDir()
+        val store = VideoJobStore(dir)
+        store.add(VideoJob(id = "job-1", uri = "content://x/1", displayName = "a.mp4"))
+        assertEquals(-1L, store.loadRecognition("job-1").truncatedAtMs)
+
+        store.appendSegment("job-1", RecognizedSegment(0, 1500, "こんにちは", "ja"))
+        store.saveRecognitionState("job-1", RecognitionState(resumeMs = 600_000, complete = false, truncatedAtMs = 600_000))
+        val ck = VideoJobStore(dir).loadRecognition("job-1")
+        assertEquals(600_000L, ck.truncatedAtMs)
+        assertEquals(600_000L, ck.resumeMs)
+        assertFalse(ck.complete)
+
+        // 整部片都沒聽到人聲時，下次「繼續」要從頭重新辨識
+        store.resetRecognition("job-1")
+        val fresh = store.loadRecognition("job-1")
+        assertEquals(0, fresh.segments.size)
+        assertEquals(0L, fresh.resumeMs)
+        assertEquals(-1L, fresh.truncatedAtMs)
+    }
+
+    @Test
     fun storeCheckpointsSurviveATornWrite() {
         val dir = tempDir()
         val store = VideoJobStore(dir)

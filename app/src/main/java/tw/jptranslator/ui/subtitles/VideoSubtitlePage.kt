@@ -86,7 +86,6 @@ fun ColumnScope.VideoSubtitlePage() {
     val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang) || settings.cloudAsrEnabled }
     val canTranslate = remember(states, settings) { g.translator.localModel() != null || settings.cloudReady }
 
-    var pending by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     fun enqueue(uris: List<android.net.Uri>) {
         for (uri in uris) VideoSubtitleService.enqueue(context, uri, VideoJobOptions(sourceLang = lang, outputMode = mode))
         if (uris.isNotEmpty()) {
@@ -94,18 +93,14 @@ fun ColumnScope.VideoSubtitlePage() {
         }
     }
     // 進度顯示在通知列；沒給通知權限也照樣處理，只是看不到通知
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        enqueue(pending)
-        pending = emptyList()
-    }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     // 用「開啟文件」選影片：App 被關掉後還讀得到，工作才能接著做
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        // 先排進去再問通知權限：問的時候畫面被系統重建，選好的影片也不會不見
+        enqueue(uris)
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            pending = uris
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            enqueue(uris)
         }
     }
 
@@ -256,7 +251,8 @@ private fun JobCard(job: VideoJob) {
         if (job.phase.active) {
             ProgressLine(job.overallProgress)
             Text(progressText(job), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-        } else if (job.phase == VideoJobPhase.DONE) {
+        } else if (job.phase == VideoJobPhase.DONE || job.outputs.isNotEmpty()) {
+            // 重翻失敗的句子時被取消或又失敗了：原本做好的字幕檔還在，照樣可以拿
             val where = job.outputs.mapNotNull { it.exportedPath }.distinct()
             Text(
                 buildString {
@@ -300,7 +296,7 @@ private fun JobCard(job: VideoJob) {
             when {
                 job.phase.active -> TextButton(onClick = { VideoSubtitleService.cancel(job.id) }) { Text("取消") }
                 else -> {
-                    if (job.phase == VideoJobPhase.DONE) {
+                    if (job.outputs.isNotEmpty()) {
                         OutlinedButton(onClick = { open(context, VideoSubtitleService.openVideoIntent(context, job.id), "找不到可以播放這部影片的 App") }) {
                             Text("看影片")
                         }

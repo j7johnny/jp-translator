@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
+import android.os.BatteryManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -38,6 +40,7 @@ import tw.jptranslator.engine.video.SubtitleKind
 import tw.jptranslator.engine.video.SubtitlePaths
 import tw.jptranslator.engine.video.VideoAudioDecoder
 import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.engine.video.VideoJobException
 import tw.jptranslator.engine.video.VideoJobOptions
 import tw.jptranslator.engine.video.VideoJobPhase
 import tw.jptranslator.engine.video.VideoJobStore
@@ -96,14 +99,26 @@ class VideoSubtitleService : LifecycleService() {
     /** 通知上次顯示的內容，沒變就不用重發。 */
     private var shownKey = ""
 
+    /** 工作上一次有實際進展的時間（讀到聲音、辨識或翻好一句）；太久沒動靜就當作卡住了。 */
+    @Volatile
+    private var lastAlive = 0L
+
+    /** 上次檢查溫度和電量的時間。 */
+    private var guardCheckedAt = 0L
+
     override fun onCreate() {
         super.onCreate()
-        // 每秒看一次要不要更新通知；每 10 分鐘把喚醒鎖續期（萬一服務異常卡住，鎖最多 30 分鐘後自己失效）
+        // 每秒看一次要不要更新通知；每 10 分鐘把喚醒鎖續期。
+        // 工作太久沒有進展（讀不到影片、模型沒有回應）就整個停下來，不會一直佔著 CPU 不讓手機休眠
         lifecycleScope.launch {
             var seconds = 0
             while (true) {
                 delay(1000)
                 if (worker?.isActive == true) {
+                    if (SystemClock.elapsedRealtime() - lastAlive > STALL_LIMIT_MS) {
+                        abortStalled()
+                        continue
+                    }
                     updateProgressNotification()
                     if (++seconds % WAKE_LOCK_RENEW_SECONDS == 0) acquireWakeLock()
                 }
@@ -150,10 +165,22 @@ class VideoSubtitleService : LifecycleService() {
     private fun startWorker() {
         acquireWakeLock()
         VideoSubtitleBus._running.value = true
+        lastAlive = SystemClock.elapsedRealtime()
         worker = lifecycleScope.launch(Dispatchers.Default) {
-            val runner = VideoSubtitleRunner(applicationContext, store, App.graph)
+            val runner = VideoSubtitleRunner(
+                applicationContext, store, App.graph,
+                alive = { lastAlive = SystemClock.elapsedRealtime() },
+                guard = ::waitUntilSafe,
+            )
             while (true) {
                 val next = store.jobs.value.firstOrNull { it.phase == VideoJobPhase.QUEUED } ?: break
+                // 電量太低就不開始了：排隊中的全部停下來，充電後再繼續
+                val low = lowBatteryMessage()
+                if (low != null) {
+                    failQueued(low)
+                    continue
+                }
+                lastAlive = SystemClock.elapsedRealtime()
                 val id = next.id
                 val work = launch(start = CoroutineStart.LAZY) {
                     try {
@@ -208,6 +235,62 @@ class VideoSubtitleService : LifecycleService() {
         shownKey = ""
         // 用最後收到的 startId：如果這時已經有新的啟動要求在路上，服務不會被停掉，接著會收到 onStartCommand
         stopSelfResult(lastStartId)
+    }
+
+    /** 工作卡住了：標成失敗（可以繼續）、放掉喚醒鎖、結束服務。卡住的那條執行緒管不了，但至少手機可以休眠。 */
+    private fun abortStalled() {
+        Log.w(TAG, "超過 ${STALL_LIMIT_MS / 60_000} 分鐘沒有進展，停止處理")
+        val stuck = store.jobs.value.firstOrNull { it.phase.running }
+        // 先記下原因再取消：取消時工作自己也會收尾，先寫的才算數
+        if (stuck != null) markStopped(stuck.id, VideoJobPhase.FAILED, STALLED_MESSAGE)
+        worker?.cancel()
+        worker = null
+        VideoSubtitleBus.activeWork.clear()
+        stuck?.let { store.get(it.id) }?.let { notifyFinished(it) }
+        failQueued("前一部影片卡住了，所以先全部停下來。按「繼續」可以再試")
+        VideoSubtitleBus._running.value = false
+        releaseWakeLock()
+        store.persist()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        shownKey = ""
+        stopSelf()
+    }
+
+    /** 電量太低而且沒在充電時，回傳要給使用者看的說明；可以繼續處理時是 null。 */
+    private fun lowBatteryMessage(): String? {
+        val battery = getSystemService(BatteryManager::class.java) ?: return null
+        val level = runCatching { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) }.getOrDefault(-1)
+        val charging = runCatching { battery.isCharging }.getOrDefault(true)
+        return if (level in 1 until LOW_BATTERY_PERCENT && !charging) {
+            "電量剩 $level%，先停下來了。充電後按「繼續」會從停下的地方接著做"
+        } else {
+            null
+        }
+    }
+
+    /**
+     * 每做完一小段就檢查一次（最多每 [GUARD_INTERVAL_MS] 一次）：
+     * 手機太熱就在這裡等到降溫；電量太低就停下這個工作。長片一跑好幾個小時，不能把主力機操壞。
+     */
+    private suspend fun waitUntilSafe(jobId: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - guardCheckedAt < GUARD_INTERVAL_MS) return
+        guardCheckedAt = now
+        val power = getSystemService(PowerManager::class.java)
+        var hot = false
+        while (power != null &&
+            runCatching { power.currentThermalStatus }.getOrDefault(PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_SEVERE
+        ) {
+            if (!hot) {
+                hot = true
+                store.update(jobId) { it.copy(note = HOT_NOTE, etaMs = null) }
+            }
+            // 等降溫不算卡住
+            lastAlive = SystemClock.elapsedRealtime()
+            delay(HOT_WAIT_MS)
+        }
+        if (hot) store.update(jobId) { if (it.note == HOT_NOTE) it.copy(note = null) else it }
+        lowBatteryMessage()?.let { throw VideoJobException(it) }
     }
 
     private fun markStopped(jobId: String, phase: VideoJobPhase, message: String) {
@@ -368,6 +451,15 @@ class VideoSubtitleService : LifecycleService() {
         private const val NOTIFICATION_ID = 2004
         private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60_000L
         private const val WAKE_LOCK_RENEW_SECONDS = 600
+
+        /** 這麼久完全沒有進展就當作卡住了。辨識或翻譯一句再慢也只要幾十秒。 */
+        private const val STALL_LIMIT_MS = 5 * 60_000L
+        private const val STALLED_MESSAGE = "超過 5 分鐘沒有進展，已經停下來（可能讀不到影片，或模型沒有回應）。按「繼續」會從停下的地方再試"
+
+        private const val GUARD_INTERVAL_MS = 15_000L
+        private const val HOT_WAIT_MS = 20_000L
+        private const val HOT_NOTE = "手機太熱，先暫停讓它降溫，溫度下來會自動繼續"
+        private const val LOW_BATTERY_PERCENT = 15
 
         private val store get() = VideoSubtitleBus.store
 

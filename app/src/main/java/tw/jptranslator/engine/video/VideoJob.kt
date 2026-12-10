@@ -142,10 +142,17 @@ data class RecognitionState(
     val resumeMs: Long = 0,
     /** 整部影片都辨識完了 */
     val complete: Boolean = false,
+    /** 上次讀到這個時間就沒有資料了（離結尾還很遠）；-1 = 沒發生過。同一個地方連續兩次就當作影片只到這裡 */
+    val truncatedAtMs: Long = -1,
 )
 
 /** 辨識階段目前的存檔內容。 */
-data class RecognitionCheckpoint(val segments: List<RecognizedSegment>, val resumeMs: Long, val complete: Boolean)
+data class RecognitionCheckpoint(
+    val segments: List<RecognizedSegment>,
+    val resumeMs: Long,
+    val complete: Boolean,
+    val truncatedAtMs: Long = -1,
+)
 
 /** 一句已處理的翻譯（存檔用）。 */
 @Serializable
@@ -180,6 +187,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
     }
 
     private val indexFile = File(root, "jobs.json")
+    private val indexBackup = File(root, "jobs.json.bak")
 
     private val writer = Executors.newSingleThreadExecutor { r ->
         Thread(r, "video-jobs-io").apply { isDaemon = true }
@@ -227,7 +235,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         if (!writePending.compareAndSet(false, true)) return
         writer.execute {
             writePending.set(false)
-            runCatching { writeAtomically(indexFile, json.encodeToString(_jobs.value)) }
+            runCatching { writeAtomically(indexFile, json.encodeToString(_jobs.value), backup = indexBackup) }
         }
     }
 
@@ -238,9 +246,11 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
 
     private fun loadIndex(): List<VideoJob> {
         root.mkdirs()
-        val loaded = runCatching {
-            if (indexFile.exists()) json.decodeFromString<List<VideoJob>>(indexFile.readText()) else emptyList()
-        }.getOrDefault(emptyList())
+        val loaded = (if (indexFile.exists()) readIndex(indexFile) else null) ?: run {
+            // 清單讀不出來（寫到一半斷電之類）：改用上一次存好的備份，壞掉的那份留著不要蓋掉
+            if (indexFile.exists()) indexFile.renameTo(File(indexFile.path + ".bad"))
+            readIndex(indexBackup).orEmpty()
+        }
         // 行程剛啟動時不可能有工作正在跑：還停在處理中的，都是上次被中斷的
         return loaded.filter { ID.matches(it.id) }.map { job ->
             if (job.phase.active) {
@@ -287,7 +297,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         }.getOrDefault(RecognitionState())
         // 段落是先寫的：中斷點至少要在最後一段的結尾，否則繼續時同一段會被辨識兩次
         val resumeMs = maxOf(state.resumeMs, segments.maxOfOrNull { it.endMs } ?: 0L)
-        return RecognitionCheckpoint(segments, resumeMs, state.complete)
+        return RecognitionCheckpoint(segments, resumeMs, state.complete, state.truncatedAtMs)
     }
 
     fun appendTranslation(id: String, line: TranslatedLine) =
@@ -308,6 +318,12 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
     fun loadCues(id: String): List<SubtitleCue>? = runCatching {
         json.decodeFromString<List<SubtitleCue>>(cuesFile(id).readText())
     }.getOrNull()
+
+    /** 丟掉辨識的結果和中斷點：下次會從影片開頭重新辨識。 */
+    fun resetRecognition(id: String) {
+        segmentsFile(id).delete()
+        recognitionFile(id).delete()
+    }
 
     /** 刪掉中斷點與結果（從頭重做之前用）。 */
     fun clearCheckpoints(id: String) {
@@ -334,10 +350,27 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         return out
     }
 
-    private fun writeAtomically(file: File, text: String) {
+    /** 檔案不存在時是空清單；內容讀不出來時是 null。 */
+    private fun readIndex(file: File): List<VideoJob>? {
+        if (!file.exists()) return emptyList()
+        return runCatching { json.decodeFromString<List<VideoJob>>(file.readText()) }.getOrNull()
+    }
+
+    /**
+     * 先寫到暫存檔、確定寫進儲存空間了再換上去：中途斷電也不會留下寫到一半的檔案。
+     * [backup]：換上去之前，把原本那份留作備份。
+     */
+    private fun writeAtomically(file: File, text: String, backup: File? = null) {
         file.parentFile?.mkdirs()
         val tmp = File(file.path + ".tmp")
-        tmp.writeText(text, Charsets.UTF_8)
+        FileOutputStream(tmp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            runCatching { out.fd.sync() }
+        }
+        if (backup != null && file.exists()) {
+            backup.delete()
+            file.renameTo(backup)
+        }
         if (!tmp.renameTo(file)) {
             file.writeText(text, Charsets.UTF_8)
             tmp.delete()

@@ -58,6 +58,11 @@ object VideoAudioDecoder {
 
     private const val TIMEOUT_US = 10_000L
 
+
+    /** 離音軌結尾還有這麼久（或全長的 3%，取大的）就沒資料了，才算「讀到一半中斷」。 */
+
+    private const val TRUNCATED_MIN_US = 10_000_000L
+
     /** 從中間開始時往前多解一點，讓解碼器的狀態穩定下來，多出來的部分丟掉。 */
     private const val PRE_ROLL_US = 200_000L
 
@@ -102,6 +107,7 @@ object VideoAudioDecoder {
         uri: Uri,
         startMs: Long = 0,
         preferLang: Lang? = null,
+        onTruncated: (atMs: Long) -> Unit = {},
         onInfo: (MediaAudioInfo) -> Unit = {},
     ): Flow<FloatArray> = flow {
         val extractor = MediaExtractor()
@@ -127,7 +133,7 @@ object VideoAudioDecoder {
             extractor.selectTrack(track.index)
             val startUs = max(0L, startMs) * 1000
             if (startUs > 0) extractor.seekTo(max(0L, startUs - PRE_ROLL_US), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            pump(extractor, codec!!, track.format, startUs, info.durationMs * 1000)
+            pump(extractor, codec!!, track.format, startUs, info.durationMs * 1000, trackDurationUs(track.format), onTruncated)
         } catch (e: CancellationException) {
             throw e
         } catch (e: VideoAudioException) {
@@ -168,6 +174,10 @@ object VideoAudioDecoder {
         val order = AudioTracks.order(tracks.map { it.language }, preferLang)
         return order.map { tracks[it] }
     }
+
+    /** 音軌自己記載的長度（微秒）；沒有記載時是 0。 */
+    private fun trackDurationUs(format: MediaFormat): Long =
+        if (format.containsKey(MediaFormat.KEY_DURATION)) runCatching { format.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L) else 0L
 
     private fun describe(extractor: MediaExtractor, track: Track): MediaAudioInfo {
         fun int(key: String) = if (track.format.containsKey(key)) runCatching { track.format.getInteger(key) }.getOrDefault(0) else 0
@@ -263,8 +273,13 @@ object VideoAudioDecoder {
         trackFormat: MediaFormat,
         startUs: Long,
         durationUs: Long,
+        audioDurationUs: Long,
+        onTruncated: (atMs: Long) -> Unit,
     ) {
         val out = Chunker(this)
+
+        /** 最後讀到的那一筆聲音資料的時間（微秒）。 */
+        var lastSampleUs = -1L
         val mixer = PcmDownmixer()
         val bufferInfo = MediaCodec.BufferInfo()
         var format = outputFormat(codec.outputFormat, trackFormat)
@@ -306,10 +321,18 @@ object VideoAudioDecoder {
                     val input = codec.getInputBuffer(index) ?: throw VideoAudioException("解碼器沒有提供輸入緩衝區")
                     val size = extractor.readSampleData(input, 0)
                     if (size < 0) {
+                        // 系統把「讀取失敗」和「檔案結束」都回報成沒有資料了。
+                        // 離音軌記載的結尾還很遠就沒資料，多半是檔案不完整、或儲存空間中途讀不到
+                        if (lastSampleUs >= 0 && audioDurationUs > 0 &&
+                            audioDurationUs - lastSampleUs > max(TRUNCATED_MIN_US, audioDurationUs / 33)
+                        ) {
+                            onTruncated(lastSampleUs / 1000)
+                        }
                         codec.queueInputBuffer(index, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         inputDone = true
                     } else {
                         val timeUs = extractor.sampleTime
+                        lastSampleUs = max(lastSampleUs, timeUs)
                         if (countedUs.isNaN()) countedUs = timeUs.toDouble()
                         codec.queueInputBuffer(index, 0, size, timeUs, 0)
                         extractor.advance()
