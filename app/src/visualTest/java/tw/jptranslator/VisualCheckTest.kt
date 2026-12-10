@@ -262,6 +262,49 @@ class VisualCheckTest(private val dark: Boolean) {
         }
     }
 
+    /** 設定裡新加的兩塊：名詞表、自我測試（假的結果）。 */
+    @Test
+    fun settingsGlossaryAndSelfTest() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val before = g.glossary.lists.value
+        g.glossary.update {
+            listOf(
+                tw.jptranslator.core.Glossary("a", "轉生史萊姆", true, "リムル=利姆路 #主角\nテンペスト=坦派斯特\nヴェルドラ=維爾德拉"),
+                tw.jptranslator.core.Glossary("b", "鬼滅之刃", false, "炭治郎=炭治郎\n禰豆子=禰豆子"),
+            )
+        }
+        val sel = g.selfTest
+        val stateField = sel.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val flow = stateField.get(sel) as MutableStateFlow<tw.jptranslator.engine.selftest.SelfTestState>
+        val old = flow.value
+        fun case(id: String, acc: Float, ocr: Long, tr: Long, n: Int) = tw.jptranslator.engine.selftest.SelfTestCase(
+            id, tw.jptranslator.engine.selftest.SelfTestScenes.title(id), ocr, n, acc,
+            listOf(tw.jptranslator.engine.selftest.SelfTestBlock("本当に？嘘でしょ…", "本当に？嘘でしょ・", 0.9f)),
+            listOf(tw.jptranslator.engine.selftest.SelfTestLine("本日休業", "本日公休", 520)), tr, 520,
+        )
+        val latest = tw.jptranslator.engine.selftest.SelfTestRun(
+            1_765_400_000_000, "1.7.0", "PP-OCRv6 漫畫版", "本地・Hy-MT3 1.8B", 2100,
+            listOf(case("app", 1f, 402, 3900, 10), case("manga", 1f, 280, 2600, 4), case("signs", 1f, 173, 2100, 5), case("subtitle", 1f, 126, 900, 2)),
+        )
+        val prev = latest.copy(at = 1_765_300_000_000, version = "1.6.2", cases = latest.cases.map { it.copy(ocrMs = it.ocrMs + 60, accuracy = 0.94f) })
+        flow.value = tw.jptranslator.engine.selftest.SelfTestState(latest = latest, previous = prev, history = listOf(prev, latest))
+        try {
+            shot("5-settings-glossary-selftest") {
+                androidx.compose.foundation.layout.Column(
+                    Modifier.fillMaxSize().pageGround().verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                ) {
+                    tw.jptranslator.ui.settings.GlossarySection()
+                    tw.jptranslator.ui.settings.SelfTestSection()
+                }
+            }
+        } finally {
+            flow.value = old
+            g.glossary.update { before }
+        }
+    }
+
     @Test
     fun subtitlesIdle() {
         fakeModels("hy-mt3-1.8b", "sensevoice")
@@ -533,7 +576,7 @@ class VisualCheckTest(private val dark: Boolean) {
         val density = ctx.resources.displayMetrics.density
         val w = 1080
         val h = 2340
-        val panels = 7
+        val panels = 8
         val bmp = Bitmap.createBitmap(w * panels + 30 * (panels - 1), h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.rgb(128, 128, 128))
@@ -596,6 +639,25 @@ class VisualCheckTest(private val dark: Boolean) {
             drawSeal(c, w, style, right = true, cy = dockY)
             c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { color = Color.argb(70, 0, 0, 0) })
             val card = ScreenBubble.menuCard(ctx, density, tw.jptranslator.core.ScreenMode.TAP_HOLD) {}
+            card.layout(0, 0, card.measuredWidth, card.measuredHeight)
+            val gap = 8 * density
+            val sealR = style.windowDp * density / 2f
+            c.translate(dockX - sealR - gap - card.measuredWidth, dockY - card.measuredHeight / 2f)
+            card.draw(c)
+            c.restore()
+        }
+        // 手機變熱的提醒：靠在右邊的按鈕旁邊
+        run {
+            val left = 7 * (w + 30f)
+            app(left)
+            c.save()
+            c.translate(left, 0f)
+            c.clipRect(0, 0, w, h)
+            drawSeal(c, w, style, right = true, cy = dockY, paused = true)
+            val card = ScreenBubble.noticeCard(
+                ctx, density, "手機很熱", "即時翻譯先暫停了，降溫後會自動繼續。建議先結束螢幕翻譯，讓手機降溫。", "結束螢幕翻譯",
+                onAction = {}, onClose = {},
+            )
             card.layout(0, 0, card.measuredWidth, card.measuredHeight)
             val gap = 8 * density
             val sealR = style.windowDp * density / 2f
@@ -780,6 +842,22 @@ class VisualCheckTest(private val dark: Boolean) {
         view.draw(o)
         o.restore()
         File(out.let { this.out }, "9b-manga-vertical.png").outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** 自我測試的四張畫面（給人看、也給電腦上的文字辨識測試用：同時存下每一塊字的位置和內容）。 */
+    @Test
+    fun selfTestScenes() {
+        if (dark) return
+        val meta = StringBuilder()
+        for (id in tw.jptranslator.engine.selftest.SelfTestScenes.ids) {
+            val scene = tw.jptranslator.engine.selftest.SelfTestScenes.render(id)
+            File(out, "10-selftest-$id.png").outputStream().use { scene.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            for (e in scene.expected) {
+                meta.append(id).append('\t').append(e.box.left).append('\t').append(e.box.top).append('\t')
+                    .append(e.box.right).append('\t').append(e.box.bottom).append('\t').append(e.vertical).append('\t').append(e.text).append('\n')
+            }
+        }
+        File(out, "10-selftest-expected.tsv").writeText(meta.toString())
     }
 
     companion object {

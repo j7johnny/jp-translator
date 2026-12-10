@@ -189,6 +189,8 @@ fun SettingsScreen() {
 
         item { SpeedTestSection() }
 
+        item { SelfTestSection() }
+
         item {
             Section("關於") {
                 Text("旅日翻譯 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)

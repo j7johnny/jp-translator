@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import tw.jptranslator.core.GlossaryStore
+import tw.jptranslator.engine.selftest.SelfTest
 import tw.jptranslator.core.ThermalWatch
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
@@ -122,6 +123,7 @@ class AppGraph(val app: Application) {
     val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr())
     val speech = SpeechPipeline(app.assets, asr)
     val ocr = OcrEngine(models, chooser)
+    val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
 
     private val warmedUp = AtomicBoolean(false)
