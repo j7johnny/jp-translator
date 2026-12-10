@@ -1,7 +1,7 @@
 {
-  "note": "v5 第一輪：照 App 畫面上的預設勾選跑（重點：v4 修好的 CPU 掃描、QAIRT、SenseVoice HTP fp32，以及 NPU 前景／背景對照）",
-  "options": {},
-  "only": [],
+  "note": "0.8 第二輪：手機內建 AI（ML Kit 語音辨識／語音翻譯／Gemini Nano、系統語音辨識、廠商 AI App 盤點）＋ SenseVoice 修正版（LayerNorm fp16 溢位）在 CPU／NPU／GPU 上驗證",
+  "options": { "sustained": false },
+  "only": ["vendor-ai", "android-asr", "mlkit-*", "asr-int8-cpu", "ort-info", "asr-ln-*", "asr-scaled-*"],
   "skip": [],
   "params": {}
 }
