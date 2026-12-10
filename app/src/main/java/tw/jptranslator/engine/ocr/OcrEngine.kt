@@ -20,11 +20,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
-import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.engine.ocr.paddle.OcrModel
 import tw.jptranslator.engine.ocr.paddle.OrtModel
 import tw.jptranslator.engine.ocr.paddle.PaddleKeys
 import tw.jptranslator.engine.ocr.paddle.PaddleLayout
+import tw.jptranslator.engine.ocr.paddle.PaddleParams
 import tw.jptranslator.engine.ocr.paddle.PaddleOcr
 import tw.jptranslator.engine.ocr.paddle.Pixels
 import tw.jptranslator.engine.vision.Box
@@ -32,9 +32,11 @@ import tw.jptranslator.engine.vision.TextGroup
 import tw.jptranslator.engine.vision.TextLayout
 import tw.jptranslator.engine.vision.TextLine
 import tw.jptranslator.models.ModelCatalog
-import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelManager
+import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.models.UseCase
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
@@ -58,7 +60,7 @@ data class OcrTiming(val engine: String, val totalMs: Long, val detMs: Long = 0,
  *
  * PP-OCRv6 載入或執行失敗時，這次開 App 就改回 ML Kit（原因放在 [paddleError]），不會讓翻譯整個停擺。
  */
-class OcrEngine(private val models: ModelManager, private val settings: SettingsStore) {
+class OcrEngine(private val models: ModelManager, private val chooser: ModelChooser) {
 
     private val japanese by lazy { TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build()) }
     private val chinese by lazy { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) }
@@ -82,21 +84,20 @@ class OcrEngine(private val models: ModelManager, private val settings: Settings
         // 上次 App 被關掉時正在跑 PP-OCR：這次先用內建的，避免一用相機就又閃退。
         // 只停用這一次、不改設定：即時模式幾乎隨時都在辨識，App 因為別的原因被關掉（翻譯模型出錯、記憶體不足）
         // 也會算到這裡來，所以讓使用者按「再試一次」就能恢復。
-        if (NativeGuard.interrupted.any { OCR_STEP in it } && settings.current.ocrModelId != ModelCatalog.OCR_BUILT_IN) {
+        if (NativeGuard.interrupted.any { OCR_STEP in it }) {
             Log.w(TAG, "上次在文字辨識時被關閉，這次先用內建的 ML Kit")
             _paddleError.value = "上次 App 意外關閉時正在用它，這次先改用內建的。不確定是不是它造成的，可以再試一次"
         }
     }
 
-    /** 目前會用的 PP-OCR 模型；設定選的是內建、模型沒下載、或這次已經失敗過，就是 null。 */
-    private fun paddleSpec(): ModelSpec? {
+    /** [useCase] 會用的 PP-OCR 模型；選到的是內建的、或這次已經失敗過，就是 null。 */
+    private fun paddleSpec(useCase: UseCase): ModelSpec? {
         if (_paddleError.value != null) return null
-        return models.spec(settings.current.ocrModelId)
-            ?.takeIf { it.kind == ModelKind.OCR && it.files.isNotEmpty() && models.isInstalled(it) }
+        return chooser.choose(useCase, ModelSlot.OCR).spec?.takeIf { !it.bundled }
     }
 
-    /** 目前實際會用哪一套引擎（顯示用）。 */
-    fun activeName(): String = paddleSpec()?.shortName ?: ModelCatalog.ocr.first().shortName
+    /** [useCase] 實際會用哪一套引擎（顯示用）。 */
+    fun active(useCase: UseCase): ModelSpec = paddleSpec(useCase) ?: ModelCatalog.ocr.first { it.bundled }
 
     /** 使用者重新選了引擎：之前的失敗紀錄清掉，再給它一次機會。 */
     fun retryPaddle() {
@@ -108,9 +109,15 @@ class OcrEngine(private val models: ModelManager, private val settings: Settings
      * [mergeVertical]：把直排文字（漫畫對話框）緊鄰的欄合併成一塊再翻譯；只對日文有意義。
      * [thorough]：拍下來的照片、暫停的畫面，可以多花一點時間把小字也讀完；即時模式不用（要快）。
      */
-    suspend fun recognize(bitmap: Bitmap, source: Lang, mergeVertical: Boolean = true, thorough: Boolean = false): List<OcrBlock> {
+    suspend fun recognize(
+        bitmap: Bitmap,
+        source: Lang,
+        useCase: UseCase,
+        mergeVertical: Boolean = true,
+        thorough: Boolean = false,
+    ): List<OcrBlock> {
         val merge = mergeVertical && source == Lang.JA
-        val spec = paddleSpec()
+        val spec = paddleSpec(useCase)
         // 已經改用內建的了：把 PP-OCR 佔的記憶體放掉
         if (spec == null && paddle != null) release()
         spec?.let {
@@ -168,7 +175,8 @@ class OcrEngine(private val models: ModelManager, private val settings: Settings
         releasePaddle()
         return NativeGuard.step(OCR_SLOT, "載入${OCR_STEP}模型（${spec.shortName}）") {
             OrtNative.load()
-            val keys = PaddleKeys.parse(models.fileOf(spec, spec.files.first { it.path == ModelCatalog.OCR_KEYS }).readText())
+            val keysFile = spec.files.first { it.path == ModelCatalog.OCR_KEYS || it.path == ModelCatalog.OCR_KEYS_TXT }
+            val keys = PaddleKeys.load(keysFile.path, models.fileOf(spec, keysFile).readText())
             check(keys.size > 1000) { "字表讀不到（${keys.size} 個字）" }
             val det = OrtModel(models.fileOf(spec, spec.files.first { it.path == ModelCatalog.OCR_DET }).path, THREADS)
             val rec = try {
@@ -177,7 +185,8 @@ class OcrEngine(private val models: ModelManager, private val settings: Settings
                 det.close()
                 throw t
             }
-            Loaded(spec.id, det, rec, PaddleOcr(det, rec, keys)).also {
+            val params = if (spec.id == ModelCatalog.OCR_MANGA) PaddleParams.MANGA else PaddleParams.STOCK
+            Loaded(spec.id, det, rec, PaddleOcr(det, rec, keys, params)).also {
                 paddle = it
                 Log.i(TAG, "已載入 ${spec.shortName}（ONNX Runtime ${OrtNative.nativeVersion()}，字表 ${keys.size} 字）")
             }

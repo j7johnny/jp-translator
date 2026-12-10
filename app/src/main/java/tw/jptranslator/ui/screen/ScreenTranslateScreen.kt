@@ -55,6 +55,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import tw.jptranslator.App
 import tw.jptranslator.ui.common.LocalAppNav
 import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.ui.common.OutlinedButton
 import tw.jptranslator.service.QuickTiles
 import tw.jptranslator.service.ScreenTranslateBus
@@ -248,16 +249,16 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 // 用哪一套引擎找出畫面上的字（相機分頁也是同一套）
                 val states by App.graph.models.states.collectAsState()
                 val ocrError by App.graph.ocr.paddleError.collectAsState()
-                val ocrName = remember(settings.ocrModelId, states, ocrError) { App.graph.ocr.activeName() }
+                val ocr = remember(settings, states, ocrError) { App.graph.ocr.active(UseCase.SCREEN) }
                 val nav = LocalAppNav.current
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("文字辨識引擎：$ocrName", style = MaterialTheme.typography.bodyLarge)
+                        Text("文字辨識引擎：${ocr.shortName}", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            if (settings.ocrModelId == ModelCatalog.OCR_BUILT_IN) {
-                                "直排的漫畫、遊戲文字讀得亂的話，可以換成 PP-OCRv6（要下載 30 MB）。"
+                            if (ocr.bundled) {
+                                "直排的漫畫、遊戲文字讀得亂的話，下載 PP-OCRv6 漫畫版（22 MB）就會自動改用它。"
                             } else {
-                                "直排文字比較準；覺得慢或有問題可以換回內建的 ML Kit。"
+                                "直排文字比較準；覺得慢或有問題可以在「設定 → 用途」改回內建的 ML Kit。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

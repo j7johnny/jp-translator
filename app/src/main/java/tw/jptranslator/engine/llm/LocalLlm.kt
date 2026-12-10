@@ -1,16 +1,16 @@
 package tw.jptranslator.engine.llm
 
-import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.models.Sampling
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingDeque
 import kotlin.concurrent.thread
 
@@ -22,12 +22,14 @@ sealed interface LlmStatus {
      * 正在載入 [name]。[previous] 是原本在記憶體裡的模型：
      * null = 原本沒有載入任何模型；和 [name] 相同 = 同一個模型因為設定改變而重新載入；
      * 其他 = 從 [previous] 切換過來。[since] 是開始的時間（毫秒）。
+     * [background]：在背景載入，這段時間其他已經載入的模型照常翻譯（不用等）。
      */
-    data class Loading(val name: String, val previous: String? = null, val since: Long = 0) : LlmStatus
+    data class Loading(val name: String, val previous: String? = null, val since: Long = 0, val background: Boolean = false) : LlmStatus
 
     /** [loadMs] 是載入花的時間，[at] 是載入完成的時間（毫秒）。 */
     data class Ready(val name: String, val info: String, val loadMs: Long = 0, val at: Long = 0) : LlmStatus
-    data class Error(val message: String) : LlmStatus
+    /** [name]：是哪個模型出錯（知道的話）；別的用法的模型出錯時不用在這一頁提醒。 */
+    data class Error(val message: String, val name: String? = null) : LlmStatus
 }
 
 class LlmException(message: String) : Exception(message)
@@ -45,6 +47,31 @@ data class LlmConfig(
     /** 放到 GPU 的層數；0 = 只用 CPU。 */
     val gpuLayers: Int = 0,
 )
+
+/**
+ * 記憶體裡最多同時留幾個翻譯模型、加起來最大多少（位元組，照模型檔的大小算）。
+ * 一個模型自己就超過 [maxBytes] 時還是可以載入，只是會先把其他的都卸掉。
+ */
+data class LlmBudget(val maxModels: Int, val maxBytes: Long) {
+    companion object {
+        /**
+         * 依手機的記憶體決定：16 GB 左右以上留 3 個、12 GB 左右留 2 個，其他 1 個；
+         * 加起來不超過記憶體的 35%（模型檔是用 mmap 讀的，記憶體吃緊時系統可以先丟掉，不會直接把 App 關掉）。
+         * [override]：使用者在設定裡指定的個數（0 = 自動）。
+         */
+        fun forDevice(totalMemBytes: Long, override: Int = 0): LlmBudget {
+            val gb = totalMemBytes / (1L shl 30).toDouble()
+            val auto = when {
+                gb >= 14.5 -> 3
+                gb >= 9.5 -> 2
+                else -> 1
+            }
+            val count = if (override in 1..4) override else auto
+            val fraction = if (override in 1..4) 0.5 else 0.35
+            return LlmBudget(count, (totalMemBytes * fraction).toLong())
+        }
+    }
+}
 
 /** 一趟連續批次的速度（診斷、測速用）。 */
 data class LlmPerf(
@@ -69,17 +96,26 @@ data class LlmPerf(
 typealias ChatTemplater = (system: String?, user: String) -> String?
 
 /**
- * 包裝 llama.cpp：一次只載入一個模型，由一條專用的執行緒負責所有運算。
+ * 包裝 llama.cpp。
  *
- * 請求（對話、相機、螢幕、字幕要翻的每一句）都先排進佇列。執行緒用「連續批次」的方式處理：
+ * 運算由一條專用的執行緒負責。請求（對話、相機、螢幕、字幕要翻的每一句）都先排進佇列，用「連續批次」處理：
  * 同時最多跑 [LlmConfig.parallel] 個請求，哪一個先翻完，就補下一個進來。
  * 手機上一次只算一句時，大部分時間花在讀記憶體；幾句一起算，總速度可以快好幾倍。
+ *
+ * 各種用法（對話、相機、螢幕、字幕）可能用不同的模型，所以記憶體裡可以同時留好幾個（上限見 [LlmBudget]），
+ * 換用法時不用重新載入。要換成還沒載入的模型時可以「背景載入」（[prefetch]）：
+ * 另一條執行緒在載入的同時，已經載入的模型照常翻譯；要用新模型的請求先排在旁邊，載好了馬上接著跑。
  */
 class LocalLlm(
-    private val context: Context,
+    private val backend: LlmBackend,
     private val config: () -> LlmConfig = { LlmConfig() },
+    private val budget: () -> LlmBudget = { LlmBudget(1, Long.MAX_VALUE) },
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private sealed interface Task
+
+    /** 只是用來叫醒翻譯執行緒（[inbox] 有東西了）。 */
+    private object Wake : Task
 
     /** 載入、卸載、測速等需要獨佔模型的工作。 */
     private class Control(val block: () -> Any?) : Task {
@@ -116,17 +152,70 @@ class LocalLlm(
         var error: Throwable? = null
     }
 
+    /** 一個載入好的模型。 */
+    private class Session(val key: String, val model: LlmModel, val handle: Long, val gpu: Boolean, val bytes: Long) {
+        var threads = 0
+
+        /** 最近一次用它翻譯的時間（[clock]）。 */
+        var lastUsed = 0L
+    }
+
+    /**
+     * 排隊的工作。其他執行緒只能從尾端放（[LinkedBlockingDeque.put]）；
+     * 只有翻譯執行緒自己會從最前面放回或拿走，所以翻譯執行緒看到的「最前面」不會被別人換掉。
+     */
     private val queue = LinkedBlockingDeque<Task>()
 
+    /**
+     * 其他執行緒要翻譯執行緒「儘快」做的小事（開始背景載入、背景載入完成、記憶體不夠時卸載）。
+     * 不放進 [queue] 的最前面：那樣會和翻譯執行緒正在拿的請求互相搶。翻譯執行緒每拿一個工作之前先做完這裡的。
+     */
+    private val inbox = ConcurrentLinkedQueue<() -> Unit>()
+
     // ── 以下只在 worker 執行緒上讀寫 ──
-    private var handle = 0L
-    private var loadedKey: String? = null
-    private var loadedModel: LlmModel? = null
-    private var loadedGpu = false
-    private var appliedThreads = 0
+    /** 載入好的模型，最近用過的排在最後。 */
+    private val sessions = LinkedHashMap<String, Session>(8, 0.75f, true)
+
+    /** 正在背景載入的模型（key → 開始的時間）。 */
+    private val pending = HashMap<String, Long>()
+
+    /** 背景載入中的模型多大（算預算用）。 */
+    private val pendingBytes = HashMap<String, Long>()
+
+    /** 等背景載入完成的請求（記住當時要的是哪一個 key：設定在載入途中改了也找得回來）。 */
+    private val parked = ArrayList<Pair<String, Gen>>()
+
+    /** 背景載入中途被取消（模型被刪掉、全部卸載）：載好了也不要。 */
+    private val cancelledPending = HashSet<String>()
+
+    /** 背景載入失敗的時間：一段時間內不要每一句都重試。 */
+    private val failedAt = HashMap<String, Long>()
+
+    /** 載入用的執行緒：背景載入時，翻譯執行緒照常用其他模型翻譯。 */
+    private val loader = Executors.newSingleThreadExecutor { r -> Thread(r, "llm-loader").apply { isDaemon = true } }
+
+    /** 給其他執行緒查詢的快照：哪些模型已經可以用、哪些正在背景載入（key）。 */
+    @Volatile
+    private var readyKeys: Set<String> = emptySet()
+
+    @Volatile
+    private var loadingKeys: Set<String> = emptySet()
+
+    /** 每個已載入的模型最近一次用來翻譯的時間（key → [clock]）。 */
+    @Volatile
+    private var usedAt: Map<String, Long> = emptyMap()
+
+    /** 每個已載入的模型多大（key → 位元組）。 */
+    @Volatile
+    private var loadedBytes: Map<String, Long> = emptyMap()
 
     private val _status = MutableStateFlow<LlmStatus>(LlmStatus.Idle)
     val status: StateFlow<LlmStatus> = _status.asStateFlow()
+
+    private val _loaded = MutableStateFlow<List<String>>(emptyList())
+
+    /** 記憶體裡的模型名稱（最近用過的排在前面）。 */
+    val loaded: StateFlow<List<String>> = _loaded.asStateFlow()
 
     private val _perf = MutableStateFlow<LlmPerf?>(null)
 
@@ -134,36 +223,54 @@ class LocalLlm(
     val perf: StateFlow<LlmPerf?> = _perf.asStateFlow()
 
     init {
+        // 放在所有屬性的後面：翻譯執行緒一開始就會用到上面這些
         // 不用最高優先權：llama.cpp 的工作執行緒會繼承，並在 token 之間忙等，會搶走畫面與收音的 CPU
         thread(name = "local-llm", isDaemon = true) { loop() }
     }
 
     private fun loop() {
         while (true) {
+            drainInbox()
             val task = try {
                 queue.take()
             } catch (e: InterruptedException) {
                 return
             }
+            drainInbox()
             when (task) {
+                Wake -> Unit
                 is Control -> try {
                     task.done.complete(task.block())
                 } catch (t: Throwable) {
                     task.done.completeExceptionally(t)
                 }
                 is Gen -> {
+                    // 要用的模型正在背景載入：先排在旁邊，讓後面用其他模型的請求先跑
+                    val key = keyOf(task.model)
+                    if (sessions[key] == null && pending.containsKey(key)) {
+                        parked += key to task
+                        continue
+                    }
                     // 放回最前面，由 pump() 連同後面排隊的請求一起處理
                     queue.addFirst(task)
                     try {
                         pump()
                     } catch (t: Throwable) {
-                        Log.e(TAG, "翻譯執行緒發生錯誤", t)
-                        (queue.peekFirst() as? Gen)?.takeIf { it === task }?.let {
-                            queue.pollFirst()
-                            it.fail(LlmException(t.message ?: "本地模型發生錯誤"))
-                        }
+                        logE("翻譯執行緒發生錯誤", t)
+                        if (queue.remove(task)) task.fail(LlmException(t.message ?: "本地模型發生錯誤"))
                     }
                 }
+            }
+        }
+    }
+
+    private fun drainInbox() {
+        while (true) {
+            val block = inbox.poll() ?: return
+            try {
+                block()
+            } catch (t: Throwable) {
+                logE("背景工作失敗", t)
             }
         }
     }
@@ -175,82 +282,265 @@ class LocalLlm(
         return task.done.await() as T
     }
 
-    private fun ensureNative() {
-        LlamaNative.init(
-            context.applicationInfo.nativeLibraryDir,
-            CrashReporter.nativeAbortFile(context).path,
-            File(context.cacheDir, "cl-cache").apply { mkdirs() }.path,
-        )
+    /** 不等結果的小事（見 [inbox]）：正在跑的這一趟一結束就處理。 */
+    private fun post(block: () -> Unit) {
+        inbox.add(block)
+        queue.offer(Wake)
     }
 
-    /** 預先載入指定的模型；換模型或改了設定時會先卸載舊的。已經載入就什麼都不做。 */
-    suspend fun ensureLoaded(model: LlmModel) = control { loadLocked(model) }
+    private fun keyOf(model: LlmModel, cfg: LlmConfig = config()): String = "${model.file.path}|${cfg.nCtx}|${cfg.gpuLayers}"
 
-    suspend fun unload() = control { unloadLocked() }
+    private fun sizeOf(model: LlmModel): Long = runCatching { model.file.length() }.getOrDefault(0L)
 
-    private fun unloadLocked() {
-        if (handle != 0L) {
-            LlamaNative.nativeFree(handle)
-            handle = 0L
-            loadedKey = null
-            loadedModel = null
-            _status.value = LlmStatus.Idle
+    /** 這個模型已經載入、可以馬上用（任何執行緒都可以呼叫）。 */
+    fun isReady(model: LlmModel): Boolean = keyOf(model) in readyKeys
+
+    /** 這個模型正在背景載入。 */
+    fun isLoading(model: LlmModel): Boolean = keyOf(model) in loadingKeys
+
+    /** 這個模型已經載入，而且最近 [BUSY_MS] 內翻譯過（例如背景的影片轉字幕、螢幕翻譯正在用它）。 */
+    fun isBusy(model: LlmModel): Boolean = usedAt[keyOf(model)]?.let { clock() - it < BUSY_MS } ?: false
+
+    /** 可以背景載入（同時用另一個模型翻譯）。用 GPU 時不行：兩條執行緒會搶同一組 GPU 資源。 */
+    fun backgroundLoadSupported(): Boolean = config().gpuLayers <= 0
+
+    /**
+     * [a] 和 [b] 能不能同時留在記憶體裡（不能的話，背景載入 [b] 會先把 [a] 卸掉，
+     * 這時就不應該一邊載入一邊用 [a] 翻譯）。
+     */
+    fun canKeepTogether(a: LlmModel, b: LlmModel): Boolean = fits(b, listOf(a))
+
+    /** 載入 [model] 時，[others]（都已經載入的）能不能全部留著。 */
+    fun fits(model: LlmModel, others: List<LlmModel>): Boolean {
+        val bgt = budget()
+        val key = keyOf(model)
+        val rest = others.associateBy { keyOf(it) }.filterKeys { it != key }
+        val bytes = sizeOf(model) + rest.entries.sumOf { (k, m) -> loadedBytes[k] ?: sizeOf(m) }
+        return rest.size + 1 <= bgt.maxModels.coerceAtLeast(1) && bytes <= bgt.maxBytes
+    }
+
+    /** 預先載入指定的模型（等它載完）。已經載入就什麼都不做。 */
+    suspend fun ensureLoaded(model: LlmModel) {
+        control { sessionFor(model) }
+    }
+
+    /**
+     * 在背景載入 [model]，不用等：載入的這段時間，已經載入的其他模型照常翻譯。
+     * 已經載入或正在載入就什麼都不做。
+     * 不會為了騰位置卸掉最近 [BUSY_MS] 內用過的模型、也不會卸掉 [keep]（等一下要拿來頂替的）：
+     * 放不下就先不載（之後真的要用時才載）。
+     */
+    fun prefetch(model: LlmModel, keep: LlmModel? = null) {
+        val keepKey = keep?.let { keyOf(it) }
+        post { startBackgroundLoad(model, keepKey) }
+    }
+
+    /** 全部卸載（正在背景載入的，載好了也不要）。 */
+    suspend fun unload() = control {
+        cancelledPending += pending.keys
+        while (sessions.isNotEmpty()) freeSession(sessions.keys.first())
+    }
+
+    /** 卸載某個模型檔（刪除模型時）；正在背景載入的，載好了也不要。 */
+    suspend fun unload(file: File) = control {
+        cancelledPending += pending.keys.filter { it.startsWith("${file.path}|") }
+        sessions.keys.filter { it.startsWith("${file.path}|") }.forEach(::freeSession)
+    }
+
+    /** 只留最近用過的 [keep] 個（記憶體吃緊時）；正在背景載入的也不要了。 */
+    fun trimTo(keep: Int) = post {
+        cancelledPending += pending.keys
+        while (sessions.size > keep.coerceAtLeast(0)) freeSession(sessions.keys.first())
+    }
+
+    private fun publish() {
+        readyKeys = sessions.keys.toSet()
+        loadingKeys = (pending.keys - cancelledPending).toSet()
+        usedAt = sessions.mapValues { it.value.lastUsed }
+        loadedBytes = sessions.mapValues { it.value.bytes }
+        _loaded.value = sessions.values.map { it.model.name }.asReversed()
+    }
+
+    private fun freeSession(key: String) {
+        val s = sessions.remove(key) ?: return
+        backend.free(s.handle)
+        logI("卸載 ${s.model.name}")
+        publish()
+        if (sessions.isEmpty() && pending.isEmpty()) _status.value = LlmStatus.Idle
+    }
+
+    private fun overBudget(extraCount: Int, extraBytes: Long): Boolean {
+        val bgt = budget()
+        val used = sessions.values.sumOf { it.bytes } + pending.keys.sumOf { k -> pendingBytes[k] ?: 0L }
+        return sessions.size + pending.size + extraCount > bgt.maxModels.coerceAtLeast(1) || used + extraBytes > bgt.maxBytes
+    }
+
+    /**
+     * 要放進 [bytes] 大小的新模型：先卸掉同一個檔案但設定不同的（改了 context 長度、GPU），
+     * 再從最久沒用的開始卸，直到個數和大小都在預算內（正在背景載入的也算在內，它們載好之後會佔位置）。
+     * [protect] 裡的不卸；只卸 [protect] 以外的也騰不出位置時回傳 false（什麼都不卸）。
+     */
+    private fun makeRoom(model: LlmModel, key: String, bytes: Long, protect: Set<String> = emptySet()): Boolean {
+        sessions.keys.filter { it != key && it.startsWith("${model.file.path}|") && it !in protect }.forEach(::freeSession)
+        if (protect.isNotEmpty()) {
+            // 先算算看：卸掉所有沒保護的，夠不夠
+            val bgt = budget()
+            val kept = sessions.filterKeys { it in protect }.values
+            val pendingBytesSum = pending.keys.sumOf { k -> pendingBytes[k] ?: 0L }
+            val count = kept.size + pending.size + 1
+            val total = kept.sumOf { it.bytes } + pendingBytesSum + bytes
+            if (count > bgt.maxModels.coerceAtLeast(1) || total > bgt.maxBytes) return false
+        }
+        while (overBudget(1, bytes)) {
+            val victim = sessions.keys.firstOrNull { it !in protect } ?: break
+            freeSession(victim)
+        }
+        return true
+    }
+
+    /** 新的模型載好之後：還超過預算的話，從最久沒用的開始卸（不卸 [keepKey]）。 */
+    private fun trimToBudget(keepKey: String) {
+        while (overBudget(0, 0)) {
+            val victim = sessions.keys.firstOrNull { it != keepKey } ?: break
+            freeSession(victim)
         }
     }
 
-    private fun loadLocked(model: LlmModel) {
+    private fun loadArgs(cfg: LlmConfig) = cfg.threads.coerceIn(1, 16)
+
+    /** 載入（在翻譯執行緒上，等它載完）。已經載入就直接回傳。 */
+    private fun sessionFor(model: LlmModel): Session {
         val cfg = config()
-        val key = "${model.file.path}|${cfg.nCtx}|${cfg.gpuLayers}"
-        if (handle != 0L && loadedKey == key) {
-            applyThreads(cfg)
-            return
+        val key = keyOf(model, cfg)
+        sessions[key]?.let {
+            applyThreads(it, cfg)
+            return it
         }
-        ensureNative()
-        // 先公布「載入中／切換中」再卸載舊模型：釋放幾 GB 的記憶體也要時間，這段期間畫面上就要看得到
-        val t0 = System.currentTimeMillis()
-        _status.value = LlmStatus.Loading(model.name, loadedModel?.name.takeIf { handle != 0L }, t0)
-        if (handle != 0L) {
-            LlamaNative.nativeFree(handle)
-            handle = 0L
-            loadedKey = null
-            loadedModel = null
-        }
+        backend.init()
         if (!model.file.exists()) {
-            _status.value = LlmStatus.Error("找不到模型檔：${model.file.name}")
+            _status.value = LlmStatus.Error("找不到模型檔：${model.file.name}", model.name)
             throw LlmException("找不到模型檔：${model.file.name}")
         }
+        val bytes = sizeOf(model)
+        // 先公布「載入中／切換中」再卸載舊模型：釋放幾 GB 的記憶體也要時間，這段期間畫面上就要看得到
+        val t0 = clock()
+        val previous = sessions.values.lastOrNull()?.model?.name
+        _status.value = LlmStatus.Loading(model.name, previous, t0)
+        makeRoom(model, key, bytes)
         val gpu = cfg.gpuLayers > 0
-        val threads = cfg.threads.coerceIn(1, 16)
+        val threads = loadArgs(cfg)
         val h = NativeGuard.step("llm", "載入翻譯模型 ${model.name}${if (gpu) GPU_MARK else ""}") {
-            LlamaNative.nativeLoad(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers)
+            backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers)
         }
         if (h == 0L) {
-            _status.value = LlmStatus.Error("無法載入 ${model.name}")
+            _status.value = LlmStatus.Error("無法載入 ${model.name}", model.name)
             throw LlmException("無法載入模型 ${model.name}（檔案可能損毀，或格式不支援）")
         }
-        handle = h
-        loadedKey = key
-        loadedModel = model
-        loadedGpu = gpu
-        appliedThreads = threads
-        val info = LlamaNative.nativeModelInfo(h)?.toString(Charsets.UTF_8).orEmpty()
-        val now = System.currentTimeMillis()
-        Log.i(TAG, "載入 ${model.name} 花了 ${now - t0} ms：$info")
+        return register(key, model, h, gpu, threads, bytes, t0).also { trimToBudget(key) }
+    }
+
+    private fun register(key: String, model: LlmModel, h: Long, gpu: Boolean, threads: Int, bytes: Long, t0: Long): Session {
+        // 背景載入的途中又被要求「現在就要」而另外載了一份（例如測速）：留先載好的那一份
+        sessions[key]?.let { existing ->
+            backend.free(h)
+            publish()
+            return existing
+        }
+        val s = Session(key, model, h, gpu, bytes).also { it.threads = threads }
+        sessions[key] = s
+        publish()
+        val info = runCatching { backend.modelInfo(h) }.getOrDefault("")
+        val now = clock()
+        logI("載入 ${model.name} 花了 ${now - t0} ms：$info")
         _status.value = LlmStatus.Ready(model.name, info, now - t0, now)
+        return s
+    }
+
+    /**
+     * 在翻譯執行緒上呼叫：決定要不要背景載入、騰出位置，然後交給載入用的執行緒。
+     * 不卸最近用過的模型和 [keepKey]；騰不出位置、用 GPU、或剛剛才失敗過，就先不載。
+     */
+    private fun startBackgroundLoad(model: LlmModel, keepKey: String?) {
+        val cfg = config()
+        val key = keyOf(model, cfg)
+        if (sessions.containsKey(key) || pending.containsKey(key)) return
+        if (!model.file.exists() || !backgroundLoadSupported()) return
+        failedAt[key]?.let { if (clock() - it < RETRY_FAILED_MS) return }
+        val now = clock()
+        val protect = sessions.filterValues { now - it.lastUsed < BUSY_MS && it.lastUsed > 0 }.keys + listOfNotNull(keepKey)
+        backend.init()
+        val bytes = sizeOf(model)
+        val previous = sessions.values.lastOrNull()?.model?.name
+        // 載它就得卸掉別人正在用的：先不載，等真的要用時再說（那時會先借用已經載入的模型）
+        if (!makeRoom(model, key, bytes, protect)) return
+        // 騰位置時把唯一的一個也卸掉了：這次其實不能邊載邊翻
+        val background = sessions.isNotEmpty()
+        pending[key] = now
+        pendingBytes[key] = bytes
+        cancelledPending.remove(key)
+        publish()
+        _status.value = LlmStatus.Loading(model.name, previous, now, background)
+        val gpu = cfg.gpuLayers > 0
+        val threads = loadArgs(cfg)
+        loader.execute {
+            val h = try {
+                NativeGuard.step("llm-load", "背景載入翻譯模型 ${model.name}") {
+                    backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers)
+                }
+            } catch (t: Throwable) {
+                logE("背景載入 ${model.name} 失敗", t)
+                0L
+            }
+            post { finishBackgroundLoad(key, model, h, gpu, threads, bytes, now) }
+        }
+    }
+
+    private fun finishBackgroundLoad(key: String, model: LlmModel, h: Long, gpu: Boolean, threads: Int, bytes: Long, t0: Long) {
+        pending.remove(key)
+        pendingBytes.remove(key)
+        val cancelled = cancelledPending.remove(key)
+        // 不管結果如何，「正在載入」都要先拿掉（下面 register 遇到已經有一份時不會再公布）
+        publish()
+        val waiting = parked.filter { it.first == key }.map { it.second }
+        parked.removeAll { it.first == key }
+        fun failAll(message: String) = waiting.forEach { it.fail(LlmException(message)) }
+        when {
+            cancelled -> {
+                if (h != 0L) backend.free(h)
+                if (sessions.isEmpty() && pending.isEmpty()) _status.value = LlmStatus.Idle
+                failAll("模型已卸載")
+            }
+            h == 0L -> {
+                failedAt[key] = clock()
+                _status.value = LlmStatus.Error("無法載入 ${model.name}", model.name)
+                failAll("無法載入模型 ${model.name}（檔案可能損毀，或格式不支援）")
+            }
+            else -> {
+                try {
+                    register(key, model, h, gpu, threads, bytes, t0)
+                    trimToBudget(key)
+                } catch (t: Throwable) {
+                    failAll(t.message ?: "無法載入模型 ${model.name}")
+                    return
+                }
+                // 等它的請求放回最前面，照原本的順序
+                for (job in waiting.asReversed()) queue.addFirst(job)
+            }
+        }
     }
 
     /** 執行緒數改了不用重新載入，直接套用。 */
-    private fun applyThreads(cfg: LlmConfig) {
+    private fun applyThreads(s: Session, cfg: LlmConfig) {
         val threads = cfg.threads.coerceIn(1, 16)
-        if (handle != 0L && threads != appliedThreads) {
-            LlamaNative.nativeSetThreads(handle, threads, threads)
-            appliedThreads = threads
+        if (threads != s.threads) {
+            backend.setThreads(s.handle, threads, threads)
+            s.threads = threads
         }
     }
 
     private fun templater(h: Long): ChatTemplater = { system, user ->
-        if (!LlamaNative.nativeHasChatTemplate(h)) null
-        else LlamaNative.nativeApplyTemplate(h, system?.toByteArray(), user.toByteArray(), false)?.toString(Charsets.UTF_8)
+        if (!backend.hasChatTemplate(h)) null
+        else backend.applyTemplate(h, system?.toByteArray(), user.toByteArray(), false)?.toString(Charsets.UTF_8)
     }
 
     /**
@@ -286,20 +576,24 @@ class LocalLlm(
             head.fail(LlmException("已取消"))
             return
         }
-        try {
-            loadLocked(head.model)
+        val session = try {
+            sessionFor(head.model)
         } catch (t: Throwable) {
-            queue.pollFirst()
+            queue.remove(head)
             head.fail(t)
             return
         }
         val model = head.model
         val cfg = config()
-        val result = run(handle, cfg.parallel) { queue.peekFirst().let { it is Gen && it.model == model } }
+        // 其他執行緒有事（例如背景載入好了）就先停下來處理，不要一直接新的請求
+        val result = run(session, cfg.parallel) {
+            while (queue.peekFirst() === Wake) queue.pollFirst()
+            inbox.isEmpty() && queue.peekFirst().let { it is Gen && it.model == model }
+        }
         if (result != null) _perf.value = result
         // 原生程式一個請求都沒拿就回來了（不該發生）：這個請求要以錯誤結束，不然會一直重試、空轉
         if (queue.peekFirst() === head) {
-            queue.pollFirst()
+            queue.remove(head)
             head.fail(LlmException("本地模型無法執行"))
         }
     }
@@ -308,7 +602,9 @@ class LocalLlm(
      * 跑一趟連續批次。[hasNext] 回傳 true 時從佇列最前面拿下一個請求
      * （佇列最前面是別的模型的請求、或載入／卸載的工作時回傳 false，等手上的跑完再處理）。
      */
-    private fun run(h: Long, parallel: Int, hasNext: () -> Boolean): LlmPerf? {
+    private fun run(session: Session, parallel: Int, hasNext: () -> Boolean): LlmPerf? {
+        val h = session.handle
+        session.lastUsed = clock()
         val slots = parallel.coerceIn(1, LlamaNative.MAX_SLOTS)
         val running = arrayOfNulls<Running>(LlamaNative.MAX_SLOTS)
         val params = FloatArray(LlamaNative.MAX_SLOTS * LlamaNative.PARAMS_PER_SLOT)
@@ -373,10 +669,12 @@ class LocalLlm(
             }
         }
 
-        val label = "用 ${loadedModel?.name.orEmpty()} 翻譯${if (loadedGpu) GPU_MARK else ""}"
-        val rc = NativeGuard.step("llm", label) { LlamaNative.nativeRun(h, slots, params, stats, callback) }
+        val label = "用 ${session.model.name} 翻譯${if (session.gpu) GPU_MARK else ""}"
+        val rc = NativeGuard.step("llm", label) { backend.run(h, slots, params, stats, callback) }
         // 正常情況下每一格都已經回報結束；保險起見，還留著的一律以錯誤結束，呼叫端才不會一直等
         for (r in running) r?.job?.fail(LlmException("本地模型產生失敗（錯誤碼 $rc）"))
+        session.lastUsed = clock()
+        usedAt = sessions.mapValues { it.value.lastUsed }
         if (requests == 0) return null
         val perf = LlmPerf(
             promptTokens = stats[0].toInt(),
@@ -387,7 +685,7 @@ class LocalLlm(
             maxActive = stats[5].toInt(),
             requests = requests,
         )
-        Log.d(TAG, "翻了 $requests 句：產生 ${perf.genTokens} tokens，${perf.wallMs} ms（${"%.1f".format(perf.genPerSec)} tok/s，同時最多 ${perf.maxActive} 句）")
+        logI("翻了 $requests 句：產生 ${perf.genTokens} tokens，${perf.wallMs} ms（${"%.1f".format(perf.genPerSec)} tok/s，同時最多 ${perf.maxActive} 句）")
         return perf
     }
 
@@ -403,42 +701,52 @@ class LocalLlm(
         maxTokens: Int,
         prompts: List<(ChatTemplater) -> String>,
     ): LlmPerf = control {
-        loadLocked(model)
-        val h = handle
+        val session = sessionFor(model)
+        val h = session.handle
         val jobs = prompts.map { Gen(model, sampling, maxTokens, {}, { false }, it) }
-        LlamaNative.nativeSetThreads(h, threads, threads)
+        backend.setThreads(h, threads, threads)
         try {
             // 測速的請求不走共用的佇列：暫時放到最前面，跑完才輪到別人
             for (job in jobs.asReversed()) queue.addFirst(job)
             var left = jobs.size
-            val perf = run(h, parallel) { left-- > 0 }
+            val perf = run(session, parallel) { left-- > 0 }
             jobs.firstNotNullOfOrNull { it.failure }?.let { throw it }
             perf ?: throw LlmException("測速沒有產生任何文字")
         } finally {
             // 萬一中途失敗，還沒跑到的測速請求要從佇列拿掉
             queue.removeAll(jobs.toSet())
-            LlamaNative.nativeSetThreads(h, appliedThreads, appliedThreads)
+            backend.setThreads(h, session.threads, session.threads)
         }
     }
 
     fun systemInfo(): String = runCatching {
-        ensureNative()
-        LlamaNative.nativeSystemInfo().toString(Charsets.UTF_8)
+        backend.init()
+        backend.systemInfo()
     }.getOrDefault("")
 
     /** 這支手機上 llama.cpp 可以用的 GPU（名稱與說明）；沒有就是空的。 */
     fun gpuDevices(): List<String> = runCatching {
-        ensureNative()
-        LlamaNative.nativeDevices().toString(Charsets.UTF_8).lines()
+        backend.init()
+        backend.devices().lines()
             .filter { it.isNotBlank() }
             .map { it.replace('\t', '・') }
     }.getOrDefault(emptyList())
+
+    // 單元測試裡沒有 Android 的 Log（呼叫會丟例外）：記錄失敗就算了
+    private fun logI(msg: String) = runCatching { Log.i(TAG, msg) }
+    private fun logE(msg: String, t: Throwable) = runCatching { Log.e(TAG, msg, t) }
 
     companion object {
         private const val TAG = "LocalLlm"
 
         /** 寫在「正在執行的步驟」紀錄裡：上次是在用 GPU 時閃退的話，下次啟動會自動關掉 GPU。 */
         const val GPU_MARK = "（GPU）"
+
+        /** 這麼久之內翻譯過的模型算「有人正在用」：背景載入別的模型時不會為了騰位置卸掉它。 */
+        const val BUSY_MS = 20_000L
+
+        /** 背景載入失敗後，這麼久之內不再自動重試（不然每一句都會重試一次）。 */
+        const val RETRY_FAILED_MS = 60_000L
 
         /** 只解碼完整的 UTF-8 字元，最後半個字元留到下一次。 */
         internal fun decodeComplete(bytes: ByteArray): String {

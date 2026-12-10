@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.AppGraph
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
@@ -179,7 +180,7 @@ class VideoSubtitleRunner(
      */
     private fun resolveModel(options: VideoJobOptions): ModelSpec? {
         val lang = options.sourceLang
-        val wanted = options.asrModelId ?: return graph.asr.modelFor(lang)
+        val wanted = options.asrModelId ?: return graph.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE)
         val spec = graph.models.spec(wanted)?.takeIf { it.kind == ModelKind.ASR }
             ?: throw VideoJobException("找不到指定的語音模型（$wanted）")
         if (!graph.models.isInstalled(spec)) {
@@ -196,7 +197,7 @@ class VideoSubtitleRunner(
 
     private suspend fun checkTranslator() {
         try {
-            graph.translator.translate("こんにちは", Lang.JA, Lang.ZH, emptyList(), Purpose.SUBTITLE, useCache = false)
+            graph.translator.translate("こんにちは", Lang.JA, Lang.ZH, emptyList(), Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -389,7 +390,7 @@ class VideoSubtitleRunner(
         repeat(2) {
             try {
                 val out = graph.translator
-                    .translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, useCache = false)
+                    .translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false)
                     .text.trim()
                 if (out.isNotEmpty()) return out
                 onError("沒有產生譯文")

@@ -17,6 +17,9 @@ import tw.jptranslator.engine.translate.Prompts
 import tw.jptranslator.engine.translate.Purpose
 import tw.jptranslator.engine.video.VideoSubtitleRunner
 import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.ModePlan
+import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.PromptStyle
 import java.io.File
@@ -226,9 +229,15 @@ class LogicTest {
         assertEquals(1, ModelCatalog.llm.count { it.recommended })
         // 內建的文字辨識一定在，而且是設定的預設值
         assertEquals(ModelCatalog.OCR_BUILT_IN, ModelCatalog.ocr.single { it.bundled }.id)
-        assertEquals(ModelCatalog.OCR_BUILT_IN, tw.jptranslator.core.Settings().ocrModelId)
-        val pp = ModelCatalog.ocr.single { !it.bundled }
-        assertEquals(setOf(ModelCatalog.OCR_DET, ModelCatalog.OCR_REC, ModelCatalog.OCR_KEYS), pp.files.map { it.path }.toSet())
+        // 沒有指定的時候，相機和螢幕自動用內建的（還沒下載 PP-OCRv6 時）
+        assertEquals(
+            ModelCatalog.OCR_BUILT_IN,
+            ModePlan.choose(UseCase.CAMERA, ModelSlot.OCR, ModelCatalog.builtIn, { it.bundled }).spec?.id,
+        )
+        for (pp in ModelCatalog.ocr.filter { !it.bundled }) {
+            val keys = if (pp.id == ModelCatalog.OCR_MANGA) ModelCatalog.OCR_KEYS_TXT else ModelCatalog.OCR_KEYS
+            assertEquals(pp.id, setOf(ModelCatalog.OCR_DET, ModelCatalog.OCR_REC, keys), pp.files.map { it.path }.toSet())
+        }
     }
 
     @Test

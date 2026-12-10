@@ -150,6 +150,10 @@ object TextLayout {
     /**
      * 兩行橫排的字是不是同一段（一句話折成兩行）：字差不多大、上下緊鄰，而且對得上——
      * 靠左對齊、置中對齊，或大部分重疊。上面那行比下面短很多又沒對齊的，是另一塊字（例如標題上面的小標籤）。
+     *
+     * 菜單、告示常常是一行一項（「醤油らーめん／味噌らーめん」「850円／950円」「1番線…／2番線…」），
+     * 排得一樣整齊，但每一行是分開的東西，合在一起反而翻不好。所以另外要求「看起來是折行」：
+     * 上面那行夠長（短短幾個字的是清單裡的一項）、沒有在句號驚嘆號結束、下面那行不是從編號或記號開始。
      */
     internal fun sameParagraph(a: LooseLine, b: LooseLine): Boolean {
         if (a.vertical || b.vertical) return false
@@ -165,6 +169,7 @@ object TextLayout {
         if (kotlin.math.abs(across) < small * 0.5f || kotlin.math.abs(across) > small * 1.6f) return false
         val along = dx * ux + dy * uy
         val (up, down) = if (across > 0) a to b else b to a
+        if (!looksWrapped(up.text, down.text)) return false
         val upLen = up.length
         val downLen = down.length
         // 以上面那行的中心為原點，沿走向的位置
@@ -177,6 +182,25 @@ object TextLayout {
         val overlap = min(upLen / 2, shift + downLen / 2) - max(upLeft, downLeft)
         return overlap * 2 >= min(upLen, downLen) && downLen <= upLen * 1.5f
     }
+
+    /** [upper] 和下一行 [lower] 看起來是一句話折成兩行（不是清單裡的兩項）。 */
+    internal fun looksWrapped(upper: String, lower: String): Boolean {
+        val up = upper.trim()
+        val low = lower.trim()
+        if (up.isEmpty() || low.isEmpty()) return false
+        // 短短幾個字的一行是清單裡的一項（菜名、價錢、按鈕）
+        if (up.length < MIN_WRAPPED_CHARS) return false
+        // 上面已經是完整的一句
+        if (up.last() in SENTENCE_END) return false
+        // 下面從編號、記號開始：新的一項
+        if (low.first() in LIST_MARK || low.first().isDigit()) return false
+        // 上面比下面短很多：不是折行（折行時上面那行會排滿）
+        return up.length * 10 >= low.length * 8
+    }
+
+    private const val MIN_WRAPPED_CHARS = 8
+    private const val SENTENCE_END = "。．！？!?」』"
+    private const val LIST_MARK = "※・●○■□◆◇★☆▶►-−—•＊*（(「【"
 
     /** [tail] 是不是接在直排的 [column] 正下方的單獨一個字（句尾的「！」「？」常被框成另一塊）。 */
     private fun isTailOf(tail: LooseLine, column: LooseLine): Boolean {

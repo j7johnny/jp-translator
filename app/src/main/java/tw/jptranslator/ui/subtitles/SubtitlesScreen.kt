@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.ui.common.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -135,7 +136,7 @@ fun SubtitlesScreen(
     }
 
     val lang: Lang? = if (autoLang) null else Lang.JA
-    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang) || settings.cloudAsrEnabled }
+    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang, UseCase.LIVE_SUBTITLE) || settings.cloudAsrEnabled }
 
     val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {

@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
 import tw.jptranslator.R
 import tw.jptranslator.core.ContextLine
@@ -109,7 +110,7 @@ class SubtitleService : LifecycleService() {
         } catch (e: Exception) {
             return fail("無法啟動字幕服務：${e.message}")
         }
-        App.graph.warmUp()
+        App.graph.prepare(UseCase.LIVE_SUBTITLE)
 
         val audio: Flow<FloatArray> = if (source == SubtitleSource.PLAYBACK) {
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
@@ -174,7 +175,7 @@ class SubtitleService : LifecycleService() {
                     .map { ContextLine(it.from, it.source, it.translation) }
                 try {
                     val t = withContext(Dispatchers.Default) {
-                        g.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE) { partial ->
+                        g.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.LIVE_SUBTITLE) { partial ->
                             upsert(SubtitleLine(id, from, text, partial, done = false))
                         }
                     }
@@ -188,7 +189,7 @@ class SubtitleService : LifecycleService() {
         }
 
         try {
-            g.speech.run(audio, VadTuning.SUBTITLE) { lang }.collect { ev ->
+            g.speech.run(audio, VadTuning.SUBTITLE, UseCase.LIVE_SUBTITLE) { lang }.collect { ev ->
                 when (ev) {
                     is SpeechEvent.Partial -> {
                         SubtitleBus._partial.value = ev.text

@@ -1,7 +1,7 @@
 package tw.jptranslator.engine.llm
 
 /** llama.cpp 的 JNI 介面（實作在 src/main/cpp/llama_jni.cpp）。 */
-internal object LlamaNative {
+object LlamaNative {
 
     /** [nativeRun] 向 Kotlin 要請求、回報結果用的介面；都在呼叫 nativeRun 的那條執行緒上被呼叫。 */
     interface RunCallback {

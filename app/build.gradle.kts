@@ -28,8 +28,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.4.0"
+        versionCode = 10
+        versionName = "1.5.0"
 
         ndk {
             // ROG Phone 9（Snapdragon 8 Elite）只需要 64 位元 ARM
@@ -136,6 +136,14 @@ tasks.withType<Test>().configureEach {
     providers.gradleProperty("ocrLab").orNull?.let {
         systemProperty("ocrLab", it)
         jvmArgs("-Xcheck:jni")
+        testLogging.showStandardStreams = true
+    }
+    // 翻譯引擎的實機模型測試（選用）：-PllmLab=<資料夾>，裡面是電腦版編好的 libllama-jni.so（build/）與後端（build/bin/）。
+    providers.gradleProperty("llmLab").orNull?.let { lab ->
+        systemProperty("llmLab", lab)
+        providers.gradleProperty("llmModels").orNull?.let { systemProperty("llmModels", it) }
+        jvmArgs("-Djava.library.path=$lab/build")
+        environment("LD_LIBRARY_PATH", "$lab/build/bin:$lab/build")
         testLogging.showStandardStreams = true
     }
     if (visualCheck) {

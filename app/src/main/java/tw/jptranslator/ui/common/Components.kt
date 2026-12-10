@@ -110,9 +110,14 @@ class AppNav(
     val openOcrModels: () -> Unit = {},
     /** 一般設定（雲端 AI 的金鑰等） */
     val openSettings: () -> Unit = {},
+    /** 各用途用哪些模型的總覽 */
+    val openUses: () -> Unit = {},
 )
 
 val LocalAppNav = staticCompositionLocalOf { AppNav() }
+
+/** 這一頁是哪一種用法（決定狀態列和快速切換面板顯示哪些模型）；設定頁是 null。 */
+val LocalUseCase = staticCompositionLocalOf<tw.jptranslator.models.UseCase?> { null }
 
 /** 從 Compose 拿到的 Context 找出所在的 Activity。 */
 fun Context.findActivity(): Activity? {

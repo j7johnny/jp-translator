@@ -1,6 +1,9 @@
 package tw.jptranslator
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.util.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -10,7 +13,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import tw.jptranslator.core.CrashReporter
@@ -23,16 +27,24 @@ import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.CloudAsr
 import tw.jptranslator.engine.audio.SpeechPipeline
 import tw.jptranslator.engine.cloud.CloudService
+import tw.jptranslator.engine.llm.JniLlmBackend
+import tw.jptranslator.engine.llm.LlamaNative
+import tw.jptranslator.engine.llm.LlmBudget
 import tw.jptranslator.engine.llm.LlmConfig
-import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.ModePlan
+import tw.jptranslator.models.ModelChooser
+import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.QuickTiles
+import tw.jptranslator.service.ScreenTranslateBus
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 class App : Application() {
@@ -44,6 +56,20 @@ class App : Application() {
         // 這裡不預先載入模型：行程也可能只是為了快速設定面板的方塊而啟動，
         // 那時載入 1 GB 以上的模型只會拖慢正在用的其他 App。等有畫面或服務時才 warmUp()
         QuickTiles.watch(this, graph.scope)
+        // 記憶體吃緊（App 退到背景很久、或系統快不夠用了）：翻譯模型只留一個
+        registerComponentCallbacks(object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                @Suppress("DEPRECATION")
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                    graph.onLowMemory()
+                }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) {}
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() = graph.onLowMemory()
+        })
     }
 
     companion object {
@@ -62,20 +88,42 @@ class AppGraph(val app: Application) {
 
     val settings = SettingsStore(app)
     val models = ModelManager(app, scope)
+    val chooser = ModelChooser(models, settings)
     val openCC = OpenCC(app.assets)
-    val llm = LocalLlm(app) {
-        val s = settings.current
-        LlmConfig(nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0)
-    }
+
+    /** 手機的記憶體（決定翻譯模型可以同時留幾個）。 */
+    val totalMemBytes: Long = runCatching {
+        val info = ActivityManager.MemoryInfo()
+        app.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        info.totalMem
+    }.getOrDefault(8L shl 30)
+
+    val llm = LocalLlm(
+        JniLlmBackend {
+            LlamaNative.init(
+                app.applicationInfo.nativeLibraryDir,
+                CrashReporter.nativeAbortFile(app).path,
+                File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
+            )
+        },
+        config = {
+            val s = settings.current
+            LlmConfig(nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0)
+        },
+        budget = { LlmBudget.forDevice(totalMemBytes, settings.current.llmKeepLoaded) },
+    )
     val cloud = CloudService()
-    val translator = TranslationService(app, settings, models, llm, cloud, openCC)
+    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC)
     val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
-    val asr = AsrEngine(models, settings, openCC, CloudAsr())
+    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr())
     val speech = SpeechPipeline(app.assets, asr)
-    val ocr = OcrEngine(models, settings)
+    val ocr = OcrEngine(models, chooser)
     val speaker = Speaker(app, settings)
 
     private val warmedUp = AtomicBoolean(false)
+
+    /** 使用者現在在用哪一種（看著的分頁、剛開始的字幕或螢幕翻譯）：它要的模型先在背景載好。 */
+    private val focus = MutableStateFlow<UseCase?>(null)
 
     /**
      * 在背景預先載入字典與模型（第一次翻譯時不用等），之後跟著設定自動換模型。
@@ -84,68 +132,69 @@ class AppGraph(val app: Application) {
     fun warmUp() {
         if (!warmedUp.compareAndSet(false, true)) return
         scope.launch { openCC.warmUp() }
-        scope.launch { preloadModels() }
         watchModelSelection()
     }
 
-    suspend fun preloadModels() {
-        if (settings.current.engineMode == EngineMode.CLOUD_ONLY) return
-        // 上次是在載入或使用模型時被關掉的：這次先不自動載入，避免一開 App 就又閃退
-        if (NativeGuard.interrupted.isNotEmpty()) {
-            Log.w("App", "上次在「${NativeGuard.interrupted.joinToString()}」時被關閉，略過預先載入")
-            return
-        }
-        loadSelectedLlm()
-        asr.warmUp(null)
-    }
-
-    /** 載入目前選用的本地翻譯模型（已經載入就什麼都不做）。 */
-    private suspend fun loadSelectedLlm() {
-        val spec = translator.localModel() ?: return
-        runCatching {
-            llm.ensureLoaded(LlmModel(models.primaryFile(spec), spec.name))
-        }.onFailure { Log.w("App", "預載翻譯模型失敗：${it.message}") }
+    /**
+     * 要開始用 [useCase] 了（進到那一頁、開始字幕或螢幕翻譯）：在背景把它要的翻譯模型和語音模型載好。
+     * 翻譯模型是背景載入：這段時間已經載入的其他模型照常翻譯（見 [TranslationService]），不用等。
+     */
+    fun prepare(useCase: UseCase) {
+        warmUp()
+        focus.value = useCase
     }
 
     /**
-     * 使用者換了模型、下載好新模型或改了執行緒設定時，馬上在背景載入，
-     * 畫面左上角立刻看得到「切換中／載入中」，而不是等到下一次翻譯才卡住。
+     * 換了用法、換了模型、下載好新模型或改了執行緒設定時，馬上在背景載入，
+     * 畫面左上角立刻看得到「載入中」，而不是等到下一次翻譯才卡住。
      */
     @OptIn(FlowPreview::class)
     private fun watchModelSelection() {
-        // 上次是在原生步驟中被關掉的：這次都等到真的要用時才載入（同 preloadModels）
-        if (NativeGuard.interrupted.isNotEmpty()) return
+        // 上次是在原生步驟中被關掉的：這次都等到真的要用時才載入，避免一開 App 就又閃退
+        if (NativeGuard.interrupted.isNotEmpty()) {
+            Log.w("App", "上次在「${NativeGuard.interrupted.joinToString()}」時被關閉，不預先載入模型")
+            return
+        }
         // 下載進度會一直更新 states，只在「已安裝的模型」有變時才重新檢查
         val installed = models.states
             .map { st -> st.filterValues { it is InstallState.Installed }.keys }
             .distinctUntilChanged()
 
         scope.launch {
-            combine(settings.state, installed) { s, _ ->
-                if (s.engineMode == EngineMode.CLOUD_ONLY) null
-                else translator.localModel()?.let { listOf(it.id, s.llmContext, s.llmThreads, s.llmGpu) }
+            combine(focus.filterNotNull(), settings.state, installed, ScreenTranslateBus.source) { u, s, _, src ->
+                // 影片轉字幕在背景慢慢跑，開始做的時候才載入它的（大）模型；只是看看那一頁不用先載
+                if (u == UseCase.VIDEO_SUBTITLE) return@combine null
+                val from = preloadDirection(u, src)
+                val llmId = if (s.engineMode == EngineMode.CLOUD_ONLY) null else translator.localModel(u, from)?.id
+                val needsAsr = ModePlan.slots(u).any { it.kind == ModelKind.ASR }
+                listOf(
+                    u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu,
+                    if (needsAsr) asr.modelFor(Lang.JA, u)?.id else null,
+                    if (needsAsr) asr.modelFor(Lang.ZH, u)?.id else null,
+                    s.asrThreads,
+                )
             }
                 .distinctUntilChanged()
-                .drop(1) // 啟動時那一次由 preloadModels() 處理
-                .debounce(600) // 拉動執行緒數的滑桿時不要每一格都重新載入
-                .collect { if (it != null) loadSelectedLlm() }
-        }
-
-        scope.launch {
-            var previous: Triple<String?, String?, Int>? = null
-            combine(settings.state, installed) { s, _ ->
-                Triple(asr.modelFor(Lang.JA)?.id, asr.modelFor(Lang.ZH)?.id, s.asrThreads)
-            }
-                .distinctUntilChanged()
-                .debounce(600)
-                .collect { now ->
-                    val old = previous
-                    previous = now
-                    if (old == null) return@collect // 啟動時那一次由 preloadModels() 處理
-                    val threadsChanged = now.third != old.third
-                    if (now.first != null && (threadsChanged || now.first != old.first)) asr.warmUp(Lang.JA)
-                    if (now.second != null && (threadsChanged || now.second != old.second)) asr.warmUp(Lang.ZH)
+                .debounce(400) // 快速切換分頁、拉動執行緒數的滑桿時不要每一下都載入
+                .collect { key ->
+                    if (key == null) return@collect
+                    val u = key[0] as UseCase
+                    translator.prepare(u, key[1] as Lang?)
+                    if (key[6] != null) asr.warmUp(Lang.JA, u)
+                    if (key[7] != null && key[7] != key[6]) asr.warmUp(Lang.ZH, u)
                 }
         }
+    }
+
+    /** 預先載入時用哪個翻譯方向挑模型：相機、螢幕照目前的方向，字幕是日翻中，對話兩個方向都要。 */
+    fun preloadDirection(useCase: UseCase, screenSource: Lang = ScreenTranslateBus.source.value): Lang? = when (useCase) {
+        UseCase.CAMERA, UseCase.SCREEN -> screenSource
+        UseCase.LIVE_SUBTITLE, UseCase.VIDEO_SUBTITLE -> Lang.JA
+        UseCase.CONVERSATION -> null
+    }
+
+    /** 系統說記憶體不夠了：翻譯模型只留最近用的一個。 */
+    fun onLowMemory() {
+        llm.trimTo(1)
     }
 }

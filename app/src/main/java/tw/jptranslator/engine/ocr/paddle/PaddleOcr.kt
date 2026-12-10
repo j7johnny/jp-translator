@@ -10,6 +10,29 @@ import kotlin.math.roundToInt
 class OcrLine(val text: String, val box: TextBox, val confidence: Float, val vertical: Boolean)
 
 /**
+ * 每個 PP-OCR 模型自己的設定（模型作者建議的值）。
+ * [detMaxSide]：偵測前把影像縮到較長邊不超過多少。
+ * [stripBudget]：很長的圖（長寬比超過 2，例如手機螢幕、條漫）改用「3:4 的頁面在 [detMaxSide] 時的像素量」，
+ * 不然整張縮到長邊 [detMaxSide] 字會太小。
+ * [thresh]、[boxThresh]、[unclip]：偵測後處理（見 [DbBoxes.find]）。
+ */
+data class PaddleParams(
+    val detMaxSide: Int = 1600,
+    val stripBudget: Boolean = false,
+    val thresh: Float = 0.2f,
+    val boxThresh: Float = 0.45f,
+    val unclip: Float = 1.4f,
+) {
+    companion object {
+        /** PaddlePaddle 官方的 PP-OCRv6 small（數字來自模型附的 inference.yml）。 */
+        val STOCK = PaddleParams()
+
+        /** Kellenok 的 PP-OCRv6_manga（數字來自模型說明：thresh 0.15、box_thresh 0.25、unclip 1.5、長邊 960）。 */
+        val MANGA = PaddleParams(detMaxSide = 960, stripBudget = true, thresh = 0.15f, boxThresh = 0.25f, unclip = 1.5f)
+    }
+}
+
+/**
  * PP-OCR（PaddleOCR 的偵測＋辨識模型）的整個流程，純 Kotlin：
  * 影像 → 偵測模型 → 文字框 → 每個框裁下來（直排的轉成橫的）→ 辨識模型 → 文字。
  *
@@ -21,6 +44,7 @@ class PaddleOcr(
     private val rec: OcrModel,
     /** 辨識模型的字表（不含開頭的空白符號和結尾的空格）。 */
     private val keys: List<String>,
+    val params: PaddleParams = PaddleParams.STOCK,
 ) {
     /** 各階段花的時間（毫秒），給「慢在哪裡」的顯示用。 */
     class Timing(val detMs: Long, val recMs: Long, val boxes: Int)
@@ -30,7 +54,7 @@ class PaddleOcr(
         private set
 
     /** [maxLines]：最多讀幾行（大的優先），見 [MAX_LINES]。 */
-    fun recognize(image: Pixels, maxSide: Int = DEFAULT_MAX_SIDE, maxLines: Int = MAX_LINES): List<OcrLine> {
+    fun recognize(image: Pixels, maxSide: Int = params.detMaxSide, maxLines: Int = MAX_LINES): List<OcrLine> {
         val t0 = System.nanoTime()
         val boxes = detect(image, maxSide)
         val t1 = System.nanoTime()
@@ -41,8 +65,8 @@ class PaddleOcr(
 
     // ── 偵測 ────────────────────────────────────────────────────
 
-    fun detect(image: Pixels, maxSide: Int = DEFAULT_MAX_SIDE): List<TextBox> {
-        val (w, h) = detSize(image.width, image.height, maxSide)
+    fun detect(image: Pixels, maxSide: Int = params.detMaxSide): List<TextBox> {
+        val (w, h) = detSize(image.width, image.height, maxSide, params.stripBudget)
         val input = FloatArray(3 * w * h)
         ImageOps.resizeNormalized(image, w, h, DET_MEAN, DET_STD, input)
         val out = det.run(input, intArrayOf(1, 3, h, w))
@@ -53,7 +77,7 @@ class PaddleOcr(
             out.data, ow, oh,
             scaleX = image.width.toFloat() / ow, scaleY = image.height.toFloat() / oh,
             imageWidth = image.width, imageHeight = image.height,
-            thresh = DET_THRESH, boxThresh = DET_BOX_THRESH, unclip = DET_UNCLIP,
+            thresh = params.thresh, boxThresh = params.boxThresh, unclip = params.unclip,
         )
     }
 
@@ -103,15 +127,9 @@ class PaddleOcr(
     }
 
     companion object {
-        /** 影像較長的那一邊最多縮到多大再偵測。越大越能抓到小字，但時間大約照面積增加。 */
-        const val DEFAULT_MAX_SIDE = 1600
-
-        // 以下的數字來自模型附的 inference.yml（PP-OCRv6_small_det / _rec）
+        // 以下的數字來自模型附的 inference.yml（PP-OCRv6_small_det / _rec；manga 版相同）
         private val DET_MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         private val DET_STD = floatArrayOf(0.229f, 0.224f, 0.225f)
-        private const val DET_THRESH = 0.2f
-        private const val DET_BOX_THRESH = 0.45f
-        private const val DET_UNCLIP = 1.4f
 
         private const val REC_HEIGHT = 48
         private const val REC_MIN_WIDTH = 320
@@ -128,9 +146,16 @@ class PaddleOcr(
 
         /**
          * 偵測用的影像大小：照比例縮到較長邊不超過 [maxSide]（不放大），寬高取 32 的倍數（模型的要求）。
+         * [stripBudget] 時，長寬比超過 2 的圖改成「像素量和 3:4、長邊 [maxSide] 的頁面一樣」。
          */
-        fun detSize(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {
-            val scale = min(1f, maxSide.toFloat() / max(width, height))
+        fun detSize(width: Int, height: Int, maxSide: Int, stripBudget: Boolean = false): Pair<Int, Int> {
+            val long = max(width, height).toFloat()
+            val short = min(width, height).toFloat()
+            val scale = if (stripBudget && long > short * 2) {
+                min(1f, kotlin.math.sqrt(0.75f * maxSide * maxSide / (long * short)))
+            } else {
+                min(1f, maxSide.toFloat() / long)
+            }
             fun fit(v: Int) = max(32, ((v * scale) / 32f).roundToInt() * 32)
             return fit(width) to fit(height)
         }
@@ -284,8 +309,21 @@ object ImageOps {
     }
 }
 
-/** 辨識模型的字表：寫在模型附的 inference.yml 裡（PostProcess → character_dict）。 */
+/** 辨識模型的字表：寫在模型附的 inference.yml 裡（PostProcess → character_dict），或是一行一個字的 .txt。 */
 object PaddleKeys {
+    /** 依檔名決定格式：.txt 是一行一個字，其他當作 inference.yml。 */
+    fun load(fileName: String, content: String): List<String> =
+        if (fileName.endsWith(".txt")) parseLines(content) else parse(content)
+
+    /**
+     * 一行一個字。只去掉換行，行裡的空白（全形空白、一般空格）都是字表裡的字；
+     * 檔案最後的空行不算。
+     */
+    fun parseLines(content: String): List<String> {
+        val lines = content.split('\n').map { it.removeSuffix("\r") }
+        return if (lines.lastOrNull()?.isEmpty() == true) lines.dropLast(1) else lines
+    }
+
     /**
      * 從 inference.yml 的內容取出字表。只認這個檔案實際用到的寫法：
      * 一行一個字，「- 字」或加單引號的「- '字'」（單引號本身寫成 ''''）。
