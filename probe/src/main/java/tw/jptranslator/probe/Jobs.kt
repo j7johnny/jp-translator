@@ -82,9 +82,34 @@ object Jobs {
             "tr-mlkit" -> MlKitJobs.translateClassic(context, args, out, result)
             "tr-android" -> MlKitJobs.translateAndroid(context, args, out, result)
             "power-idle" -> powerIdle(context, args, out)
+            "fetch" -> fetch(context, args, out, result)
             else -> out.line("不認得的測試：$name")
         }
         return result
+    }
+
+    /**
+     * v0.9：遠端用 `/probe try fetch url=… name=… size=… [sha256=…]` 下載一個檔案到模型資料夾，之後的測試可以只寫檔名。
+     * 只接受 Hugging Face 和 GitHub 的網址；大小一定要給（用來檢查下載完整）。
+     */
+    private fun fetch(context: Context, args: Bundle, out: Out, result: Bundle) {
+        val url = args.getString("url").orEmpty()
+        val name = args.getString("name").orEmpty()
+        val size = when (val v = args.get("size")) { is Int -> v.toLong(); is Double -> v.toLong(); is String -> v.toLongOrNull() ?: 0L; else -> 0L }
+        val host = runCatching { java.net.URL(url).host }.getOrDefault("")
+        when {
+            !url.startsWith("https://") || host !in setOf("huggingface.co", "github.com") -> { out.line("!! 只接受 https://huggingface.co 或 https://github.com 的網址：$url"); return }
+            name.isEmpty() || name.contains('/') || name.startsWith(".") -> { out.line("!! 檔名不對：$name"); return }
+            size <= 0 -> { out.line("!! 要給檔案大小（size=位元組數）"); return }
+        }
+        val m = ModelFile(name, url, size, args.getString("sha256"))
+        out.line("下載 $url → 模型資料夾/$name（${size shr 20} MiB）")
+        var last = 0L
+        val err = Models.download(context, m, { msg ->
+            if (System.currentTimeMillis() - last > 15_000) { last = System.currentTimeMillis(); out.line("  $msg") }
+        }, { false })
+        out.line(if (err == null) "完成：$name" else "!! 失敗：$err")
+        if (err == null) result.putBoolean(R_OK, true)
     }
 
     /** v0.9：什麼都不跑、量 seconds 秒的耗電（當基準）。 */

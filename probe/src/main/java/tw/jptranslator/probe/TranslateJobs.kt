@@ -65,6 +65,7 @@ object TranslateJobs {
         var minute = 1
         val all = mutableListOf<TranslateSet.Row>()
         var sample: TranslateSet.Row? = null
+        var failsInRow = 0
         while (System.nanoTime() < end) {
             val t0 = System.nanoTime()
             val s = TranslateSet.SUBTITLE[k++ % TranslateSet.SUBTITLE.size]
@@ -72,6 +73,11 @@ object TranslateJobs {
             minuteRows += r
             all += r
             if (sample == null && r.ok) sample = r
+            failsInRow = if (r.ok) 0 else failsInRow + 1
+            if (failsInRow >= 5) {
+                out.line("!! 連續 5 句失敗（最後一句：${r.error}），停止字幕模擬")
+                break
+            }
             val elapsed = (System.nanoTime() - t0) / 1e9
             if (elapsed < interval) Thread.sleep(((interval - elapsed) * 1000).toLong())
             if ((System.nanoTime() - start) / 1e9 >= minute * 60 || System.nanoTime() >= end) {
@@ -93,7 +99,14 @@ object TranslateJobs {
 
     // ── 探測 App 自己的 llama.cpp（CPU）──
 
+    /** 模型參數可以只寫檔名（例如用 /probe try fetch 下載的檔案）：到模型資料夾找。 */
+    private fun resolve(context: Context, args: Bundle) {
+        val m = args.getString("model") ?: return
+        if (!m.startsWith("/")) args.putString("model", File(Models.dir(context), m).path)
+    }
+
     fun cpu(context: Context, args: Bundle, out: Out, result: Bundle) {
+        resolve(context, args)
         val path = args.getString("model")!!
         val style = TranslateSet.Style.valueOf(args.getString("style")!!)
         val threads = args.getInt("threads", 6)
@@ -146,6 +159,7 @@ object TranslateJobs {
             out.line("這個 APK 建置時關閉了 GenieX，略過")
             return
         }
+        resolve(context, args)
         val runtime = args.getString("runtime")!!
         val style = args.getString("style")?.let { TranslateSet.Style.valueOf(it) }
         val maxTokens = args.getInt("maxTokens", 128)

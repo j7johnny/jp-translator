@@ -364,7 +364,8 @@ object MlKitJobs {
             .forEach { c -> out.line("  ${c.sourceSpec.locale} → ${c.targetSpec.locale}：${state(c.state)}") }
         if (caps.isEmpty()) { out.line("沒有任何裝置上翻譯能力（系統沒有提供翻譯服務），略過"); return }
         val translators = mutableMapOf<String, android.view.translation.Translator?>()
-        fun translator(from: String): android.view.translation.Translator? = translators.getOrPut(from) {
+        fun translator(from: String): android.view.translation.Translator? {
+            if (translators.containsKey(from)) return translators[from]  // 失敗過（null）也記住，不要每句再等 30 秒
             val src = if (from == "ja") android.icu.util.ULocale.JAPANESE else android.icu.util.ULocale("zh", "TW")
             val dst = if (from == "ja") android.icu.util.ULocale("zh", "TW") else android.icu.util.ULocale.JAPANESE
             val tc = android.view.translation.TranslationContext.Builder(
@@ -372,8 +373,9 @@ object MlKitJobs {
             val latch = CountDownLatch(1)
             var t: android.view.translation.Translator? = null
             tm.createOnDeviceTranslator(tc, context.mainExecutor) { t = it; latch.countDown() }
-            latch.await(30, TimeUnit.SECONDS)
-            t
+            if (!latch.await(30, TimeUnit.SECONDS)) out.line("!! 建立翻譯器 30 秒沒有回應（${if (from == "ja") "日→中" else "中→日"}）")
+            translators[from] = t
+            return t
         }
         try {
             TranslateJobs.runSet(context, args, out, result, { true }) { st ->

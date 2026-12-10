@@ -141,7 +141,11 @@ class Runner(
     private val executed = ConcurrentHashMap<String, Job>()
     /** 試跑時列出的全部項目（還沒輪到的也能用 /probe try 先跑）。 */
     private val plannedJobs = ConcurrentHashMap<String, Job>()
-    private fun lookup(id: String) = executed[id] ?: plannedJobs[id]
+    private fun lookup(id: String) = executed[id] ?: plannedJobs[id] ?: when (id) {
+        // 不在流程裡、只給 /probe try 用的項目
+        "fetch" -> Job("fetch", "X", "下載檔案到模型資料夾", "fetch", Bundle(), 120)
+        else -> null
+    }
     private var rerunCount = 0
 
     fun stop() {
@@ -164,13 +168,13 @@ class Runner(
         KeepAliveService.start(context)
         try {
             for ((id, p) in requests) {
-                val job = plannedJobs[id]
+                val job = lookup(id)
                 if (job == null) { Remote.important("不認得的代號：$id"); continue }
                 planned += Planned("$id#t", job.title, estimate(job))
             }
             for ((id, p) in requests) {
                 if (cancelled) break
-                val job = plannedJobs[id] ?: continue
+                val job = lookup(id) ?: continue
                 runOne(job.copy(id = "$id#t", title = job.title + if (p != null) "（試跑）" else ""), force = true, extra = p)
                 drainReruns()
             }
@@ -453,8 +457,8 @@ class Runner(
             for (m in TranslateSet.MODELS.filter { !it.large || o.translateLarge } + qwen3) {
                 val err = trErr[m.file.name] ?: ggufErr["Q4_0"].takeIf { m === qwen3 }
                 if (err != null) { skip("tr-cpu-${m.id}", "T", "翻譯 16 句：${m.name}", "模型下載失敗：$err"); continue }
-                run(Job("tr-cpu-${m.id}", "T", "翻譯 16 句：${m.name}（CPU；探測 App 的 llama.cpp＝正式版的引擎）", "tr-cpu", trArgs(m, null), 15, top = useTop))
-                if (BuildConfig.WITH_GENIEX) run(Job("tr-npu-${m.id}", "T", "翻譯 16 句：${m.name}（GenieX llama.cpp NPU）", "tr-geniex", trArgs(m, "npu"), 15, top = useTop))
+                run(Job("tr-cpu-${m.id}", "T", "翻譯 16 句：${m.name}（CPU；探測 App 的 llama.cpp＝正式版的引擎）", "tr-cpu", trArgs(m, null), 10, top = useTop))
+                if (BuildConfig.WITH_GENIEX) run(Job("tr-npu-${m.id}", "T", "翻譯 16 句：${m.name}（GenieX llama.cpp NPU）", "tr-geniex", trArgs(m, "npu"), 8, top = useTop))
             }
             val wavLess = Bundle()
             run(Job("tr-mlkit", "T", "翻譯 16 句：ML Kit 翻譯（經典版，裝置上的翻譯模型）", "tr-mlkit", wavLess, 15, top = useTop))
@@ -644,7 +648,7 @@ class Runner(
         const val COOL_C = 38.0
         val BG_JOBS = setOf("geniex-llm", "geniex-info", "geniex-pull", "asr", "ort-asr", "ort-info", "qnn",
             "vendor-ai", "android-asr", "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt", "power-idle",
-            "tr-geniex", "tr-mlkit", "tr-android")
+            "tr-geniex", "tr-mlkit", "tr-android", "fetch")
         const val HELP = "指令（在 issue 或草稿 PR 留言，開頭是 /probe）：\n" +
             "- `/probe status`：目前進度\n" +
             "- `/probe stop`：停止全部測試（會寫出結果檔）\n" +
@@ -655,6 +659,7 @@ class Runner(
             "- `/probe rerun <代號…>`：在下一項之前重跑（套用測試計畫裡最新的個別參數；還沒輪到、被略過的項目也可以）\n" +
             "- `/probe try <代號> 參數=值 …`：用指定參數插隊跑一次，例如 `/probe try cpu-Q4_0 cfgThreads=5,6 cfgPoll=-1,-1 cfgPin=1,1 cfgPrio=0,0`；閒置時也可以（要允許遠端開始）\n" +
             "- `/probe info freq|thermal|mem|cpu|process|models|logcat [行數]|last|part <代號>`：查手機狀態或上一個結果檔\n" +
+            "- `/probe try fetch url=… name=… size=…`：下載 Hugging Face／GitHub 上的檔案到模型資料夾，之後 `/probe try tr-npu-hymt3 model=檔名` 就能測\n" +
             "- `/probe live on|off`：即時通知 Claude（重要事件貼到草稿 PR）\n" +
             "- `/probe start`：App 閒置時開始測試（要在 App 裡允許）"
     }
@@ -720,6 +725,7 @@ class Runner(
             "power-idle" -> a.getInt("seconds", 20) + 2
             "tr-cpu", "tr-geniex" -> a.getInt("minutes").let { if (it > 0) it * 60 + 30 else if (job.args.getString("runtime") == "qairt") 60 else 45 }
             "tr-mlkit" -> 60
+            "fetch" -> 120
             "tr-android" -> 30
             "android-asr" -> 40
             "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt" -> 120
