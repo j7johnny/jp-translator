@@ -72,6 +72,11 @@ object Jobs {
             "geniex-llm" -> GenieXJobs.llm(context, args, out, result)
             "ort-info" -> OrtAsr.info(out)
             "ort-asr" -> OrtAsr.run(context, args, out)
+            "android-asr" -> MlKitJobs.platformAsr(context, args, out, result)
+            "mlkit-asr" -> MlKitJobs.asr(context, args, out, result)
+            "mlkit-speech-translate" -> MlKitJobs.speechTranslate(context, args, out, result)
+            "mlkit-prompt" -> MlKitJobs.prompt(context, args, out, result)
+            "vendor-ai" -> MlKitJobs.vendorAi(context, args, out, result)
             else -> out.line("不認得的測試：$name")
         }
         return result

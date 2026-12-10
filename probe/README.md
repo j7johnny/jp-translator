@@ -7,6 +7,17 @@
 - 是獨立的 Gradle 專案：不修改 `app/`，也不影響正式版的建置、版本號和 CI 發佈流程。
 - 不需要 root，不會更動手機的系統設定。
 
+## 0.8.0：手機內建的 AI 能不能從 App 調用
+
+- `vendor-ai`：列出 ASUS／Google／Qualcomm 等 AI 相關 App（名稱、版本、對外開放的服務／提供者／畫面與所需權限、
+  安裝檔裡像模型的檔案與大小）。只讀，不複製任何檔案。ROG Phone 9 與 Zenfone 12 Ultra 都可以跑來比對。
+- `android-asr`：Android 平台 SpeechRecognizer（一般版與「只在手機上」版），用 API 33 的 `EXTRA_AUDIO_SOURCE` 把測試錄音餵進去，
+  順便查日文模型是否已安裝（沒有就要求下載）。需要麥克風權限（只餵錄音檔，不錄音）。
+- `mlkit-asr`：ML Kit GenAI 語音辨識（1.0.0-beta1）基本模式與進階模式（Gemini Nano；官方支援清單有 SM8750），ONE_SHOT 三次＋即時串流一次。
+- `mlkit-speech-translate`：ML Kit GenAI 語音翻譯（1.0.0-alpha1）日語語音 → zh-TW／zh-Hant-TW／zh-CN／en-US。
+- `mlkit-prompt`：ML Kit Prompt API（AICore 的 Gemini Nano）用同一段日文做翻譯，量首字時間與速度。
+- 選項 `systemAi`。ML Kit 第一次可能要下載 Google 的模型（由系統的 AICore／語音服務下載，不是這個 App）。
+
 ## 0.7.0：SenseVoice 在 NPU 上輸出空白的修正版
 
 v5 查到原因：SenseVoice 匯出的 LayerNorm 拆成 ReduceMean／Sub／Pow／Sqrt／Div，142 處有 137 處的 Pow 輸出超過 fp16 上限

@@ -97,6 +97,7 @@ class MainActivity : Activity() {
         check("geniexHub", "E2. AI Hub 預編譯模型（QAIRT NPU）：Qwen3-1.7B、Qwen3-4B" + missing(BuildConfig.WITH_GENIEX), d.geniexHub)
         check("asr", "5. SenseVoice：sherpa cpu、ONNX Runtime cpu、固定形狀模型的 QNN NPU／GPU（fp32 900 MB）", d.asr)
         check("asrFix", "5b. SenseVoice 修正版（LayerNorm 改寫，讓 NPU 的 fp16 不溢位）：cpu／NPU／GPU（下載 2 × 900 MB）", d.asrFix)
+        check("systemAi", "5c. 手機內建 AI：系統語音辨識、ML Kit 語音辨識／語音翻譯／Gemini Nano、ASUS 等 AI App 盤點（第一次可能要下載 Google 的模型）", d.systemAi)
         check("qnn", "6. Qualcomm QNN HTP（NPU）後端能不能載入", d.qnn)
         check("sustained", "S. 連續測試：CPU 一般版／KleidiAI 版（各有無 ADPF）、NPU（排在最後）", d.sustained)
 
@@ -227,6 +228,7 @@ class MainActivity : Activity() {
             asr = checks["asr"]!!.isChecked,
             qnn = checks["qnn"]!!.isChecked,
             asrFix = checks["asrFix"]!!.isChecked,
+            systemAi = checks["systemAi"]!!.isChecked,
             sustained = checks["sustained"]!!.isChecked,
             top = checks["top"]!!.isChecked,
             quick = checks["quick"]!!.isChecked,
@@ -248,6 +250,11 @@ class MainActivity : Activity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             // 通知列的進度、「請回到 App」的提醒要這個權限；不給也照跑
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+        if (checks["systemAi"]?.isChecked == true &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            // 系統語音辨識服務會檢查呼叫端的麥克風權限（測試只餵錄音檔，不會錄音）；不給的話那一項會失敗，其他照跑
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_NOTIFY + 1)
         }
         val r = Runner(applicationContext, { appendLog(it) }) { p -> runOnUiThread { showProgress(p) } }
         r.envNote = envNote.text.toString().trim()

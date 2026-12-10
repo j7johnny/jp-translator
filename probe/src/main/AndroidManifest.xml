@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 下載測試用的模型 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -8,6 +9,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- v5：通知列顯示進度、需要回到 App 時提醒 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- v0.8：系統語音辨識服務會檢查呼叫端有沒有麥克風權限（實際只把測試錄音餵進去，不錄音）；
+         盤點手機上的 AI 相關 App（只讀名稱、元件、安裝檔裡的檔名） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:label="@string/app_name"

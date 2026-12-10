@@ -42,6 +42,8 @@ data class Options(
     val qnn: Boolean = true,
     /** v0.7：SenseVoice 修正 LayerNorm 的兩種版本（各 900 MB）在 QNN NPU 上跑。 */
     val asrFix: Boolean = true,
+    /** v0.8：手機內建的 AI：Android 語音辨識、ML Kit 語音辨識／語音翻譯／Gemini Nano、廠商 AI App 盤點。 */
+    val systemAi: Boolean = true,
     val sustained: Boolean = true,
     val top: Boolean = true,
     /** v5：快速模式＝每組 1 次、掃描的設定變少、連續測試變短。 */
@@ -249,12 +251,13 @@ class Runner(
         val fixErr = mutableMapOf<String, String>()
         var bigErr: String? = null
         val needBig = o.big && (o.kleidi || o.geniex)
-        if (needGguf || o.asr || needBig) {
+        if (needGguf || o.asr || needBig || o.systemAi) {
             val wanted = buildList {
                 if (needGguf) Models.QUANTS.forEach { add(Models.gguf.getValue(it)) }
                 if (needBig) add(Models.gguf4b)
                 if (o.asr) { addAll(Models.senseVoice); if (BuildConfig.WITH_ORT_QNN) add(Models.senseVoiceFp32) }
                 if (o.asr && o.asrFix && BuildConfig.WITH_ORT_QNN) { add(Models.senseVoiceLn); add(Models.senseVoiceScaled) }
+                if (o.systemAi && !o.asr) add(Models.senseVoice[2])
             }
             if (planning) {
                 val missing = wanted.filterNot { Models.ready(context, it) }.sumOf { it.size }
@@ -473,6 +476,16 @@ class Runner(
             }
         }
 
+        // ── 5c. 手機內建的 AI（v0.8）：能不能從 App 調用、日文效果與速度 ──
+        if (o.systemAi) {
+            val wavArgs = Bundle().apply { putString("wav", Models.file(context, Models.senseVoice[2]).path) }
+            run(Job("vendor-ai", "5c", "手機上的 AI 相關 App 盤點（ASUS／Google／Qualcomm；只讀）", "vendor-ai", Bundle(), 5))
+            run(Job("android-asr", "5c", "Android 系統語音辨識（SpeechRecognizer，餵測試錄音）", "android-asr", wavArgs, 5))
+            run(Job("mlkit-asr", "5c", "ML Kit GenAI 語音辨識：基本／進階（Gemini Nano）", "mlkit-asr", wavArgs, 40))
+            run(Job("mlkit-speech-translate", "5c", "ML Kit GenAI 語音翻譯（alpha）：日語語音 → 中文", "mlkit-speech-translate", wavArgs, 40))
+            run(Job("mlkit-prompt", "5c", "ML Kit Prompt API（AICore Gemini Nano）：日翻中", "mlkit-prompt", Bundle(), 40))
+        }
+
         if (o.qnn) {
             run(Job("qnn", "6", "Qualcomm QNN：HTP（NPU）後端", "qnn", Bundle().apply { putString("lib", "libQnnHtp.so") }, 3))
         }
@@ -568,7 +581,8 @@ class Runner(
 
     private companion object {
         const val COOL_C = 38.0
-        val BG_JOBS = setOf("geniex-llm", "geniex-info", "geniex-pull", "asr", "ort-asr", "ort-info", "qnn")
+        val BG_JOBS = setOf("geniex-llm", "geniex-info", "geniex-pull", "asr", "ort-asr", "ort-info", "qnn",
+            "vendor-ai", "android-asr", "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt")
         const val HELP = "指令（在 issue 或草稿 PR 留言，開頭是 /probe）：\n" +
             "- `/probe status`：目前進度\n" +
             "- `/probe stop`：停止全部測試（會寫出結果檔）\n" +
@@ -640,6 +654,9 @@ class Runner(
             "qnn" -> 4
             "asr" -> 6
             "ort-info" -> 2
+            "vendor-ai" -> 20
+            "android-asr" -> 40
+            "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt" -> 120
             "ort-asr" -> when (a.getString("provider")) { "qnn-htp" -> 230; "qnn-gpu" -> 30; else -> 10 }
             "geniex-llm" -> a.getInt("minutes").let { m ->
                 if (m > 0) m * 60 + 20 else if (a.getString("runtime") == "qairt" || a.getString("model").orEmpty().contains("4B")) 30 else 15
