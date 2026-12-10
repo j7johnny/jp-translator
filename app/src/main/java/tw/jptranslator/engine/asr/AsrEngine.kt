@@ -148,6 +148,21 @@ class AsrEngine(
         }
     }
 
+    /**
+     * 用指定的本地模型辨識：不看設定裡選的是哪個模型，也不會改用雲端。
+     * 影片轉字幕用，可以替單一工作指定比較準（比較慢）的模型而不影響平常的設定。
+     */
+    suspend fun transcribeWith(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult =
+        try {
+            transcribeLocal(spec, samples, lang)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AsrException) {
+            throw e
+        } catch (e: Exception) {
+            throw AsrException(e.message ?: "語音辨識失敗")
+        }
+
     private suspend fun transcribeCloud(samples: FloatArray, lang: Lang?): AsrResult {
         val s = settings.current
         val t0 = System.currentTimeMillis()

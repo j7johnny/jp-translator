@@ -1,0 +1,360 @@
+package tw.jptranslator.engine.video
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import tw.jptranslator.core.Lang
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+// 這個檔案不依賴 Android，可以直接在電腦上做單元測試。
+
+/** 一個影片轉字幕工作進行到哪裡。 */
+@Serializable
+enum class VideoJobPhase(val label: String) {
+    /** 排隊中，還沒輪到 */
+    QUEUED("排隊中"),
+    /** 第一階段：解出聲音、切句、語音辨識 */
+    RECOGNIZING("辨識語音"),
+    /** 第二階段：逐句翻譯 */
+    TRANSLATING("翻譯"),
+    /** 寫出字幕檔 */
+    SAVING("儲存字幕"),
+    DONE("完成"),
+    FAILED("失敗"),
+    CANCELLED("已取消");
+
+    /** 還在排隊或處理中（可以取消）。 */
+    val active: Boolean get() = this == QUEUED || running
+
+    /** 正在處理（不含排隊）。 */
+    val running: Boolean get() = this == RECOGNIZING || this == TRANSLATING || this == SAVING
+}
+
+/** 每個工作各自的選項。 */
+@Serializable
+data class VideoJobOptions(
+    /** 影片裡講的語言；null = 自動判斷中日文（需要能辨識兩種語言的語音模型） */
+    val sourceLang: Lang? = Lang.JA,
+    val outputMode: SrtMode = SrtMode.ZH_ONLY,
+    /**
+     * 這個工作要用的語音辨識模型（模型清單的 id，必須已下載）；
+     * null = 跟平常一樣用設定裡選的模型。指定後只影響這個工作，不會改到設定。
+     */
+    val asrModelId: String? = null,
+)
+
+/** 即時預覽的一行。 */
+@Serializable
+data class PreviewLine(
+    val startMs: Long,
+    val source: String,
+    /** 還在辨識階段、或這句還沒翻時是空的 */
+    val translation: String = "",
+)
+
+/** 存好的一個字幕檔。 */
+@Serializable
+data class SavedSubtitle(
+    val kind: SubtitleKind,
+    val fileName: String,
+    /** App 私有空間裡的那一份（一定有；刪除工作時一起刪） */
+    val privatePath: String,
+    /** 匯出到共用儲存空間的那一份的 content Uri；匯出失敗時是 null */
+    val exportedUri: String? = null,
+    /** 給使用者看的位置，例如「內部儲存空間/Movies/第1話.srt」 */
+    val exportedPath: String? = null,
+    /** 是不是存在影片旁邊（false = 存到下載資料夾，或使用者另存的位置） */
+    val nextToVideo: Boolean = false,
+)
+
+/**
+ * 一個「影片 → 字幕檔」工作的完整狀態。畫面直接顯示這個物件就好，不需要再讀別的東西。
+ */
+@Serializable
+data class VideoJob(
+    val id: String,
+    /** 影片的 content Uri（字串） */
+    val uri: String,
+    /** 影片檔名 */
+    val displayName: String,
+    val options: VideoJobOptions = VideoJobOptions(),
+    val phase: VideoJobPhase = VideoJobPhase.QUEUED,
+    /** 影片長度；還沒讀到或檔案沒有記載時是 0（這時辨識進度無法估計） */
+    val durationMs: Long = 0,
+    /** 辨識階段的進度 0～1 */
+    val recognitionProgress: Float = 0f,
+    /** 翻譯階段的進度 0～1 */
+    val translationProgress: Float = 0f,
+    /** 已辨識出幾段話 */
+    val recognizedCount: Int = 0,
+    /** 斷句後一共幾句字幕（辨識完才知道，之前是 0） */
+    val totalCues: Int = 0,
+    /** 已處理（翻譯或確定翻不出來）幾句 */
+    val translatedCues: Int = 0,
+    /** 其中翻譯失敗、用原文頂替的有幾句 */
+    val failedCues: Int = 0,
+    /** 實際花在處理上的時間（中斷後繼續會累加） */
+    val elapsedMs: Long = 0,
+    /** 粗估還要多久；無法估計時是 null */
+    val etaMs: Long? = null,
+    /** 最近幾句的即時預覽（舊 → 新） */
+    val preview: List<PreviewLine> = emptyList(),
+    /** 存好的字幕檔 */
+    val outputs: List<SavedSubtitle> = emptyList(),
+    /** 失敗或取消的原因 */
+    val error: String? = null,
+    /** 不影響結果的提醒，例如「無法存在影片旁邊，已改存到下載資料夾」 */
+    val note: String? = null,
+    /** 這次用的語音辨識模型（顯示用） */
+    val asrModelName: String? = null,
+    val createdAt: Long = 0,
+    val finishedAt: Long? = null,
+) {
+    /** 目前這個階段的進度 0～1。 */
+    val progress: Float
+        get() = when (phase) {
+            VideoJobPhase.RECOGNIZING -> recognitionProgress
+            VideoJobPhase.TRANSLATING -> translationProgress
+            VideoJobPhase.SAVING, VideoJobPhase.DONE -> 1f
+            else -> 0f
+        }
+
+    /** 整個工作的大略進度 0～1（辨識、翻譯各算一半）。 */
+    val overallProgress: Float
+        get() = if (phase == VideoJobPhase.DONE) 1f else (recognitionProgress + translationProgress) / 2f
+
+    /** 可以按「繼續」：失敗、取消的工作，或完成但有幾句翻譯失敗（會只重翻那幾句）。 */
+    val canResume: Boolean
+        get() = phase == VideoJobPhase.FAILED || phase == VideoJobPhase.CANCELLED ||
+            (phase == VideoJobPhase.DONE && failedCues > 0)
+}
+
+/** 辨識階段的中斷點。 */
+@Serializable
+data class RecognitionState(
+    /** 這個時間點之前的聲音都處理完了，繼續時從這裡開始解碼 */
+    val resumeMs: Long = 0,
+    /** 整部影片都辨識完了 */
+    val complete: Boolean = false,
+)
+
+/** 辨識階段目前的存檔內容。 */
+data class RecognitionCheckpoint(val segments: List<RecognizedSegment>, val resumeMs: Long, val complete: Boolean)
+
+/** 一句已處理的翻譯（存檔用）。 */
+@Serializable
+data class TranslatedLine(
+    /** 字幕序號（從 1 開始） */
+    val index: Int,
+    /** 當時的原文；繼續時原文對不上就重翻 */
+    val source: String,
+    val translation: String,
+    val ok: Boolean = true,
+)
+
+/**
+ * 工作清單與各工作的中斷點，存在 App 私有空間的 `subtitles/`：
+ *
+ * ```
+ * subtitles/jobs.json              所有工作的狀態（重開 App 後列出來）
+ * subtitles/<工作 id>/segments.jsonl      已辨識的段落，一行一段，邊辨識邊加
+ * subtitles/<工作 id>/recognition.json    辨識的中斷點
+ * subtitles/<工作 id>/translations.jsonl  已翻譯的句子，一行一句，邊翻邊加
+ * subtitles/<工作 id>/cues.json           最後的字幕（重新匯出、換輸出方式時用）
+ * subtitles/<工作 id>/out/                字幕檔（.srt）
+ * ```
+ *
+ * 所有方法都可以從任何執行緒呼叫。[jobs] 的更新是原子的；寫 jobs.json 在自己的背景執行緒上做。
+ */
+class VideoJobStore(private val root: File, private val now: () -> Long = System::currentTimeMillis) {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+
+    private val indexFile = File(root, "jobs.json")
+
+    private val writer = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "video-jobs-io").apply { isDaemon = true }
+    }
+    private val writePending = AtomicBoolean(false)
+
+    private val _jobs = MutableStateFlow(loadIndex())
+
+    /** 所有工作，依加入的順序（舊 → 新）。 */
+    val jobs: StateFlow<List<VideoJob>> = _jobs.asStateFlow()
+
+    fun get(id: String): VideoJob? = _jobs.value.firstOrNull { it.id == id }
+
+    fun add(job: VideoJob) {
+        requireValidId(job.id)
+        _jobs.update { list -> list.filterNot { it.id == job.id } + job }
+        persist()
+    }
+
+    /**
+     * 原子地更新一個工作。[transform] 可能被呼叫不只一次，不能有副作用。
+     * @param save 要不要馬上存檔（階段改變時用 true；一直在變的進度不用每次都存）
+     * @return 更新後的工作；找不到這個 id 時是 null
+     */
+    fun update(id: String, save: Boolean = false, transform: (VideoJob) -> VideoJob): VideoJob? {
+        var result: VideoJob? = null
+        _jobs.update { list ->
+            result = null
+            list.map { if (it.id == id) transform(it).also { updated -> result = updated } else it }
+        }
+        if (save && result != null) persist()
+        return result
+    }
+
+    /** 從清單拿掉並刪除它的所有檔案。 */
+    fun remove(id: String) {
+        requireValidId(id)
+        _jobs.update { list -> list.filterNot { it.id == id } }
+        dir(id).deleteRecursively()
+        persist()
+    }
+
+    /** 在背景把工作清單寫到磁碟（短時間內多次呼叫只會寫一次）。 */
+    fun persist() {
+        if (!writePending.compareAndSet(false, true)) return
+        writer.execute {
+            writePending.set(false)
+            runCatching { writeAtomically(indexFile, json.encodeToString(_jobs.value)) }
+        }
+    }
+
+    /** 等背景的存檔做完（測試、服務結束前用）。 */
+    fun flush() {
+        runCatching { writer.submit {}.get() }
+    }
+
+    private fun loadIndex(): List<VideoJob> {
+        root.mkdirs()
+        val loaded = runCatching {
+            if (indexFile.exists()) json.decodeFromString<List<VideoJob>>(indexFile.readText()) else emptyList()
+        }.getOrDefault(emptyList())
+        // 行程剛啟動時不可能有工作正在跑：還停在處理中的，都是上次被中斷的
+        return loaded.filter { ID.matches(it.id) }.map { job ->
+            if (job.phase.active) {
+                job.copy(
+                    phase = VideoJobPhase.FAILED,
+                    error = INTERRUPTED_MESSAGE,
+                    etaMs = null,
+                    finishedAt = job.finishedAt ?: now(),
+                )
+            } else {
+                job
+            }
+        }
+    }
+
+    // ── 各工作的檔案 ─────────────────────────────────────────────
+
+    fun dir(id: String): File {
+        requireValidId(id)
+        return File(root, id)
+    }
+
+    /** 放字幕檔的資料夾。 */
+    fun outputDir(id: String): File = File(dir(id), "out")
+
+    private fun segmentsFile(id: String) = File(dir(id), "segments.jsonl")
+    private fun recognitionFile(id: String) = File(dir(id), "recognition.json")
+    private fun translationsFile(id: String) = File(dir(id), "translations.jsonl")
+    private fun cuesFile(id: String) = File(dir(id), "cues.json")
+
+    fun appendSegment(id: String, segment: RecognizedSegment) =
+        appendLine(segmentsFile(id), json.encodeToString(segment))
+
+    fun saveRecognitionState(id: String, state: RecognitionState) {
+        dir(id).mkdirs()
+        writeAtomically(recognitionFile(id), json.encodeToString(state))
+    }
+
+    fun loadRecognition(id: String): RecognitionCheckpoint {
+        val segments = readLines(segmentsFile(id)) { json.decodeFromString<RecognizedSegment>(it) }
+            .sortedBy { it.startMs }
+        val state = runCatching {
+            json.decodeFromString<RecognitionState>(recognitionFile(id).readText())
+        }.getOrDefault(RecognitionState())
+        // 段落是先寫的：中斷點至少要在最後一段的結尾，否則繼續時同一段會被辨識兩次
+        val resumeMs = maxOf(state.resumeMs, segments.maxOfOrNull { it.endMs } ?: 0L)
+        return RecognitionCheckpoint(segments, resumeMs, state.complete)
+    }
+
+    fun appendTranslation(id: String, line: TranslatedLine) =
+        appendLine(translationsFile(id), json.encodeToString(line))
+
+    /** 每個序號取最後寫入的那一筆（失敗後重翻成功的會蓋掉舊的）。 */
+    fun loadTranslations(id: String): Map<Int, TranslatedLine> {
+        val map = LinkedHashMap<Int, TranslatedLine>()
+        for (line in readLines(translationsFile(id)) { json.decodeFromString<TranslatedLine>(it) }) map[line.index] = line
+        return map
+    }
+
+    fun saveCues(id: String, cues: List<SubtitleCue>) {
+        dir(id).mkdirs()
+        writeAtomically(cuesFile(id), json.encodeToString(cues))
+    }
+
+    fun loadCues(id: String): List<SubtitleCue>? = runCatching {
+        json.decodeFromString<List<SubtitleCue>>(cuesFile(id).readText())
+    }.getOrNull()
+
+    /** 刪掉中斷點與結果（從頭重做之前用）。 */
+    fun clearCheckpoints(id: String) {
+        dir(id).deleteRecursively()
+    }
+
+    /**
+     * 每一筆前面先寫換行：就算上一筆寫到一半 App 被關掉（留下半行），這一筆也還是獨立的一行。
+     */
+    private fun appendLine(file: File, line: String) {
+        file.parentFile?.mkdirs()
+        FileOutputStream(file, true).use { it.write(("\n" + line).toByteArray(Charsets.UTF_8)) }
+    }
+
+    private inline fun <T> readLines(file: File, crossinline parse: (String) -> T): List<T> {
+        if (!file.exists()) return emptyList()
+        val out = ArrayList<T>()
+        runCatching {
+            file.forEachLine(Charsets.UTF_8) { line ->
+                // 寫到一半的殘行解析不了，跳過
+                if (line.isNotBlank()) runCatching { parse(line) }.onSuccess { out += it }
+            }
+        }
+        return out
+    }
+
+    private fun writeAtomically(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.path + ".tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    companion object {
+        const val INTERRUPTED_MESSAGE = "上次還沒處理完 App 就被關閉了，可以按「繼續」從中斷的地方接著做"
+
+        private val ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+        /** 工作 id 會拿來當資料夾名稱，只接受自己產生的那種格式。 */
+        private fun requireValidId(id: String) = require(ID.matches(id)) { "工作 id 格式不正確" }
+
+        fun parseJobs(text: String): List<VideoJob> =
+            Json { ignoreUnknownKeys = true; coerceInputValues = true }.decodeFromString(text)
+
+        fun encodeJobs(jobs: List<VideoJob>): String = Json.encodeToString(jobs)
+    }
+}
