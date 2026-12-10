@@ -17,6 +17,7 @@ import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LocalLlm
+import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
@@ -54,8 +55,12 @@ class TranslationService(
     fun localModel(): ModelSpec? {
         val s = settings.current
         val chosen = models.spec(s.llmModelId)?.takeIf { it.kind == ModelKind.LLM && models.isInstalled(it) }
-        return chosen ?: models.installedModels(ModelKind.LLM).firstOrNull()
+        return chosen ?: models.installedModels(ModelKind.LLM).minByOrNull { ModelCatalog.fallbackRank(it.id) }
     }
+
+    /** [spec] 能不能翻 [from] 這個方向（有些模型只會一個方向，例如只會日翻中）。 */
+    private fun canTranslateFrom(spec: ModelSpec?, from: Lang): Boolean =
+        spec != null && (spec.promptStyle.onlyFrom == null || spec.promptStyle.onlyFrom == from)
 
     fun cloudAvailable(): Boolean = settings.current.cloudReady
 
@@ -69,11 +74,12 @@ class TranslationService(
      * 畫面上很多塊文字一起翻時，同時送幾塊。本地模型照設定（幾句一起算比較快）；
      * 會先用雲端的時候最多 [CLOUD_PARALLEL] 塊，一次送太多容易被服務商限流。
      */
-    fun blockParallel(): Int {
+    fun blockParallel(from: Lang): Int {
         val s = settings.current
         if (s.llmParallel <= CLOUD_PARALLEL) return s.llmParallel
         val localFirst = when (s.engineMode) {
-            EngineMode.LOCAL_ONLY, EngineMode.LOCAL_FIRST -> localModel() != null
+            // 本地模型不會這個方向時，實際上是送雲端
+            EngineMode.LOCAL_ONLY, EngineMode.LOCAL_FIRST -> canTranslateFrom(localModel(), from)
             EngineMode.CLOUD_FIRST -> !cloudAvailable()
             EngineMode.CLOUD_ONLY -> false
         }
@@ -98,7 +104,7 @@ class TranslationService(
         val canCloud = cloudAvailable()
         // 有些本地模型只會一個方向（例如只會日翻中）：另一個方向就當作沒有本地模型，有雲端的話用雲端
         val oneWay = local?.promptStyle?.onlyFrom
-        val localCan = local != null && (oneWay == null || oneWay == from)
+        val localCan = canTranslateFrom(local, from)
         val order: List<Boolean> = when (s.engineMode) {
             EngineMode.LOCAL_ONLY -> listOf(true)
             EngineMode.LOCAL_FIRST -> listOf(true, false)

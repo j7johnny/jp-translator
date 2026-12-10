@@ -67,7 +67,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val blocks = BlockTranslator(
         viewModelScope,
         source = _ui.value.source,
-        parallel = { g.translator.blockParallel() },
+        parallel = { g.translator.blockParallel(ScreenTranslateBus.source.value) },
         onError = { msg -> _ui.update { it.copy(message = msg) } },
     ) { text, from ->
         g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCache = true).text

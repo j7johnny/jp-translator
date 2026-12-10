@@ -28,8 +28,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.3.0"
+        versionCode = 8
+        versionName = "1.3.1"
 
         ndk {
             // ROG Phone 9（Snapdragon 8 Elite）只需要 64 位元 ARM

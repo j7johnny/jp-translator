@@ -203,7 +203,7 @@ class ScreenTranslateService : LifecycleService() {
         val tr = BlockTranslator(
             lifecycleScope,
             source = ScreenTranslateBus.source.value,
-            parallel = { g.translator.blockParallel() },
+            parallel = { g.translator.blockParallel(ScreenTranslateBus.source.value) },
             onError = { msg ->
                 lastError = msg
                 ScreenTranslateBus._status.value = msg

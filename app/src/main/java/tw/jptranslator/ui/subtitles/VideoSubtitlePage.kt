@@ -122,7 +122,7 @@ fun ColumnScope.VideoSubtitlePage() {
         if (!hasAsr) {
             item {
                 NoticeCard(
-                    "建議下載 SenseVoice（239 MB），或日文更準的 Parakeet 日文。",
+                    "建議下載 SenseVoice（228 MB），或日文更準的 Parakeet 日文。",
                     title = "還沒有語音辨識模型",
                     actionLabel = "去下載",
                     onAction = nav.openSpeechModels,

@@ -146,10 +146,14 @@ fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) 
             local == null ->
                 if (cloudOk && settings.engineMode != EngineMode.LOCAL_ONLY) Icons.Outlined.Cloud to "尚未下載本地模型，使用雲端"
                 else Icons.Outlined.CloudOff to "尚未下載翻譯模型"
-            else -> Icons.Outlined.Memory to when (val s = llm) {
-                is LlmStatus.Ready -> "本地・${shortModelName(s.name)}"
-                // 還沒載入（例如上次閃退後暫停自動載入）：第一次翻譯時才會載入
-                else -> "本地・${local.shortName}（尚未載入）"
+            else -> {
+                // 只會一個方向的模型要標出來（放前面，字太長被截掉時還看得到），不然看起來像兩個方向都能翻
+                val lead = local.promptStyle.onlyFrom?.let { "只${it.short}→${it.other.short}" } ?: "本地"
+                Icons.Outlined.Memory to when (val s = llm) {
+                    is LlmStatus.Ready -> "$lead・${shortModelName(s.name)}"
+                    // 還沒載入（例如上次閃退後暫停自動載入）：第一次翻譯時才會載入
+                    else -> "$lead・${local.shortName}（尚未載入）"
+                }
             }
         }
         val scheme = MaterialTheme.colorScheme

@@ -330,6 +330,13 @@ class VisualCheckTest(private val dark: Boolean) {
         app("4-conversation", "conversation")
     }
 
+    /** 只會日翻中的模型：左上角要看得出來它只會一個方向。 */
+    @Test
+    fun conversationOneWayModel() {
+        fakeModels("galtransl-v4-4b", "sensevoice")
+        app("4-conversation-oneway", "conversation")
+    }
+
     @Test
     fun conversationTalking() {
         fakeModels("hy-mt3-1.8b", "sensevoice")

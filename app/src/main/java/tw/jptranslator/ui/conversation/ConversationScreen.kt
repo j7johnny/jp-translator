@@ -401,7 +401,10 @@ private fun TalkButton(label: String, sub: String, active: Boolean, lang: Lang, 
     }
 }
 
-/** 布條上的開關按鈕：開著時是一張紙片，關著時只有框。 */
+/**
+ * 布條上的開關按鈕：開著時是一塊和布條反色的實心牌，關著時只有框。
+ * 用布條的字色當底（不用 chip 的顏色）：有些風格的 chip 和布條顏色太接近，開著反而看不出來。
+ */
 @Composable
 private fun BandToggle(icon: ImageVector, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val w = deco
@@ -410,11 +413,11 @@ private fun BandToggle(icon: ImageVector, description: String, checked: Boolean,
         Modifier
             .size(40.dp)
             .clip(shape)
-            .then(if (checked) Modifier.background(w.chip) else Modifier.border(1.dp, w.onBand.copy(alpha = 0.45f), shape))
+            .then(if (checked) Modifier.background(w.onBand) else Modifier.border(1.dp, w.onBand.copy(alpha = 0.45f), shape))
             .toggleable(checked, role = Role.Switch, onValueChange = onChange),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, description, Modifier.size(22.dp), tint = if (checked) w.onChip else w.onBand.copy(alpha = 0.8f))
+        Icon(icon, description, Modifier.size(22.dp), tint = if (checked) w.band else w.onBand.copy(alpha = 0.8f))
     }
 }
 

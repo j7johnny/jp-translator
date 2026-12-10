@@ -27,6 +27,7 @@ import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.core.TaiwanTerms
 import tw.jptranslator.models.AsrArch
+import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
@@ -84,7 +85,8 @@ class AsrEngine(
      */
     fun modelFor(lang: Lang?): ModelSpec? {
         val s = settings.current
-        val installed = models.installedModels(ModelKind.ASR)
+        // 設定的模型不在時照備用順位找，不照畫面上的排列順序（見 ModelCatalog.fallbackRank）
+        val installed = models.installedModels(ModelKind.ASR).sortedBy { ModelCatalog.fallbackRank(it.id) }
         fun pick(id: String?) = installed.firstOrNull { it.id == id }
         return when (lang) {
             Lang.JA -> pick(s.asrJaModelId)?.takeIf { Lang.JA in it.languages }

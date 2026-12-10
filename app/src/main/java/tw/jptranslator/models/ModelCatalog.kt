@@ -458,6 +458,27 @@ object ModelCatalog {
 
     val builtIn: List<ModelSpec> = asr + llm
 
+    /**
+     * 設定裡選的模型不在（沒選過、或已經刪掉）時改用哪一個：照這個順序找第一個已下載的。
+     * 和畫面上的排列順序分開，新加的模型一律接在後面——
+     * 這樣更新 App、或下載新模型來試的時候，不會因為清單重排而悄悄換掉原本在用的模型。
+     * 只會一個方向的模型排在最後。
+     */
+    private val fallbackOrder = listOf(
+        // 翻譯：1.2.0 以前的順序
+        "hy-mt3-1.8b", "plamo-3-translate-2b", "index-translate-2b", "qwen3.5-4b", "translategemma-4b", "hy-mt3-7b",
+        // 1.3.0 新增
+        "plamo-3-translate-0.8b", "gemma-4-e4b", "index-translate-9b", "galtransl-v4-4b",
+        // 語音：1.2.0 以前的順序
+        "sensevoice", "qwen3-asr-0.6b", "reazonspeech-k2-v2", "moonshine-base-ja", "parakeet-tdt-ctc-0.6b-ja",
+        "fire-red-asr2-ctc", "whisper-large-v3-turbo",
+        // 1.3.0 新增
+        "x-asr-zh-en", "fire-red-asr2-aed", "cohere-transcribe",
+    )
+
+    /** 備用順位，數字小的先用；不在清單裡的（自己匯入的模型）排最後。 */
+    fun fallbackRank(id: String): Int = fallbackOrder.indexOf(id).let { if (it < 0) Int.MAX_VALUE else it }
+
     /** 從檔名猜提示格式（匯入自訂 GGUF 時用）。 */
     fun guessPromptStyle(fileName: String): PromptStyle {
         val n = fileName.lowercase()

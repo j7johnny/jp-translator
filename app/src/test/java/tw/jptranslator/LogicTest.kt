@@ -150,6 +150,32 @@ class LogicTest {
         }
     }
 
+    /**
+     * 設定的模型不在時的備用順位：1.2.0 以前就有的模型維持原本的先後，新模型接在後面，
+     * 更新 App 或下載新模型之後才不會悄悄換掉正在用的模型。
+     */
+    @Test
+    fun fallbackOrderKeepsOlderModelsFirst() {
+        fun order(kind: ModelKind) = ModelCatalog.builtIn.filter { it.kind == kind }.sortedBy { ModelCatalog.fallbackRank(it.id) }.map { it.id }
+        // 每個內建模型都有順位，而且不重複
+        val ranks = ModelCatalog.builtIn.map { ModelCatalog.fallbackRank(it.id) }
+        assertTrue(ranks.none { it == Int.MAX_VALUE } && ranks.toSet().size == ranks.size)
+        assertEquals(
+            listOf("hy-mt3-1.8b", "plamo-3-translate-2b", "index-translate-2b", "qwen3.5-4b", "translategemma-4b", "hy-mt3-7b"),
+            order(ModelKind.LLM).take(6),
+        )
+        assertEquals(
+            listOf(
+                "sensevoice", "qwen3-asr-0.6b", "reazonspeech-k2-v2", "moonshine-base-ja", "parakeet-tdt-ctc-0.6b-ja",
+                "fire-red-asr2-ctc", "whisper-large-v3-turbo",
+            ),
+            order(ModelKind.ASR).take(7),
+        )
+        // 只會一個方向的模型最後才用；自己匯入的模型排在內建的後面
+        assertEquals("galtransl-v4-4b", order(ModelKind.LLM).last())
+        assertEquals(Int.MAX_VALUE, ModelCatalog.fallbackRank("custom-1234"))
+    }
+
     @Test
     fun asrModelsThatCannotDetectLanguageAreNotUsedForAuto() {
         val cohere = ModelCatalog.asr.first { it.id == "cohere-transcribe" }
