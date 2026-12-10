@@ -51,6 +51,7 @@ import tw.jptranslator.engine.asr.AsrStatus
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.engine.ocr.OcrBlock
 import tw.jptranslator.models.ModelKind
+import tw.jptranslator.service.BubbleProgress
 import tw.jptranslator.service.ScreenBubble
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.service.SubtitleBus
@@ -430,27 +431,63 @@ class VisualCheckTest(private val dark: Boolean) {
         app("7-first-run", "camera")
     }
 
-    /** 浮動按鈕的三種樣子（按住／即時／暫停）和捷徑、快速設定方塊的圖示。 */
+    /** 浮動按鈕的各種樣子（待命、暫停、找字中、翻譯中、靠左）、拖曳時的目標，和捷徑、快速設定方塊的圖示。 */
     @Test
     fun bubbleAndIcons() {
         if (dark) return
         val ctx = rule.activity
-        val bmp = Bitmap.createBitmap(1080, 900, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(1080, 1150, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.rgb(70, 90, 120))
-        var x = 60f
-        for ((hold, paused) in listOf(true to false, false to false, false to true)) {
+        fun field(o: Any, name: String) = o.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(o)
+        var x = 30f
+        val states = listOf(
+            Triple(false, BubbleProgress(), true),
+            Triple(true, BubbleProgress(), true),
+            Triple(false, BubbleProgress(ocr = true), true),
+            Triple(false, BubbleProgress(done = 3, total = 8), true),
+            Triple(false, BubbleProgress(done = 6, total = 8), false),
+        )
+        for ((paused, progress, right) in states) {
             val b = ScreenBubble(ctx, {}, {}, {}, {}, {})
-            b.setMode(hold)
             b.setPaused(paused)
-            val root = b.javaClass.getDeclaredField("root").apply { isAccessible = true }.get(b) as View
+            b.javaClass.getDeclaredField("onRight").apply { isAccessible = true }.setBoolean(b, right)
+            b.setMode(false)
+            b.setProgress(progress)
+            val root = field(b, "root") as View
+            val seal = field(b, "seal") as View
+            // 轉圈的動畫停在固定的位置，截圖才會一樣
+            seal.javaClass.getDeclaredField("phase").apply { isAccessible = true }.setFloat(seal, 120f)
+            (seal.javaClass.getDeclaredField("spin").apply { isAccessible = true }.get(seal) as android.animation.ValueAnimator).cancel()
             root.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             root.layout(0, 0, root.measuredWidth, root.measuredHeight)
             c.save()
-            c.translate(x, 60f)
+            c.translate(x, 50f)
             root.draw(c)
             c.restore()
-            x += root.measuredWidth + 80f
+            x += root.measuredWidth + 30f
+        }
+        // 拖曳時下方的兩個目標（拖到「結束」上面時放大）
+        run {
+            val b = ScreenBubble(ctx, {}, {}, {}, {}, {})
+            val targets = field(b, "targets") as android.widget.LinearLayout
+            (field(b, "switchTarget") as Any).let { t ->
+                ((t.javaClass.getDeclaredField("label").apply { isAccessible = true }.get(t)) as android.widget.TextView).text = "改成按住翻譯"
+            }
+            (field(b, "closeTarget") as Any).let { t ->
+                ((t.javaClass.getDeclaredField("label").apply { isAccessible = true }.get(t)) as android.widget.TextView).text = "結束"
+                val icon = t.javaClass.getDeclaredField("icon").apply { isAccessible = true }.get(t) as View
+                icon.scaleX = 1.25f
+                icon.scaleY = 1.25f
+                (icon.background as android.graphics.drawable.GradientDrawable).setColor(Color.rgb(194, 59, 34))
+            }
+            targets.setPadding(60, 90, 60, 60)
+            targets.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+            targets.layout(0, 0, 1080, targets.measuredHeight)
+            c.save()
+            c.translate(0f, 280f)
+            targets.draw(c)
+            c.restore()
         }
         x = 60f
         val icons = listOf(
@@ -459,14 +496,14 @@ class VisualCheckTest(private val dark: Boolean) {
         )
         for (id in icons) {
             val d = ctx.getDrawable(id)!!
-            d.setBounds(x.toInt(), 560, x.toInt() + 144, 704)
+            d.setBounds(x.toInt(), 700, x.toInt() + 144, 844)
             d.draw(c)
             x += 170f
         }
         // App 圖示：背景和前景疊起來（實際上桌面還會再裁成圓形或圓角方形）
         for (id in listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground)) {
             val d = ctx.getDrawable(id)!!
-            d.setBounds(780, 60, 780 + 216, 60 + 216)
+            d.setBounds(60, 900, 60 + 200, 900 + 200)
             d.draw(c)
         }
         File(out, "8-bubble-icons.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }

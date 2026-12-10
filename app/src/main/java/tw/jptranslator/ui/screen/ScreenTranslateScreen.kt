@@ -193,12 +193,12 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 )
             }
 
-            GroupLabel(if (running) "翻譯方式（點浮動按鈕下面的標籤也能換）" else "翻譯方式")
+            GroupLabel(if (running) "翻譯方式（把浮動按鈕拖到下方的 ⇄ 也能換）" else "翻譯方式")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ChoiceCard(
                     Icons.Outlined.Bolt,
                     "即時翻譯",
-                    "譯文自動蓋在原文上，畫面變了會更新。適合網頁、漫畫、訂位 App。",
+                    "畫面一停下來就自動翻，譯文蓋在原文上。適合網頁、漫畫、訂位 App。",
                     selected = !holdMode,
                     onClick = { vm.setHoldToTranslate(false) },
                     modifier = Modifier.weight(1f),
@@ -374,7 +374,8 @@ private fun seconds(ms: Long): String = "%.1f 秒".format(ms / 1000.0)
 private val NOTES = listOf(
     "開始時系統會問是否允許擷取螢幕，請選「整個螢幕」。",
     "畫面只在手機上辨識文字；只有設定使用雲端翻譯時，辨識出來的文字才會送到雲端。",
-    "浮動按鈕可以拖曳；點按鈕下面的「即時 ⇄／按住 ⇄」直接換方式，✕ 是關閉。通知列也有「停止」。",
+    "浮動按鈕「譯」可以拖曳，放開會靠到左邊或右邊。拖曳時下方會出現 ⇄ 和 ✕：拖到 ⇄ 換翻譯方式、拖到 ✕ 結束。通知列也有「停止」。",
+    "即時翻譯時按鈕外圈是進度：轉圈＝正在找字；一圈慢慢填滿＝翻好幾句了，旁邊的小數字是還剩幾句。",
     "即時翻譯的譯文是半透明的（Android 的規定，這樣才能照常點下面的 App），底下會隱約看到原文。",
     "譯文顯示時，有些 App 的付款、確認按鈕會點不動：先點一下「譯」暫停再操作。",
     "有版權保護的 App（部分影音串流、銀行）擷取到的畫面是黑的，無法翻譯。",

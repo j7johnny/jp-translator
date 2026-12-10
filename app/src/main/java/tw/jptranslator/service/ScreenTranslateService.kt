@@ -122,6 +122,13 @@ class ScreenTranslateService : LifecycleService() {
     private val tracker = ScreenLiveTracker()
     private val settle = ScreenSettle(scale = THUMB_FACTOR)
 
+    /** 浮動按鈕上的進度（任何執行緒都可以改，主執行緒負責畫）。 */
+    private val progress = MutableStateFlow(BubbleProgress())
+
+    /** 即時翻譯這一輪要翻幾句（算進度用，只在 worker 上讀寫）。 */
+    private var roundTotal = 0
+    private var lastPending = 0
+
     /** 有新的譯文回來（提早醒來貼上去）；螢幕有新的畫面（靜止時有東西動了）。 */
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val newFrame = Channel<Unit>(Channel.CONFLATED)
@@ -246,6 +253,8 @@ class ScreenTranslateService : LifecycleService() {
 
         ScreenTranslateBus._running.value = true
         g.prepare(UseCase.SCREEN)
+        lifecycleScope.launch { progress.collect { bubble?.setProgress(it) } }
+        showBubbleHint()
 
         lifecycleScope.launch {
             g.settings.state.map { it.holdToTranslate }.distinctUntilChanged().collect { applyMode(it) }
@@ -286,6 +295,15 @@ class ScreenTranslateService : LifecycleService() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /** 前幾次開始時說一下浮動按鈕怎麼用（換方式、結束都藏在拖曳裡了）。 */
+    private fun showBubbleHint() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val shown = prefs.getInt(KEY_BUBBLE_HINTS, 0)
+        if (shown >= BUBBLE_HINTS) return
+        prefs.edit().putInt(KEY_BUBBLE_HINTS, shown + 1).apply()
+        Toast.makeText(this, "浮動按鈕「譯」：拖曳到下方可以換翻譯方式或結束，放開會靠邊", Toast.LENGTH_LONG).show()
     }
 
     /** 即時翻譯時畫面上沒有地方顯示錯誤，用系統的短訊息提示（不要一直跳）。 */
@@ -365,6 +383,8 @@ class ScreenTranslateService : LifecycleService() {
         liveJob = lifecycleScope.launch(worker) {
             tracker.reset()
             settle.reset()
+            roundTotal = 0
+            lastPending = 0
             liveLoop()
         }
     }
@@ -374,6 +394,7 @@ class ScreenTranslateService : LifecycleService() {
         liveJob = null
         liveWindow?.hide()
         translator?.want(emptyList())
+        progress.value = BubbleProgress()
     }
 
     private fun restartLive() {
@@ -427,6 +448,7 @@ class ScreenTranslateService : LifecycleService() {
                 // 這一輪途中被暫停或關閉：不要再排新的翻譯
                 currentCoroutineContext().ensureActive()
                 tr.want(tracker.wanted(translations, tr.failedTexts))
+                progress.value = liveProgress(translations, tr.failedTexts)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -480,6 +502,8 @@ class ScreenTranslateService : LifecycleService() {
         }
         // 自己的譯文、浮動按鈕、狀態列塗掉，辨識時才不會讀到
         mask(frame, tracker.masks(extra) + listOfNotNull(bar))
+        // 畫面停下來的辨識才在按鈕上轉圈；一直在動的畫面偶爾檢查一下，不用每次都轉
+        if (why == ScreenSettle.Why.SETTLED) progress.update { it.copy(ocr = true) }
         val width = frame.width
         val height = frame.height
         val t1 = SystemClock.elapsedRealtime()
@@ -490,11 +514,15 @@ class ScreenTranslateService : LifecycleService() {
             throw e
         } catch (e: Throwable) {
             frame.recycle()
+            progress.update { it.copy(ocr = false) }
             // 辨識失敗也算這一輪看過了，不要馬上又重來
             settle.onOcr(now, why, productive = false)
             throw e
+        } finally {
+            if (!currentCoroutineContext().isActive) progress.value = BubbleProgress()
         }
         frame.recycle()
+        progress.update { it.copy(ocr = false) }
         val texts = blocks.filter { wantsTranslation(it, source) }
             .map { ScreenText(drawBox(it.box, width, height), it.text) }
         val t2 = SystemClock.elapsedRealtime()
@@ -503,6 +531,18 @@ class ScreenTranslateService : LifecycleService() {
         val productive = tracker.onOcr(texts, extra) { settle.quietAt(it, now) }
         settle.onOcr(now, why, productive)
         return seq
+    }
+
+    /**
+     * 浮動按鈕上的進度：這一輪要翻幾句、翻好幾句。畫面上等著翻的字從沒有變成有，就是新的一輪；
+     * 途中又出現新的字就加進這一輪（只要大概知道還要多久就好）。
+     */
+    private fun liveProgress(translations: Map<String, String>, failed: Set<String>): BubbleProgress {
+        val pending = tracker.candidates.asSequence().map { it.text }
+            .filter { it !in translations && it !in failed }.distinct().count()
+        if (pending == 0) roundTotal = 0 else if (pending > lastPending) roundTotal += pending - lastPending
+        lastPending = pending
+        return BubbleProgress(done = roundTotal - pending, total = roundTotal)
     }
 
     /**
@@ -759,7 +799,7 @@ class ScreenTranslateService : LifecycleService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("螢幕翻譯已開啟")
-            .setContentText("用畫面上的浮動按鈕「譯」操作；按 ✕ 或這裡的「停止」關閉")
+            .setContentText("用畫面上的浮動按鈕「譯」操作；把它拖到下方的 ✕、或按這裡的「停止」關閉")
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(0, "停止", stop)
@@ -795,6 +835,11 @@ class ScreenTranslateService : LifecycleService() {
 
         /** 翻譯失敗的文字隔多久自動再試。 */
         private const val RETRY_FAILED_MS = 8_000L
+
+        /** 前幾次開始螢幕翻譯時提示浮動按鈕的用法。 */
+        private const val PREFS = "screen-translate"
+        private const val KEY_BUBBLE_HINTS = "bubbleHints"
+        private const val BUBBLE_HINTS = 3
         private const val ERROR_TOAST_GAP_MS = 20_000L
         private const val THUMB_FACTOR = 4
         private const val MAX_REF_PIXELS = 160_000
