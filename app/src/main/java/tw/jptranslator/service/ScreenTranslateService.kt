@@ -268,7 +268,11 @@ class ScreenTranslateService : LifecycleService() {
             onModeChosen = { m -> g.settings.update { it.copy(screenMode = m) } },
             onClose = { stopSelf() },
         )
-        if (!b.show()) return fail("無法顯示浮動按鈕，請確認已開啟「顯示在其他應用程式上層」權限")
+        if (!b.show()) {
+            // 拖曳提示的那層可能已經加上去了
+            b.remove()
+            return fail("無法顯示浮動按鈕，請確認已開啟「顯示在其他應用程式上層」權限")
+        }
         bubble = b
 
         ScreenTranslateBus._running.value = true
@@ -531,6 +535,8 @@ class ScreenTranslateService : LifecycleService() {
     /** 看一次畫面：有新畫面就和上一張比、檢查貼上去的譯文底下有沒有變；畫面停下來了就辨識一次。 */
     private suspend fun look(cap: ScreenCapture, source: Lang, lastSeq: Long): Looked {
         val now = SystemClock.uptimeMillis()
+        // 正在拖曳浮動按鈕、選單開著：畫面上有我們自己的提示，等收起來再看
+        if (bubble?.busy(now) == true) return Looked(lastSeq, stale = false)
         val t0 = SystemClock.elapsedRealtime()
         val extra = listOfNotNull(bubbleBox())
         val ignore = extra + listOfNotNull(statusBarBox(cap))
@@ -695,6 +701,8 @@ class ScreenTranslateService : LifecycleService() {
         session.clear()
         // 剛收起上一次的譯文：等它真的從螢幕上消失，才不會把自己的譯文當成原文
         (SETTLE_MS - (SystemClock.uptimeMillis() - lastMutationAt)).let { if (it > 0) delay(it) }
+        // 選單、拖曳的提示也一樣（最多等一下下）
+        withTimeoutOrNull(BUSY_WAIT_MAX_MS) { while (bubble?.busy() == true) delay(BUSY_POLL_MS) }
         val frame = cap.snapshot()
         if (frame == null) {
             toast("還沒有取得螢幕畫面，請稍後再點一次")
@@ -731,6 +739,11 @@ class ScreenTranslateService : LifecycleService() {
         tr.retryFailed()
         var lastRetry = SystemClock.uptimeMillis()
         while (currentCoroutineContext().isActive) {
+            // 正在拖曳浮動按鈕、選單開著：畫面上有我們自己的提示、暗下來的底，等收起來再比
+            if (cap.seq != seq && bubble?.busy() == true) {
+                delay(BUSY_POLL_MS)
+                continue
+            }
             // 有新的畫面（包括辨識途中就變了的）：先比一下，畫面動了就全部收起來，等下一次點
             if (cap.seq != seq) {
                 // 剛貼上去的譯文要真的畫到螢幕上，擷取到的畫面才會和我們的紀錄一致
@@ -1052,6 +1065,8 @@ class ScreenTranslateService : LifecycleService() {
         private const val SLOW_LOOK_MS = 400L
         private const val LIVE_INTERVAL_MS = 700L
         private const val MIN_GAP_MS = 100L
+        private const val BUSY_POLL_MS = 100L
+        private const val BUSY_WAIT_MAX_MS = 1500L
         private const val STATUS_BAR_CHECK_MS = 1000L
 
         /** 改動螢幕上的譯文後，等多久才相信擷取到的畫面已經包含這次改動。 */

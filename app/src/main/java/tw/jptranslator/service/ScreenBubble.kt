@@ -88,6 +88,26 @@ class ScreenBubble(
     var bounds: Rect = Rect()
         private set
 
+    /** 正在拖曳、吸過去、或選單開著：畫面上有我們自己的提示、暗下來的底。 */
+    @Volatile
+    private var showingUi = false
+
+    @Volatile
+    private var uiGoneAt = 0L
+    private var dragging = false
+
+    /**
+     * 拖曳、選單這些畫面上的提示還在（或剛收起來、還沒從螢幕上消失）：這時擷取到的畫面不能拿來比對、辨識。
+     * 可以從任何執行緒讀。
+     */
+    fun busy(now: Long = SystemClock.uptimeMillis()): Boolean = showingUi || now - uiGoneAt < QUIET_AFTER_MS
+
+    private fun updateBusy() {
+        val now = dragging || layer.visibility == View.VISIBLE || menu != null || snap?.isRunning == true
+        if (showingUi && !now) uiGoneAt = SystemClock.uptimeMillis()
+        showingUi = now
+    }
+
     private val seal = SealView(context, density)
 
     private val params = WindowManager.LayoutParams(
@@ -206,11 +226,12 @@ class ScreenBubble(
         override fun onTouch(v: View, e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    snap?.cancel()
+                    // 還在吸過去的途中就又按下去：直接吸到底，從底座上開始
+                    snap?.end()
                     dismissMenu()
                     downX = e.rawX
                     downY = e.rawY
-                    downAt = SystemClock.uptimeMillis()
+                    downAt = e.eventTime
                     startX = params.x
                     startY = params.y
                     down = true
@@ -243,6 +264,8 @@ class ScreenBubble(
                     val slop = dp(if (holding) 28 else 10)
                     if (!dragging && (abs(dx) > slop || abs(dy) > slop)) {
                         dragging = true
+                        this@ScreenBubble.dragging = true
+                        updateBusy()
                         dragAt = SystemClock.uptimeMillis()
                         cancelPending()
                         if (holding) {
@@ -262,6 +285,7 @@ class ScreenBubble(
                     down = false
                     cancelPending()
                     setPressed(false)
+                    this@ScreenBubble.dragging = false
                     val up = e.actionMasked == MotionEvent.ACTION_UP
                     if (up) addSample(e)
                     when {
@@ -298,17 +322,20 @@ class ScreenBubble(
 
         private fun addSample(e: MotionEvent) {
             val i = samples % SAMPLES
-            times[i] = SystemClock.uptimeMillis()
+            // 用事件發生的時間（不是處理的時間），速度才準
+            times[i] = e.eventTime
             xs[i] = e.rawX
             samples++
         }
 
         /** 從底座往畫面內側很快地甩了一下（不是慢慢拖）。 */
         private fun isInwardFlick(e: MotionEvent): Boolean {
-            val now = SystemClock.uptimeMillis()
+            val now = e.eventTime
             if (now - downAt > FLICK_MAX_MS) return false
             val inward = if (onRight) downX - e.rawX else e.rawX - downX
             if (inward < dp(FLICK_MIN_DP) || inward < abs(e.rawY - downY) * 1.2f) return false
+            // 很快地甩到另一邊去：是要換邊，不是叫選單
+            if (inward > dp(FLICK_MAX_DP)) return false
             // 最近一小段時間的速度（每毫秒幾 dp）
             val n = min(samples, SAMPLES)
             var oldest = (samples - 1) % SAMPLES
@@ -348,6 +375,7 @@ class ScreenBubble(
         if (!animate || !attached) {
             moveTo(toX, params.y)
             setDocked(true, animate = false)
+            updateBusy()
             return
         }
         val fromX = params.x
@@ -359,8 +387,16 @@ class ScreenBubble(
                 // 快到底座時底座浮出來
                 if (it.animatedFraction > 0.6f) setDocked(true)
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    // 被取消（又按下去）時也會走到這裡
+                    setDocked(true)
+                    updateBusy()
+                }
+            })
             start()
         }
+        updateBusy()
     }
 
     /** 坐在底座上（[docked]）時畫出底座，拖曳時收起來。 */
@@ -410,11 +446,13 @@ class ScreenBubble(
         hotClose = hot
         layer.set(safe, cy, nearRight, closeX, closeY, hot)
         layer.visibility = View.VISIBLE
+        updateBusy()
     }
 
     private fun hideLayer() {
         hotClose = false
         layer.visibility = View.INVISIBLE
+        updateBusy()
     }
 
     // ── 選單 ──
@@ -460,6 +498,7 @@ class ScreenBubble(
         }
         if (runCatching { wm.addView(scrim, p) }.isFailure) return
         menu = scrim
+        updateBusy()
         card.alpha = 0f
         card.translationX = dp(if (onRight) 16f else -16f)
         card.animate().alpha(1f).translationX(0f).setDuration(MENU_ANIM_MS).setInterpolator(DecelerateInterpolator()).start()
@@ -469,6 +508,7 @@ class ScreenBubble(
         val m = menu ?: return
         menu = null
         runCatching { wm.removeView(m) }
+        updateBusy()
     }
 
     private fun setPressed(pressed: Boolean) {
@@ -822,9 +862,13 @@ class ScreenBubble(
         /** 甩一下：整個動作在這麼短的時間內、往內側至少這麼遠、而且最後的速度夠快。 */
         private const val FLICK_MAX_MS = 400L
         private const val FLICK_MIN_DP = 24f
+        private const val FLICK_MAX_DP = 160f
         private const val FLICK_DP_PER_MS = 0.5f
         private const val VELOCITY_WINDOW_MS = 90L
         private const val SAMPLES = 8
+
+        /** 提示收起來之後，等這麼久才相信擷取到的畫面上已經沒有它們。 */
+        private const val QUIET_AFTER_MS = 300L
 
         // 和 App 裡「進行中」的朱色一致
         private val COLOR_IDLE = Color.rgb(194, 59, 34)
