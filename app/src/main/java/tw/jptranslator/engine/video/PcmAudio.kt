@@ -1,5 +1,6 @@
 package tw.jptranslator.engine.video
 
+import tw.jptranslator.core.Lang
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -358,4 +359,27 @@ class PcmDownmixer {
 
     /** 壞掉的檔案偶爾會解出 NaN 或無限大，會讓後面的語音偵測整個壞掉。 */
     private fun sanitize(v: Float): Float = if (v.isNaN()) 0f else v.coerceIn(-1f, 1f)
+}
+
+/** 影片有好幾條音軌（例如日文原音＋英文配音）時要用哪一條。 */
+object AudioTracks {
+    private val JAPANESE = listOf("ja", "jpn", "jp")
+    private val CHINESE = listOf("zh", "zho", "chi", "cmn", "yue")
+
+    /**
+     * 音軌的嘗試順序（索引）：標示為 [prefer] 語言的排前面，其餘維持檔案裡的順序。
+     * @param languages 每條音軌標示的語言（ISO 639 代碼，例如 jpn、ja-JP；沒標示是 null）
+     */
+    fun order(languages: List<String?>, prefer: Lang?): List<Int> {
+        val indices = languages.indices.toList()
+        if (prefer == null) return indices
+        val (matching, others) = indices.partition { matches(languages[it], prefer) }
+        return matching + others
+    }
+
+    fun matches(language: String?, lang: Lang): Boolean {
+        val code = language?.trim()?.lowercase() ?: return false
+        val tags = if (lang == Lang.JA) JAPANESE else CHINESE
+        return tags.any { code == it || code.startsWith("$it-") || code.startsWith("${it}_") }
+    }
 }

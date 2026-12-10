@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 影片轉字幕檔：長片要連續處理好幾個小時，其他類型的前景服務在 Android 15 以上每天最多 6 小時 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
@@ -98,6 +100,27 @@
                 android:name="android.service.quicksettings.ACTIVE_TILE"
                 android:value="true" />
         </service>
+
+        <!-- 影片轉字幕檔：離線把手機裡的影片辨識、翻譯成 .srt，一部一部排隊處理 -->
+        <service
+            android:name=".service.VideoSubtitleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="把使用者選的影片在手機上離線做語音辨識與翻譯、產生字幕檔；長片或排了好幾部時要連續處理數小時" />
+        </service>
+
+        <!-- 分享、開啟 App 私有空間裡的字幕檔 -->
+        <provider
+            android:name=".service.SubtitleFileProvider"
+            android:authorities="${applicationId}.subtitles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/subtitle_file_paths" />
+        </provider>
 
         <service
             android:name=".models.DownloadService"

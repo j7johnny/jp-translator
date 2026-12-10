@@ -1,0 +1,601 @@
+package tw.jptranslator.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tw.jptranslator.App
+import tw.jptranslator.R
+import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.video.SavedSubtitle
+import tw.jptranslator.engine.video.SrtMode
+import tw.jptranslator.engine.video.SubtitleExporter
+import tw.jptranslator.engine.video.SubtitleKind
+import tw.jptranslator.engine.video.SubtitlePaths
+import tw.jptranslator.engine.video.VideoAudioDecoder
+import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.engine.video.VideoJobOptions
+import tw.jptranslator.engine.video.VideoJobPhase
+import tw.jptranslator.engine.video.VideoJobStore
+import tw.jptranslator.engine.video.VideoSubtitleRunner
+import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.ui.MainActivity
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** 分享、開啟 App 私有空間裡的字幕檔用（只開放 files/subtitles/，而且要逐次授權）。 */
+class SubtitleFileProvider : FileProvider()
+
+/**
+ * 「影片 → 字幕檔」的工作清單與狀態，給畫面顯示。
+ *
+ * 清單存在 App 私有空間，重開 App 後完成的工作還在；上次沒做完的會變成「失敗（可以繼續）」。
+ * 第一次讀取 [jobs] 時會從磁碟載入清單（一個小 JSON 檔）。
+ * 要新增、取消、繼續、刪除工作，用 [VideoSubtitleService] 的同名函式。
+ */
+object VideoSubtitleBus {
+    internal val store: VideoJobStore by lazy {
+        VideoJobStore(File(App.graph.app.filesDir, "subtitles"))
+    }
+
+    /** 所有工作（舊 → 新）。每個 [VideoJob] 都是完整的快照：階段、進度、預覽、存檔位置、錯誤訊息。 */
+    val jobs: StateFlow<List<VideoJob>> get() = store.jobs
+
+    internal val _running = MutableStateFlow(false)
+
+    /** 背景服務是不是正在處理工作。 */
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    fun job(jobId: String): VideoJob? = store.get(jobId)
+
+    /** 正在執行的工作 → 它的協程（取消用）。 */
+    internal val activeWork = ConcurrentHashMap<String, Job>()
+}
+
+/**
+ * 把手機裡的影片離線轉成繁體中文字幕檔（.srt）：一次處理一部，其餘排隊。
+ *
+ * 處理一部長片可能要幾十分鐘到幾小時，所以用前景服務加上 CPU 喚醒鎖，
+ * 螢幕關掉、切到別的 App 都會繼續；通知上有進度和「取消」。佇列空了就自己結束。
+ *
+ * 前景服務的類型用 specialUse：mediaProcessing、dataSync 在 Android 15 以上每 24 小時最多跑 6 小時，
+ * 排了好幾部長片時會被系統中途停掉。
+ */
+class VideoSubtitleService : LifecycleService() {
+
+    private var worker: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastStartId = 0
+
+    /** 通知上次顯示的內容，沒變就不用重發。 */
+    private var shownKey = ""
+
+    override fun onCreate() {
+        super.onCreate()
+        // 每秒看一次要不要更新通知；每 10 分鐘把喚醒鎖續期（萬一服務異常卡住，鎖最多 30 分鐘後自己失效）
+        lifecycleScope.launch {
+            var seconds = 0
+            while (true) {
+                delay(1000)
+                if (worker?.isActive == true) {
+                    updateProgressNotification()
+                    if (++seconds % WAKE_LOCK_RENEW_SECONDS == 0) acquireWakeLock()
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        lastStartId = startId
+
+        if (intent?.action == ACTION_CANCEL) {
+            // 通知上的「取消」是用一般的 startService 送來的，不需要（也不一定能）變成前景服務
+            val jobId = intent.getStringExtra(EXTRA_JOB_ID)
+            if (jobId != null) cancel(jobId) else cancelAll()
+            if (worker?.isActive != true) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+
+        // 其餘都是「開始處理佇列」：用 startForegroundService 啟動的服務必須馬上呼叫 startForeground
+        ensureChannels(this)
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildProgressNotification(currentJob()),
+                if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST,
+            )
+        } catch (e: Exception) {
+            // 例如 App 不在前景時系統不允許啟動前景服務
+            Log.w(TAG, "無法成為前景服務：${e.message}")
+            if (worker?.isActive != true) {
+                failQueued("無法啟動背景服務（${e.javaClass.simpleName}），請打開 App 再按「繼續」")
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
+        App.graph.warmUp()
+        if (worker?.isActive != true) startWorker()
+        return START_NOT_STICKY
+    }
+
+    /** 依序處理排隊中的工作，直到沒有為止。 */
+    private fun startWorker() {
+        acquireWakeLock()
+        VideoSubtitleBus._running.value = true
+        worker = lifecycleScope.launch(Dispatchers.Default) {
+            val runner = VideoSubtitleRunner(applicationContext, store, App.graph)
+            while (true) {
+                val next = store.jobs.value.firstOrNull { it.phase == VideoJobPhase.QUEUED } ?: break
+                val id = next.id
+                val work = launch(start = CoroutineStart.LAZY) {
+                    try {
+                        runner.run(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // run() 自己會處理一般的錯誤；這裡擋住其餘的，免得一個工作出事連後面排隊的都不做了
+                        Log.e(TAG, "工作 $id 異常結束", e)
+                        markStopped(id, VideoJobPhase.FAILED, "發生未預期的錯誤（${e.javaClass.simpleName}）")
+                    }
+                }
+                // 先登記協程再把工作標成處理中：之後任何時候按取消都找得到它
+                VideoSubtitleBus.activeWork[id] = work
+                val claimed = store.update(id, save = true) {
+                    if (it.phase == VideoJobPhase.QUEUED) {
+                        it.copy(phase = VideoJobPhase.RECOGNIZING, error = null, note = null, etaMs = null, finishedAt = null)
+                    } else {
+                        it
+                    }
+                }
+                if (claimed?.phase == VideoJobPhase.RECOGNIZING) {
+                    work.start()
+                    work.join()
+                } else {
+                    work.cancel() // 剛好在這之前被取消或刪除了
+                }
+                VideoSubtitleBus.activeWork.remove(id, work)
+                // 協程還沒開始跑就被取消的話，沒有人會更新狀態
+                markStopped(id, VideoJobPhase.CANCELLED, VideoSubtitleRunner.CANCELLED_MESSAGE)
+                store.get(id)?.let { notifyFinished(it) }
+            }
+            // 收尾放在主執行緒，和 onStartCommand 不會同時執行：
+            // 這段期間剛好有新工作加進來也不會漏掉
+            withContext(Dispatchers.Main) { onQueueDrained() }
+        }
+    }
+
+    private fun onQueueDrained() {
+        worker = null
+        if (store.jobs.value.any { it.phase == VideoJobPhase.QUEUED }) {
+            startWorker()
+            return
+        }
+        VideoSubtitleBus._running.value = false
+        releaseWakeLock()
+        store.persist()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        shownKey = ""
+        // 用最後收到的 startId：如果這時已經有新的啟動要求在路上，服務不會被停掉，接著會收到 onStartCommand
+        stopSelfResult(lastStartId)
+    }
+
+    private fun markStopped(jobId: String, phase: VideoJobPhase, message: String) {
+        store.update(jobId, save = true) {
+            if (it.phase.running) {
+                it.copy(phase = phase, error = message, etaMs = null, finishedAt = System.currentTimeMillis())
+            } else {
+                it
+            }
+        }
+    }
+
+    private fun failQueued(message: String) {
+        for (job in store.jobs.value) {
+            store.update(job.id, save = true) {
+                if (it.phase == VideoJobPhase.QUEUED) {
+                    it.copy(phase = VideoJobPhase.FAILED, error = message, finishedAt = System.currentTimeMillis())
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        // 被系統或使用者停掉：取消進行中的工作（會被標成「已取消」，進度有存檔，可以繼續）
+        worker?.cancel()
+        worker = null
+        VideoSubtitleBus._running.value = false
+        releaseWakeLock()
+        store.persist()
+        super.onDestroy()
+    }
+
+    // ── 喚醒鎖 ──────────────────────────────────────────────────
+
+    private fun acquireWakeLock() {
+        val lock = wakeLock ?: run {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jptranslator:video-subtitles").apply {
+                // 不計次：重複 acquire 只是把期限往後延
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+        }
+        runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+    }
+
+    // ── 通知 ────────────────────────────────────────────────────
+
+    private fun currentJob(): VideoJob? {
+        val jobs = store.jobs.value
+        return jobs.firstOrNull { it.phase.running } ?: jobs.firstOrNull { it.phase == VideoJobPhase.QUEUED }
+    }
+
+    private fun updateProgressNotification() {
+        val job = currentJob() ?: return
+        val waiting = store.jobs.value.count { it.phase == VideoJobPhase.QUEUED && it.id != job.id }
+        val key = "${job.id}|${job.phase}|${(job.progress * 100).toInt()}|${job.etaMs?.div(60_000)}|$waiting|${job.displayName}"
+        if (key == shownKey) return
+        shownKey = key
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildProgressNotification(job))
+        }
+    }
+
+    private fun openAppIntent(requestCode: Int): PendingIntent = PendingIntent.getActivity(
+        this,
+        requestCode,
+        Intent(this, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_TAB, NOTIFICATION_TAB)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun cancelIntent(requestCode: Int, jobId: String?): PendingIntent = PendingIntent.getService(
+        this,
+        requestCode,
+        Intent(this, VideoSubtitleService::class.java).setAction(ACTION_CANCEL).putExtra(EXTRA_JOB_ID, jobId),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun buildProgressNotification(job: VideoJob?): Notification {
+        val waiting = store.jobs.value.count { it.phase == VideoJobPhase.QUEUED && it.id != job?.id }
+        val builder = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setContentIntent(openAppIntent(0))
+        if (job == null) {
+            return builder.setContentTitle("影片字幕").setContentText("準備中…").setProgress(0, 0, true).build()
+        }
+        val percent = (job.progress * 100).toInt()
+        val text = buildString {
+            append(job.phase.label)
+            when (job.phase) {
+                VideoJobPhase.RECOGNIZING -> if (job.durationMs > 0) append(" $percent%") else append("（已辨識 ${job.recognizedCount} 段）")
+                VideoJobPhase.TRANSLATING -> append(" ${job.translatedCues}／${job.totalCues} 句")
+                else -> {}
+            }
+            job.etaMs?.let { append("・").append(formatRemaining(it)) }
+            if (waiting > 0) append("・還有 $waiting 部在排隊")
+        }
+        val indeterminate = job.phase == VideoJobPhase.QUEUED || job.phase == VideoJobPhase.SAVING ||
+            (job.phase == VideoJobPhase.RECOGNIZING && job.durationMs <= 0)
+        builder
+            .setContentTitle("影片字幕：${job.displayName}")
+            .setContentText(text)
+            .setProgress(100, percent, indeterminate)
+            .addAction(0, "取消", cancelIntent(1, job.id))
+        if (waiting > 0) builder.addAction(0, "全部取消", cancelIntent(2, null))
+        return builder.build()
+    }
+
+    /** 工作結束時另外發一則通知（使用者通常放著跑，做別的事去了）。 */
+    private fun notifyFinished(job: VideoJob) {
+        val (title, text) = when (job.phase) {
+            VideoJobPhase.DONE -> {
+                val where = job.outputs.firstNotNullOfOrNull { it.exportedPath } ?: "已存在 App 裡"
+                val failed = if (job.failedCues > 0) "（${job.failedCues} 句翻譯失敗，以原文顯示）" else ""
+                "字幕完成：${job.displayName}" to "$where$failed"
+            }
+            VideoJobPhase.FAILED -> "字幕失敗：${job.displayName}" to (job.error ?: "發生錯誤")
+            else -> return // 使用者自己取消的不用通知
+        }
+        val notification = NotificationCompat.Builder(this, CHANNEL_DONE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent(finishedNotificationId(job.id)))
+            .build()
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(finishedNotificationId(job.id), notification)
+        }
+    }
+
+    companion object {
+        private const val TAG = "VideoSubtitleService"
+        const val ACTION_RUN = "tw.jptranslator.video.RUN"
+        const val ACTION_CANCEL = "tw.jptranslator.video.CANCEL"
+        const val EXTRA_JOB_ID = "jobId"
+
+        /** 點通知時打開主畫面的哪個分頁（[MainActivity.EXTRA_TAB]）；影片字幕的畫面放在別的分頁時改這裡。 */
+        const val NOTIFICATION_TAB = "subtitles"
+
+        private const val CHANNEL_PROGRESS = "video_subtitles"
+        private const val CHANNEL_DONE = "video_subtitles_done"
+        private const val NOTIFICATION_ID = 2004
+        private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60_000L
+        private const val WAKE_LOCK_RENEW_SECONDS = 600
+
+        private val store get() = VideoSubtitleBus.store
+
+        /**
+         * 加入一部影片（或音訊檔）到佇列，並啟動背景服務。要在 App 畫面開著時呼叫。
+         *
+         * @param uri 檔案選擇器給的 content Uri。請用 ACTION_OPEN_DOCUMENT（OpenDocument）選檔：
+         *   這裡會保留長期讀取權限，App 被關掉後工作才有辦法繼續；其他來源的 Uri 只能在這次開著 App 時處理。
+         * @return 工作 id
+         */
+        fun enqueue(context: Context, uri: Uri, options: VideoJobOptions = VideoJobOptions()): String {
+            val app = context.applicationContext
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val id = UUID.randomUUID().toString()
+            store.add(
+                VideoJob(
+                    id = id,
+                    uri = uri.toString(),
+                    displayName = fallbackName(uri),
+                    options = options,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            // 檔名和長度在背景查，查到就更新（排隊中的工作也看得到正確的名稱）
+            App.graph.scope.launch(Dispatchers.IO) {
+                SubtitleExporter(app).displayName(uri)?.let { name -> store.update(id) { it.copy(displayName = name) } }
+                runCatching { VideoAudioDecoder.probe(app, uri, options.sourceLang) }.onSuccess { info ->
+                    store.update(id, save = true) { if (it.durationMs == 0L) it.copy(durationMs = info.durationMs) else it }
+                }
+            }
+            start(app)
+            return id
+        }
+
+        /** 取消一個排隊中或處理中的工作。已經辨識、翻譯好的部分會保留，之後可以 [resume]。 */
+        fun cancel(jobId: String) {
+            store.update(jobId, save = true) {
+                if (it.phase == VideoJobPhase.QUEUED) {
+                    it.copy(phase = VideoJobPhase.CANCELLED, error = VideoSubtitleRunner.CANCELLED_MESSAGE, etaMs = null, finishedAt = System.currentTimeMillis())
+                } else {
+                    it
+                }
+            }
+            // 正在跑的：取消它的協程，狀態由執行的那一邊改成「已取消」
+            VideoSubtitleBus.activeWork[jobId]?.cancel()
+        }
+
+        /** 取消所有排隊中與處理中的工作。 */
+        fun cancelAll() {
+            for (job in store.jobs.value) if (job.phase.active) cancel(job.id)
+        }
+
+        /**
+         * 接著做失敗、取消或被中斷的工作（從存檔的地方繼續，不會從頭來）。
+         * 對「完成但有幾句翻譯失敗」的工作，會只重翻失敗的那幾句再重新存檔。
+         * 也就是「重試」。要在 App 畫面開著時呼叫。
+         * @return 有沒有排進佇列（[VideoJob.canResume] 為 false 的工作不會）
+         */
+        fun resume(context: Context, jobId: String): Boolean {
+            val job = store.update(jobId, save = true) {
+                if (it.canResume) {
+                    it.copy(phase = VideoJobPhase.QUEUED, error = null, etaMs = null, finishedAt = null)
+                } else {
+                    it
+                }
+            }
+            if (job?.phase != VideoJobPhase.QUEUED) return false
+            start(context.applicationContext)
+            return true
+        }
+
+        /**
+         * 把工作從清單拿掉，並刪除它在 App 私有空間的檔案（中斷點、字幕檔）。處理中的會先取消。
+         * 已經匯出到影片旁邊或下載資料夾的字幕檔是使用者的檔案，不會刪。
+         */
+        fun remove(context: Context, jobId: String) {
+            val app = context.applicationContext
+            val job = store.get(jobId) ?: return
+            val work = VideoSubtitleBus.activeWork[jobId]
+            cancel(jobId)
+            App.graph.scope.launch(Dispatchers.IO) {
+                // 等它真的停下來再刪，免得刪完又被寫回來
+                work?.join()
+                store.remove(jobId)
+                runCatching {
+                    app.getSystemService(NotificationManager::class.java).cancel(finishedNotificationId(jobId))
+                }
+                // 沒有其他工作用到這個檔案了：歸還長期讀取權限
+                if (store.jobs.value.none { it.uri == job.uri }) {
+                    runCatching {
+                        app.contentResolver.releasePersistableUriPermission(Uri.parse(job.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+            }
+        }
+
+        /**
+         * 用已完成工作的結果重新產生並匯出字幕檔，不用重新辨識、翻譯（例如檔案被刪掉了，或想換輸出方式）。
+         * @param mode 換一種輸出方式；null = 維持原本的
+         * @return 更新後的工作（[VideoJob.outputs] 是新的存檔位置）；工作還沒完成時回傳 null
+         */
+        suspend fun reexport(context: Context, jobId: String, mode: SrtMode? = null): VideoJob? =
+            VideoSubtitleRunner(context.applicationContext, store, App.graph).reexport(jobId, mode)
+
+        /**
+         * 把字幕檔另存到使用者選的位置（ACTION_CREATE_DOCUMENT 回傳的 Uri，建議檔名用 [SavedSubtitle.fileName]）。
+         * 想把字幕放在任何資料夾（例如 DCIM 裡的影片旁邊）時，這是一定可行的做法。
+         * @param kind 兩個檔的模式下要存哪一個；null = 第一個（中文）
+         */
+        suspend fun saveCopyTo(context: Context, jobId: String, destination: Uri, kind: SubtitleKind? = null): Boolean =
+            VideoSubtitleRunner(context.applicationContext, store, App.graph).saveCopyTo(jobId, destination, kind)
+
+        /** 分享字幕檔的 Intent（已包成選擇器）；工作沒有字幕檔時回傳 null。 */
+        fun shareIntent(context: Context, jobId: String): Intent? {
+            val uris = privateUris(context, jobId)
+            if (uris.isEmpty()) return null
+            val send = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            }
+            send.type = SubtitlePaths.MIME_SRT
+            send.clipData = clipOf(context, uris)
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            return Intent.createChooser(send, "分享字幕檔").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        /**
+         * 用其他 App 打開字幕檔看內容的 Intent（已包成選擇器）；沒有字幕檔時回傳 null。
+         * 用純文字的類型開啟，一般的文字檢視、編輯 App 都能開。
+         * @param kind 兩個檔的模式下要開哪一個；null = 第一個（中文）
+         */
+        fun openIntent(context: Context, jobId: String, kind: SubtitleKind? = null): Intent? {
+            val output = store.get(jobId)?.outputs?.firstOrNull { kind == null || it.kind == kind } ?: return null
+            val uri = privateUri(context, output) ?: output.exportedUri?.let(Uri::parse) ?: return null
+            val view = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "text/plain")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            view.clipData = clipOf(context, listOf(uri))
+            return Intent.createChooser(view, "開啟字幕檔").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        /**
+         * 用播放器打開原本的影片的 Intent。字幕存在影片旁邊（[SavedSubtitle.nextToVideo]）時，
+         * 多數播放器會自動載入同名的字幕。
+         */
+        fun openVideoIntent(context: Context, jobId: String): Intent? {
+            val job = store.get(jobId) ?: return null
+            val uri = Uri.parse(job.uri)
+            val type = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "video/*"
+            return Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        /** 可以給這個語言用的已下載語音模型（給「這個工作要用哪個模型」的選單；null = 自動判斷中日文）。 */
+        fun asrModelChoices(lang: Lang?): List<ModelSpec> =
+            App.graph.models.installedModels(ModelKind.ASR).filter { VideoSubtitleRunner.supportsLanguage(it, lang) }
+
+        private fun start(context: Context) {
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, VideoSubtitleService::class.java).setAction(ACTION_RUN),
+                )
+            } catch (e: Exception) {
+                // App 不在前景時系統不允許啟動前景服務；服務如果本來就在跑，新工作還是會被處理
+                Log.w(TAG, "無法啟動字幕服務：${e.message}")
+                if (!VideoSubtitleBus.running.value) {
+                    for (job in store.jobs.value) {
+                        store.update(job.id, save = true) {
+                            if (it.phase == VideoJobPhase.QUEUED) {
+                                it.copy(
+                                    phase = VideoJobPhase.FAILED,
+                                    error = "無法啟動背景服務，請打開 App 再按「繼續」",
+                                    finishedAt = System.currentTimeMillis(),
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** 還沒查到檔名之前先顯示的名稱。 */
+        private fun fallbackName(uri: Uri): String {
+            val last = uri.lastPathSegment.orEmpty().substringAfterLast('/').substringAfterLast(':')
+            return if (last.contains('.') && last.length <= 200) last else "影片"
+        }
+
+        private fun privateUri(context: Context, output: SavedSubtitle): Uri? {
+            val file = File(output.privatePath)
+            if (!file.isFile) return null
+            // authority 和 AndroidManifest.xml 裡 SubtitleFileProvider 的一致
+            return runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.subtitles", file, output.fileName)
+            }.getOrNull()
+        }
+
+        private fun privateUris(context: Context, jobId: String): List<Uri> =
+            store.get(jobId)?.outputs.orEmpty().mapNotNull { privateUri(context, it) }
+
+        private fun clipOf(context: Context, uris: List<Uri>): ClipData {
+            val clip = ClipData.newUri(context.contentResolver, "字幕", uris[0])
+            for (uri in uris.drop(1)) clip.addItem(ClipData.Item(uri))
+            return clip
+        }
+
+        private fun finishedNotificationId(jobId: String): Int = 3000 + (jobId.hashCode() and 0xFFFF)
+
+        private fun formatRemaining(ms: Long): String {
+            val minutes = (ms + 59_999) / 60_000
+            return when {
+                minutes >= 60 -> "剩下約 ${minutes / 60} 小時 ${minutes % 60} 分"
+                else -> "剩下約 $minutes 分鐘"
+            }
+        }
+
+        private fun ensureChannels(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CHANNEL_PROGRESS) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_PROGRESS, "影片字幕：處理進度", NotificationManager.IMPORTANCE_LOW),
+                )
+            }
+            if (nm.getNotificationChannel(CHANNEL_DONE) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_DONE, "影片字幕：完成通知", NotificationManager.IMPORTANCE_DEFAULT),
+                )
+            }
+        }
+    }
+}
