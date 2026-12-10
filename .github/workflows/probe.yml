@@ -1,5 +1,7 @@
 # 建置「推論探測」測試 App（probe/，和正式版分開）。
-# 只在 probe/ 或這個檔案有變動時建置；APK 放在 Actions 頁面的 Artifacts（不發佈 Release）。
+# 只在 probe/ 或這個檔案有變動時建置；APK 放在 Actions 頁面的 Artifacts，
+# 並發佈成「預先發行」的 Release（tag：probe-<versionName 去掉 probe- 的部分>），手機可以不用登入直接下載。
+# 同一個版本號再建置時，只更新 Release 上的 APK。
 name: Build probe APK
 
 on:
@@ -12,6 +14,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 建立／更新 Release
     steps:
       - uses: actions/checkout@v4
 
@@ -43,3 +47,23 @@ jobs:
           name: jp-translator-probe
           path: jp-translator-probe-*.apk
           if-no-files-found: error
+
+      - name: 發佈成 Release（預先發行）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=$(sed -n 's/.*versionName = "probe-\(.*\)".*/\1/p' probe/build.gradle.kts)
+          test -n "$ver"
+          tag="probe-$ver"
+          apk="JpTranslatorProbe-$ver.apk"
+          cp probe/build/outputs/apk/release/JpTranslatorProbe-release.apk "$apk"
+          notes="推論探測 App（tw.jptranslator.probe）$ver：技術探測工具，可和正式版同時安裝，不是翻譯 App 的新版本。
+          建置來源：${GITHUB_SHA::7}（分支 ${GITHUB_REF_NAME}）。說明見 probe/README.md。"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+            gh release edit "$tag" --notes "$notes"
+          else
+            gh release create "$tag" "$apk" --prerelease --target "$GITHUB_SHA" \
+              --title "推論探測 App probe-$ver" --notes "$notes"
+          fi
+          echo "下載連結：https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/$apk"
