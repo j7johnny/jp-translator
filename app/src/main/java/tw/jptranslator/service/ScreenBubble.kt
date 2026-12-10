@@ -693,7 +693,7 @@ class ScreenBubble(
 
             /** 按鈕離螢幕邊多遠、底座比按鈕大一圈多少。 */
             const val EDGE_GAP_DP = 6f
-            const val HOLDER_R_DP = 36f
+            const val HOLDER_R_DP = 33f
 
             /** 整個視窗（含底座）的大小。 */
             const val WIDTH_DP = 72
@@ -759,8 +759,11 @@ class ScreenBubble(
             getLocationOnScreen(loc)
             canvas.save()
             canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
-            ghost(canvas, right = false, near = !nearRight)
-            ghost(canvas, right = true, near = nearRight)
+            // 拖到 ✕ 上面時，放開就是結束，不用再提示會吸到哪一邊
+            if (!hot) {
+                ghost(canvas, right = false, near = !nearRight)
+                ghost(canvas, right = true, near = nearRight)
+            }
 
             // 下方漸層，讓 ✕ 在任何畫面上都看得清楚
             val top = closeY - px(110f)
@@ -935,6 +938,6 @@ class ScreenBubble(
             return card
         }
 
-        private const val MENU_WIDTH_DP = 268
+        private const val MENU_WIDTH_DP = 288
     }
 }
