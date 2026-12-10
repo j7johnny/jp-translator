@@ -328,7 +328,8 @@ class ScreenTranslateService : LifecycleService() {
         val shown = prefs.getInt(KEY_BUBBLE_HINTS_V2, 0)
         if (shown >= BUBBLE_HINTS) return
         prefs.edit().putInt(KEY_BUBBLE_HINTS_V2, shown + 1).apply()
-        val open = if (mode.holds) "把「譯」往畫面內側甩一下" else "長按「譯」或往畫面內側甩一下"
+        // 這時還沒套用設定裡的翻譯方式，直接看設定
+        val open = if (g.settings.current.screenMode.holds) "把「譯」往畫面內側甩一下" else "長按「譯」或往畫面內側甩一下"
         Toast.makeText(this, "浮動按鈕：${open}叫出選單，可以換翻譯方式或結束", Toast.LENGTH_LONG).show()
     }
 
@@ -515,9 +516,7 @@ class ScreenTranslateService : LifecycleService() {
                 val canPlace = !looked.stale || cap.seq == looked.seq
                 if (canPlace && tracker.place(translations, SystemClock.uptimeMillis())) pushLive()
                 // 這一輪途中被暫停或關閉：不要再排新的翻譯
-                currentCoroutineContext().ensureActive()
-                tr.want(tracker.wanted(translations, tr.failedTexts))
-                progress.value = liveProgress(translations, tr.failedTexts)
+                publish({ liveJob }, tracker.wanted(translations, tr.failedTexts), liveProgress(translations, tr.failedTexts))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -573,7 +572,8 @@ class ScreenTranslateService : LifecycleService() {
             }
         }
         // 自己的譯文、浮動按鈕、狀態列塗掉，辨識時才不會讀到
-        mask(frame, tracker.masks(ignore))
+        val masked = tracker.masks(ignore)
+        mask(frame, masked)
         // 畫面停下來的辨識才在按鈕上轉圈；一直在動的畫面偶爾檢查一下，不用每次都轉
         if (why == ScreenSettle.Why.SETTLED) progress.update { it.copy(ocr = true) }
         val width = frame.width
@@ -594,7 +594,7 @@ class ScreenTranslateService : LifecycleService() {
             if (!currentCoroutineContext().isActive) progress.value = BubbleProgress()
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
-            .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it.box)) }
+            .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it.box, masked)) }
         frame.recycle()
         progress.update { it.copy(ocr = false) }
         val t2 = SystemClock.elapsedRealtime()
@@ -656,6 +656,20 @@ class ScreenTranslateService : LifecycleService() {
         lastMutationAt = SystemClock.uptimeMillis() + if (added) ATTACH_EXTRA_SETTLE_MS else 0L
     }
 
+    /**
+     * 排要翻的字、更新按鈕上的進度。在主執行緒上確認 [owner] 還是這個工作才做：
+     * 被暫停、收起來之後，不會又把字排進去翻、或留下舊的進度。
+     */
+    private suspend fun publish(owner: () -> Job?, wanted: List<String>, p: BubbleProgress) {
+        val me = currentCoroutineContext()[Job] ?: return
+        withContext(Dispatchers.Main) {
+            if (owner() === me && me.isActive) {
+                translator?.want(wanted)
+                progress.value = p
+            }
+        }
+    }
+
     // ── 點一下翻譯 ─────────────────────────────────────────────
 
     /** 翻譯目前的畫面（主執行緒）。 */
@@ -703,12 +717,13 @@ class ScreenTranslateService : LifecycleService() {
         (SETTLE_MS - (SystemClock.uptimeMillis() - lastMutationAt)).let { if (it > 0) delay(it) }
         // 選單、拖曳的提示也一樣（最多等一下下）
         withTimeoutOrNull(BUSY_WAIT_MAX_MS) { while (bubble?.busy() == true) delay(BUSY_POLL_MS) }
+        // 先記下畫面編號再擷取：擷取途中來的新畫面之後一定會再比一次
+        var seq = cap.seq
         val frame = cap.snapshot()
         if (frame == null) {
             toast("還沒有取得螢幕畫面，請稍後再點一次")
             return
         }
-        var seq = cap.seq
         val (thumb, thumbWidth) = thumbnail(frame)
         val extra = listOfNotNull(bubbleBox())
         val ignore = extra + listOfNotNull(statusBarBox(cap))
@@ -726,7 +741,7 @@ class ScreenTranslateService : LifecycleService() {
             return
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
-            .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it.box)) }
+            .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it.box, ignore)) }
         frame.recycle()
         ScreenTranslateBus._timing.update { it.copy(ocrMs = SystemClock.elapsedRealtime() - t1, blocks = texts.size) }
         currentCoroutineContext().ensureActive()
@@ -738,6 +753,7 @@ class ScreenTranslateService : LifecycleService() {
         }
         tr.retryFailed()
         var lastRetry = SystemClock.uptimeMillis()
+        var placedAny = false
         while (currentCoroutineContext().isActive) {
             // 正在拖曳浮動按鈕、選單開著：畫面上有我們自己的提示、暗下來的底，等收起來再比
             if (cap.seq != seq && bubble?.busy() == true) {
@@ -760,7 +776,7 @@ class ScreenTranslateService : LifecycleService() {
                     when (change) {
                         ScreenTapSession.Change.ALL -> {
                             pushOverlay(emptyList()) { tapJob }
-                            tr.want(emptyList())
+                            publish({ tapJob }, emptyList(), BubbleProgress())
                             return
                         }
                         ScreenTapSession.Change.SOME -> pushOverlay(tracker.shown) { tapJob }
@@ -770,13 +786,24 @@ class ScreenTranslateService : LifecycleService() {
             }
 
             val translations = tr.translations.value
-            if (tracker.place(translations, SystemClock.uptimeMillis())) pushOverlay(tracker.shown) { tapJob }
-            currentCoroutineContext().ensureActive()
-            tr.want(tracker.wanted(translations, tr.failedTexts))
+            if (tracker.place(translations, SystemClock.uptimeMillis())) {
+                pushOverlay(tracker.shown) { tapJob }
+                placedAny = true
+            }
+            if (tracker.shown.isEmpty() && tracker.candidates.isEmpty()) {
+                // 什麼都沒有要顯示了（譯文和原文一樣、或那幾塊字都變了）：這次結束，下一次點一下重新翻
+                pushOverlay(emptyList()) { tapJob }
+                publish({ tapJob }, emptyList(), BubbleProgress())
+                if (!placedAny) toast("這個畫面上的字不用翻譯")
+                return
+            }
             val pending = tracker.candidates.asSequence().map { it.text }
                 .filter { it !in translations && it !in tr.failedTexts }.distinct().count()
-            progress.value =
-                if (pending == 0) BubbleProgress() else BubbleProgress(done = (session.total - pending).coerceAtLeast(0), total = session.total)
+            publish(
+                { tapJob },
+                tracker.wanted(translations, tr.failedTexts),
+                if (pending == 0) BubbleProgress() else BubbleProgress(done = (session.total - pending).coerceAtLeast(0), total = session.total),
+            )
 
             // 等新的譯文、或新的畫面
             newFrame.tryReceive()
@@ -822,7 +849,8 @@ class ScreenTranslateService : LifecycleService() {
             frame.recycle()
             return
         }
-        mask(forOcr, listOfNotNull(bubbleBox(), capture?.let { statusBarBox(it) }))
+        val masked = listOfNotNull(bubbleBox(), capture?.let { statusBarBox(it) })
+        mask(forOcr, masked)
 
         frozenBitmap = frame
         holdBlocks = null
@@ -846,7 +874,7 @@ class ScreenTranslateService : LifecycleService() {
                         val found = g.ocr.recognize(forOcr, source, UseCase.SCREEN, g.settings.current.mergeVertical, thorough = true)
                         // 原文的底色和字色，趁複本還在時取
                         found.filter { wantsTranslation(it, source) }
-                            .map { HoldBlock(it, inkOf(forOcr, it.box)) }
+                            .map { HoldBlock(it, inkOf(forOcr, it.box, masked)) }
                             .also { forOcr.recycle() }
                     } catch (e: CancellationException) {
                         // 辨識途中放開了按鈕：ML Kit 可能還在讀這張圖，不回收，交給 GC
@@ -949,12 +977,20 @@ class ScreenTranslateService : LifecycleService() {
      * 原文的底色和字色（[r] 是辨識到的字的範圍）：框外面一圈當底色，框裡最不像底色的當字色。
      * 譯文照這兩個顏色畫，看起來就像把原文直接換成中文。
      */
-    private fun inkOf(frame: Bitmap, r: Rect): TextInk? = runCatching {
+    private fun inkOf(frame: Bitmap, r: Rect, masked: List<Box>): TextInk? = runCatching {
         val box = Box(r.left, r.top, r.right, r.bottom)
         val region = box.inflate(INK_MARGIN).clip(frame.width, frame.height)
         if (region.isEmpty) return@runCatching null
         val px = IntArray(region.width * region.height)
         frame.getPixels(px, 0, region.width, region.left, region.top, region.width, region.height)
+        // 塗掉的地方（浮動按鈕、狀態列、自己的譯文）是灰色的，不是原本的顏色：標成「不知道」
+        for (m in masked) {
+            if (!m.intersects(region)) continue
+            for (y in maxOf(m.top, region.top) until minOf(m.bottom, region.bottom)) {
+                val row = (y - region.top) * region.width - region.left
+                for (x in maxOf(m.left, region.left) until minOf(m.right, region.right)) px[row + x] = 0
+            }
+        }
         val inner = Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top)
         TextInk.sample(px, region.width, inner)
     }.getOrNull()

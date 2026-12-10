@@ -461,7 +461,10 @@ class ScreenBubble(
     fun showMenu() {
         if (menu != null || !attached) return
         val safe = safeArea()
-        val card = menuCard(context, density, mode) { choice ->
+        val screen = wm.maximumWindowMetrics.bounds
+        val gap = dp(8)
+        // 寬度固定（窄的螢幕、字放大時縮一點），說明太長就換行
+        val card = menuCard(context, density, mode, maxWidth = screen.width() - gap * 2) { choice ->
             dismissMenu()
             if (choice == null) onClose() else if (choice != mode) onModeChosen(choice)
         }
@@ -472,14 +475,11 @@ class ScreenBubble(
                 return true
             }
         }.apply { setBackgroundColor(Color.argb(70, 0, 0, 0)) }
-        card.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
         val w = card.measuredWidth
         val h = card.measuredHeight
-        val gap = dp(8)
         val x = if (onRight) params.x - w - gap else params.x + dp(SealView.WIDTH_DP) + gap
         val cy = params.y + dp(SealView.HEIGHT_DP) / 2
         val y = (cy - h / 2).coerceIn(safe.top + gap, (safe.bottom - h - gap).coerceAtLeast(safe.top + gap))
-        val screen = wm.maximumWindowMetrics.bounds
         scrim.addView(card, FrameLayout.LayoutParams(w, h).apply {
             leftMargin = x.coerceIn(gap, (screen.width() - w - gap).coerceAtLeast(gap))
             topMargin = y
@@ -890,7 +890,13 @@ class ScreenBubble(
          * 選單的卡片：四種翻譯方式（[current] 是現在用的）和「結束螢幕翻譯」。
          * 選了一種方式就呼叫 [onPick]（結束是 null）。
          */
-        internal fun menuCard(context: Context, density: Float, current: ScreenMode, onPick: (ScreenMode?) -> Unit): View {
+        internal fun menuCard(
+            context: Context,
+            density: Float,
+            current: ScreenMode,
+            maxWidth: Int = Int.MAX_VALUE,
+            onPick: (ScreenMode?) -> Unit,
+        ): View {
             fun dp(v: Int) = (v * density).toInt()
             val sealFont = runCatching { ResourcesCompat.getFont(context, R.font.noto_serif_tc_black) }.getOrNull()
                 ?: Typeface.DEFAULT_BOLD
@@ -974,11 +980,9 @@ class ScreenBubble(
                     topMargin = dp(4); bottomMargin = dp(4); leftMargin = dp(10); rightMargin = dp(10)
                 })
             card.addView(row("✕", "結束螢幕翻譯", null, selected = false, danger = true) { onPick(null) })
-            card.layoutParams = ViewGroup.LayoutParams(dp(MENU_WIDTH_DP), ViewGroup.LayoutParams.WRAP_CONTENT)
-            card.measure(
-                View.MeasureSpec.makeMeasureSpec(dp(MENU_WIDTH_DP), View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.UNSPECIFIED,
-            )
+            val width = min(dp(MENU_WIDTH_DP), maxWidth)
+            card.layoutParams = ViewGroup.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+            card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
             return card
         }
 

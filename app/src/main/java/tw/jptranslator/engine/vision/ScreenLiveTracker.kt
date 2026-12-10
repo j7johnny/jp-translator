@@ -80,14 +80,23 @@ class ScreenLiveTracker(
                 removed += s
             }
         }
-        if (removed.isNotEmpty()) {
-            // 那些地方的字換了：之前在那裡看到的文字都不算了。
-            // 一直動的背景上的字幕例外：下次辨識在同一個地方又看到一樣的字，就馬上貼回去（譯文已經有了），不用再等第二次
-            candidates = candidates.filter { c -> removed.none { it.box.intersects(c.box) } }
-            lastBlocks = lastBlocks.filter { c -> removed.none { it.box.intersects(c.box) } } +
-                removed.filter { it.moving }.map { ScreenText(it.box, it.text, it.ink) }
-        }
+        forget(removed)
         return removed
+    }
+
+    /** 拿掉這幾塊譯文（呼叫端另外確認了底下的字換了）。 */
+    fun drop(items: Collection<Shown>) {
+        val gone = items.filter { _shown.remove(it) }
+        forget(gone)
+    }
+
+    private fun forget(removed: List<Shown>) {
+        if (removed.isEmpty()) return
+        // 那些地方的字換了：之前在那裡看到的文字都不算了。
+        // 一直動的背景上的字幕例外：下次辨識在同一個地方又看到一樣的字，就馬上貼回去（譯文已經有了），不用再等第二次
+        candidates = candidates.filter { c -> removed.none { it.box.intersects(c.box) } }
+        lastBlocks = lastBlocks.filter { c -> removed.none { it.box.intersects(c.box) } } +
+            removed.filter { it.moving }.map { ScreenText(it.box, it.text, it.ink) }
     }
 
     /** 我們自己蓋住、辨識時要遮掉的區域（譯文＋呼叫端給的 [extra]，例如浮動按鈕）。 */

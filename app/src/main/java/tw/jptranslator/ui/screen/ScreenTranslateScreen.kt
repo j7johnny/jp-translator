@@ -234,7 +234,7 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 ChoiceCard(
                     Icons.Outlined.Gesture,
                     ScreenMode.TAP_HOLD.label,
-                    "點一下翻目前的畫面；按住則暫停畫面看譯文。兩種都想用時選這個。",
+                    "點一下翻目前的畫面；按住則暫停畫面看譯文。兩種都能用。",
                     selected = mode == ScreenMode.TAP_HOLD,
                     onClick = { pick(ScreenMode.TAP_HOLD) },
                     modifier = Modifier.weight(1f),

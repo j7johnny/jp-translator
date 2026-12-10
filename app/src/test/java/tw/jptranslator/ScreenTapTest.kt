@@ -150,6 +150,36 @@ class ScreenTapTest {
     }
 
     @Test
+    fun aScrollRightAfterEverythingIsPlacedStillClears() {
+        // 譯文一次全部貼上去（翻過的字、一批翻完），貼上之後看到的第一張畫面就已經捲了一點：
+        // 譯文底下被蓋住看不出來，要從旁邊看出字移動了
+        val s = ScreenTapSession(scale = factor)
+        s.start(thumb(page()), w / factor, texts)
+        assertTrue(s.tracker.place(mapOf("あ" to "啊", "い" to "咿", "う" to "嗚"), 0))
+        assertEquals(Change.ALL, s.frame(page(dy = -14), 100))
+        assertFalse(s.active)
+
+        // 只捲了其中一塊旁邊（例如一塊字在動）：只拿掉那一塊
+        val s2 = ScreenTapSession(scale = factor)
+        s2.start(thumb(page()), w / factor, texts)
+        s2.tracker.place(mapOf("あ" to "啊", "い" to "咿", "う" to "嗚"), 0)
+        val oneMoved = page().also { scr ->
+            fill(scr, Box(c.left, c.top - 20, c.right, c.bottom + 20), white)
+            drawText(scr, Box(c.left, c.top - 12, c.right, c.bottom - 12), 3)
+        }
+        assertEquals(Change.SOME, s2.frame(oneMoved, 100))
+        assertEquals(listOf("あ", "い"), s2.tracker.shown.map { it.text })
+
+        // 畫面沒動的話，第一張照常當作基準，之後也不會被拿掉
+        val s3 = ScreenTapSession(scale = factor)
+        s3.start(thumb(page()), w / factor, texts)
+        s3.tracker.place(mapOf("あ" to "啊", "い" to "咿", "う" to "嗚"), 0)
+        assertEquals(Change.NONE, s3.frame(page(), 100, real = true))
+        assertEquals(Change.NONE, s3.frame(page(), 200, real = true))
+        assertEquals(3, s3.tracker.shown.size)
+    }
+
+    @Test
     fun tapTranslationClearsWhenTheTextUnderAShownTranslationChanges() {
         val s = ScreenTapSession(scale = factor)
         s.start(thumb(page()), w / factor, texts)
@@ -308,6 +338,22 @@ class ScreenTapTest {
         assertEquals(black, must(TextInk.sample(empty, width, inner)).text)
         // 框整個在範圍外：取不到
         assertEquals(null, TextInk.sample(empty, width, Box(40, 40, 50, 50)))
+    }
+
+    @Test
+    fun inkSkipsAreasThatWereMaskedOut() {
+        // 字的左邊被浮動按鈕遮掉（塗成灰色）：標成透明的地方不算，底色還是白的
+        val width = 40
+        val height = 24
+        val inner = Box(6, 6, 34, 18)
+        val px = IntArray(width * height) { rgb(255, 255, 255) }
+        for (y in inner.top until inner.bottom) for (x in inner.left until inner.right) if ((x + y) % 4 == 0) px[y * width + x] = rgb(10, 10, 10)
+        for (y in 0 until height) for (x in 0 until 22) px[y * width + x] = 0
+        val ink = must(TextInk.sample(px, width, inner))
+        assertEquals(rgb(255, 255, 255), ink.background)
+        assertEquals(rgb(10, 10, 10), ink.text)
+        // 全部都被遮掉：取不到
+        assertEquals(null, TextInk.sample(IntArray(width * height), width, inner))
     }
 
     @Test

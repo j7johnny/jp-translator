@@ -24,6 +24,7 @@ data class TextInk(val background: Int, val text: Int) {
          * 從畫面上取一塊字的顏色。[px] 是畫面上一塊區域的像素（寬 [width]），
          * [inner] 是字的範圍（用這塊區域裡的座標）。[inner] 外面那一圈當作底色；
          * 裡面和底色差最多的那些像素（字的筆畫）當作字的顏色。區域太小、取不到的話回傳 null。
+         * 完全透明的像素（alpha 是 0）當作不知道，不算進去（呼叫端用它標出被遮掉的地方）。
          */
         fun sample(px: IntArray, width: Int, inner: Box): TextInk? {
             if (width <= 0 || px.isEmpty()) return null
@@ -38,19 +39,20 @@ data class TextInk(val background: Int, val text: Int) {
                 val inY = y >= box.top && y < box.bottom
                 for (x in 0 until width) {
                     if (inY && x >= box.left && x < box.right) continue
-                    ring.add(px[row + x])
+                    ring.addKnown(px[row + x])
                 }
             }
             if (ring.count < 8) {
                 for (x in box.left until box.right) {
-                    ring.add(px[box.top * width + x])
-                    ring.add(px[(box.bottom - 1) * width + x])
+                    ring.addKnown(px[box.top * width + x])
+                    ring.addKnown(px[(box.bottom - 1) * width + x])
                 }
                 for (y in box.top until box.bottom) {
-                    ring.add(px[y * width + box.left])
-                    ring.add(px[y * width + box.right - 1])
+                    ring.addKnown(px[y * width + box.left])
+                    ring.addKnown(px[y * width + box.right - 1])
                 }
             }
+            if (ring.count == 0) return null
             val bg = ring.median()
 
             // 字的顏色：框裡和底色差最多的那些像素
@@ -59,7 +61,10 @@ data class TextInk(val background: Int, val text: Int) {
             var maxDelta = 0
             for (y in box.top until box.bottom step step) {
                 val row = y * width
-                for (x in box.left until box.right step step) maxDelta = max(maxDelta, delta(px[row + x], bg))
+                for (x in box.left until box.right step step) {
+                    val c = px[row + x]
+                    if (known(c)) maxDelta = max(maxDelta, delta(c, bg))
+                }
             }
             var fg = 0
             if (maxDelta >= MIN_INK_DELTA) {
@@ -70,7 +75,7 @@ data class TextInk(val background: Int, val text: Int) {
                     val row = y * width
                     for (x in box.left until box.right step step) {
                         val c = px[row + x]
-                        if (delta(c, bg) >= cut) ink.add(c)
+                        if (known(c) && delta(c, bg) >= cut) ink.add(c)
                     }
                 }
                 fg = ink.median()
@@ -105,6 +110,8 @@ data class TextInk(val background: Int, val text: Int) {
 
         private fun opaque(c: Int): Int = c or (0xFF shl 24)
 
+        private fun known(c: Int): Boolean = (c ushr 24) != 0
+
         private const val BLACK = 0xFF000000.toInt()
         private const val WHITE = 0xFFFFFFFF.toInt()
     }
@@ -116,6 +123,10 @@ data class TextInk(val background: Int, val text: Int) {
         private val b = IntArray(256)
         var count = 0
             private set
+
+        fun addKnown(c: Int) {
+            if ((c ushr 24) != 0) add(c)
+        }
 
         fun add(c: Int) {
             r[(c shr 16) and 0xFF]++
