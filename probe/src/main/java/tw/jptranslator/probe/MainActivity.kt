@@ -39,6 +39,11 @@ class MainActivity : Activity() {
     private lateinit var share: Button
     private lateinit var save: Button
     private lateinit var bgButton: Button
+    private lateinit var lastButton: Button
+    private lateinit var runTitle: TextView
+    private lateinit var doneRow: LinearLayout
+    private lateinit var settingsView: View
+    private lateinit var runView: View
     private lateinit var progressText: TextView
     private lateinit var bar: android.widget.ProgressBar
     private lateinit var remoteStatus: TextView
@@ -114,58 +119,88 @@ class MainActivity : Activity() {
         field("npuMinutes", "NPU 連續測試（分鐘）", d.npuMinutes)
         field("rest", "連續測試之間休息（秒）", d.rest)
 
-        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        start = Button(this).apply { text = "開始"; setOnClickListener { startRun() } }
-        stop = Button(this).apply { text = "停止"; isEnabled = false; setOnClickListener { runner?.stop() } }
-        buttons.addView(start)
-        buttons.addView(stop)
-        root.addView(buttons)
-        val buttons2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        share = Button(this).apply { text = "分享結果檔"; isEnabled = false; setOnClickListener { shareResult() } }
-        save = Button(this).apply { text = "另存結果檔"; isEnabled = false; setOnClickListener { saveResult() } }
-        buttons2.addView(share)
-        buttons2.addView(save)
-        root.addView(buttons2)
+        start = Button(this).apply { text = "開始測試"; setOnClickListener { startRun() } }
+        root.addView(start)
+        lastButton = Button(this).apply { text = "看上一次的結果"; isEnabled = false; setOnClickListener { showRun(true) } }
+        root.addView(lastButton)
+
+        addRemoteSettings(root)
+        settingsView = ScrollView(this).apply { addView(root) }
+
+        // ── v5.1：測試中的畫面（和設定分開；停止、縮到背景固定在上面，記錄在下面自己捲動）──
+        val run = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        runTitle = TextView(this).apply { textSize = 18f; setTypeface(typeface, Typeface.BOLD); text = "測試中" }
+        run.addView(runTitle)
+        progressText = TextView(this).apply { textSize = 14f }
+        bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        run.addView(progressText)
+        run.addView(bar)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        stop = Button(this).apply {
+            text = "停止"
+            setOnClickListener {
+                runner?.stop()
+                status.text = "停止中：等目前這一項結束後寫出結果檔…"
+            }
+        }
         bgButton = Button(this).apply {
-            text = "縮到背景（之後能在背景跑的項目就在背景跑）"
+            text = "縮到背景"
             isEnabled = false
             setOnClickListener {
                 runner?.bgMode = true
-                Toast.makeText(this@MainActivity, "需要前景的項目開始前會發通知請你回來", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, "之後能在背景跑的項目都在背景跑；需要前景的項目開始前會發通知請你回來", Toast.LENGTH_LONG).show()
                 moveTaskToBack(true)
             }
         }
-        root.addView(bgButton)
-        progressText = TextView(this)
-        bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
-        root.addView(progressText)
-        root.addView(bar)
-
+        row.addView(stop, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(bgButton, LinearLayout.LayoutParams(0, -2, 1f))
+        run.addView(row)
+        run.addView(TextView(this).apply {
+            textSize = 12f
+            text = "「縮到背景」：NPU、語音辨識這類項目可以在背景跑，手機可以拿去用；CPU 測速要在前景，輪到時會發通知請你回來。"
+        })
         status = TextView(this).apply { setTypeface(typeface, Typeface.BOLD) }
-        root.addView(status)
+        run.addView(status)
         log = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 11f
-            setTextIsSelectable(true)
         }
-        logScroll = ScrollView(this).apply {
-            addView(log)
-            layoutParams = LinearLayout.LayoutParams(-1, (360 * resources.displayMetrics.density).toInt())
-        }
-        root.addView(logScroll)
+        logScroll = ScrollView(this).apply { addView(log) }
+        run.addView(logScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        doneRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
+        share = Button(this).apply { text = "分享結果檔"; setOnClickListener { shareResult() } }
+        save = Button(this).apply { text = "另存結果檔"; setOnClickListener { saveResult() } }
+        val back = Button(this).apply { text = "回到設定"; setOnClickListener { showRun(false) } }
+        doneRow.addView(share, LinearLayout.LayoutParams(0, -2, 1f))
+        doneRow.addView(save, LinearLayout.LayoutParams(0, -2, 1f))
+        doneRow.addView(back, LinearLayout.LayoutParams(0, -2, 1f))
+        run.addView(doneRow)
+        runView = run
 
-        addRemoteSettings(root)
-
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(android.widget.FrameLayout(this).apply {
+            addView(settingsView, android.widget.FrameLayout.LayoutParams(-1, -1))
+            addView(runView, android.widget.FrameLayout.LayoutParams(-1, -1))
+        })
+        showRun(false)
 
         // 上一次的結果檔（例如 App 被關掉後重新開啟）
         File(getExternalFilesDir(null), "results").listFiles { f -> f.name.startsWith("probe-result-") }
             ?.maxByOrNull { it.lastModified() }?.let {
                 resultFile = it
-                share.isEnabled = true
-                save.isEnabled = true
+                lastButton.isEnabled = true
+                lastButton.text = "看上一次的結果（${it.name}）"
                 status.text = "上一次的結果：${it.name}"
+                doneRow.visibility = View.VISIBLE
             }
+    }
+
+    /** 切換「設定」和「測試中／結果」兩個畫面。 */
+    private fun showRun(on: Boolean) {
+        runView.visibility = if (on) View.VISIBLE else View.GONE
+        settingsView.visibility = if (on) View.GONE else View.VISIBLE
     }
 
     private fun options(): Options {
@@ -208,10 +243,16 @@ class MainActivity : Activity() {
         runner = r
         start.isEnabled = false
         stop.isEnabled = true
-        share.isEnabled = false
-        save.isEnabled = false
+        stop.visibility = View.VISIBLE
+        bgButton.visibility = View.VISIBLE
+        doneRow.visibility = View.GONE
+        runTitle.text = "測試中"
+        progressText.text = "準備中（列出項目、估計時間）…"
+        bar.progress = 0
         logLines.clear()
+        log.text = ""
         status.text = "測試中…"
+        showRun(true)
         scope.launch {
             var o = options()
             val rs = Remote.settings
@@ -233,12 +274,16 @@ class MainActivity : Activity() {
             start.isEnabled = true
             stop.isEnabled = false
             bgButton.isEnabled = false
+            stop.visibility = View.GONE
+            bgButton.visibility = View.GONE
+            runTitle.text = if (r.cancelled) "已停止" else "測試完成"
             bar.progress = if (r.cancelled) bar.progress else 1000
+            doneRow.visibility = View.VISIBLE
             if (f != null) {
                 resultFile = f
-                share.isEnabled = true
-                save.isEnabled = true
-                status.text = "完成。結果檔：${f.path}"
+                lastButton.isEnabled = true
+                lastButton.text = "看上一次的結果（${f.name}）"
+                status.text = "結果檔：${f.name}"
             } else {
                 status.text = "沒有產生結果檔"
             }
@@ -356,7 +401,10 @@ class MainActivity : Activity() {
         while (logLines.size > 300) logLines.removeFirst()
         log.text = logLines.joinToString("\n")
         if (!s.startsWith("  ")) status.text = s
-        logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+        // 使用者往上捲在看舊記錄時不要拉回最下面
+        val child = logScroll.getChildAt(0)
+        val nearBottom = child == null || logScroll.scrollY + logScroll.height >= child.height - 200
+        if (nearBottom) logScroll.post { logScroll.scrollTo(0, log.height) }
     }
 
     private fun shareResult() {
