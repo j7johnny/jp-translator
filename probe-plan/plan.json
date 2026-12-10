@@ -1,5 +1,5 @@
 {
-  "note": "0.9 第三輪（補跑）：Android 即時字幕（System Intelligence，用無障礙服務讀字幕）；ML Kit（翻譯、語音辨識、語音翻譯、Gemini Nano）初始化修好後重跑；系統語音辨識（ASI 開啟後）；Hy-MT3 NPU 改用 2 條 CPU 執行緒看會不會省電。請不接電源、不開旁路充電，耗電才準。",
+  "note": "0.9 第三輪：(1) 廠商 AI 盤點重跑（ASI 開啟後，列出它所有元件，找語音辨識）；(2) 系統語音辨識：每個辨識服務個別測、只在手機上的辨識器下載日文模型後測，看能不能用正式 Android 介面直接拿到結果；(3) ML Kit 修好後重跑；(4) Hy-MT3 NPU 用 2 條執行緒的耗電；(5) 即時字幕（無障礙讀畫面）當對照。請不接電源、不開旁路充電。",
   "options": {
     "sustained": false,
     "cpuBench": false,
@@ -16,12 +16,13 @@
   },
   "only": [
     "power-idle",
-    "live-caption",
+    "vendor-ai",
     "android-asr",
     "mlkit-*",
     "tr-mlkit",
     "tr-cpu-hymt3",
-    "tr-npu-hymt3"
+    "tr-npu-hymt3",
+    "live-caption"
   ],
   "skip": [],
   "params": {

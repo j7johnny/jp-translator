@@ -523,11 +523,12 @@ class Runner(
         if (o.systemAi) {
             val wavArgs = Bundle().apply { putString("wav", Models.file(context, Models.senseVoice[2]).path) }
             run(Job("vendor-ai", "5c", "手機上的 AI 相關 App 盤點（ASUS／Google／Qualcomm；只讀）", "vendor-ai", Bundle(), 5))
-            run(Job("live-caption", "5c", "Android 即時字幕（System Intelligence）：用無障礙服務讀字幕文字", "live-caption", wavArgs, 3, top = useTop))
             run(Job("android-asr", "5c", "Android 系統語音辨識（SpeechRecognizer，餵測試錄音）", "android-asr", wavArgs, 5))
             run(Job("mlkit-asr", "5c", "ML Kit GenAI 語音辨識：基本／進階（Gemini Nano）", "mlkit-asr", wavArgs, 40))
             run(Job("mlkit-speech-translate", "5c", "ML Kit GenAI 語音翻譯（alpha）：日語語音 → 中文", "mlkit-speech-translate", wavArgs, 40))
             run(Job("mlkit-prompt", "5c", "ML Kit Prompt API（AICore Gemini Nano）：日翻中", "mlkit-prompt", Bundle(), 40))
+            // 對照組（優先度低）：用無障礙服務讀即時字幕畫面上的文字
+            run(Job("live-caption", "5c", "Android 即時字幕（System Intelligence）：用無障礙服務讀字幕文字", "live-caption", wavArgs, 3, top = useTop))
         }
 
         if (o.qnn) {

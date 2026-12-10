@@ -414,26 +414,35 @@ object MlKitJobs {
 
     fun platformAsr(context: Context, args: Bundle, out: Out, result: Bundle) {
         val pm = context.packageManager
+        out.line("預設語音辨識服務（voice_recognition_service）：${runCatching { android.provider.Settings.Secure.getString(context.contentResolver, "voice_recognition_service") }.getOrNull() ?: "讀不到"}")
         out.line("語音辨識服務（RecognitionService）：")
-        pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0).forEach {
+        val services = pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), PackageManager.GET_META_DATA)
+        services.forEach {
             val v = runCatching { pm.getPackageInfo(it.serviceInfo.packageName, 0).versionName }.getOrNull()
-            out.line("  ${it.serviceInfo.packageName}/${it.serviceInfo.name}（版本 $v）")
+            out.line("  ${it.serviceInfo.packageName}/${it.serviceInfo.name}（版本 $v，需要權限 ${it.serviceInfo.permission ?: "無"}）")
         }
         out.line("isRecognitionAvailable=${SpeechRecognizer.isRecognitionAvailable(context)}，" +
             "isOnDeviceRecognitionAvailable=${SpeechRecognizer.isOnDeviceRecognitionAvailable(context)}")
         val pcm = pcm16(args.getString("wav")!!)
         val main = Handler(Looper.getMainLooper())
-        for (onDevice in listOf(false, true)) {
-            val label = if (onDevice) "只在手機上（createOnDeviceSpeechRecognizer）" else "預設（可能用網路）"
+        // 要測的辨識器：預設、每一個找到的服務（指定元件）、「只在手機上」
+        val targets = buildList<Triple<String, Boolean, () -> SpeechRecognizer>> {
+            add(Triple("預設（createSpeechRecognizer）", false) { SpeechRecognizer.createSpeechRecognizer(context) })
+            for (sv in services) {
+                val cn = android.content.ComponentName(sv.serviceInfo.packageName, sv.serviceInfo.name)
+                if (cn.packageName == context.packageName || cn.packageName == "com.anthropic.claude") continue
+                add(Triple("指定 ${cn.flattenToShortString()}", false) { SpeechRecognizer.createSpeechRecognizer(context, cn) })
+            }
+            if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context))
+                add(Triple("只在手機上（createOnDeviceSpeechRecognizer）", true) { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) })
+        }
+        for ((label, onDevice, factory) in targets) {
             out.line()
             out.line("── $label ──")
-            if (onDevice && !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) { out.line("不支援，略過"); continue }
             var rec: SpeechRecognizer? = null
             val created = CountDownLatch(1)
             main.post {
-                rec = runCatching {
-                    if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)
-                }.onFailure { out.line("!! 建立失敗：$it") }.getOrNull()
+                rec = runCatching(factory).onFailure { out.line("!! 建立失敗：$it") }.getOrNull()
                 created.countDown()
             }
             created.await(10, TimeUnit.SECONDS)
@@ -443,28 +452,41 @@ object MlKitJobs {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP")
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
-            // 語言支援
-            val sup = CountDownLatch(1)
-            main.post {
-                runCatching {
-                    r.checkRecognitionSupport(base, context.mainExecutor, object : RecognitionSupportCallback {
-                        override fun onSupportResult(s: RecognitionSupport) {
-                            out.line("ja 支援：已安裝 ${s.installedOnDeviceLanguages.filter { it.startsWith("ja") }}，" +
-                                "等待下載 ${s.pendingOnDeviceLanguages.filter { it.startsWith("ja") }}，" +
-                                "可下載 ${s.supportedOnDeviceLanguages.filter { it.startsWith("ja") }}，線上 ${s.onlineLanguages.filter { it.startsWith("ja") }}")
-                            out.line("  已安裝的全部語言：${s.installedOnDeviceLanguages.joinToString()}")
-                            if (onDevice && s.installedOnDeviceLanguages.none { it.startsWith("ja") } && s.supportedOnDeviceLanguages.any { it.startsWith("ja") }) {
-                                runCatching { r.triggerModelDownload(base); out.line("  已要求下載日文模型（triggerModelDownload）") }
-                                    .onFailure { out.line("  triggerModelDownload 失敗：$it") }
-                            }
-                            sup.countDown()
-                        }
-                        override fun onError(error: Int) { out.line("checkRecognitionSupport 錯誤：${errName(error)}"); sup.countDown() }
-                    })
-                }.onFailure { out.line("checkRecognitionSupport 例外：$it"); sup.countDown() }
+            // 語言支援；只在手機上的辨識器沒有日文模型就要求下載，最多等 90 秒
+            fun support(): RecognitionSupport? {
+                val l = CountDownLatch(1)
+                var res: RecognitionSupport? = null
+                main.post {
+                    runCatching {
+                        r.checkRecognitionSupport(base, context.mainExecutor, object : RecognitionSupportCallback {
+                            override fun onSupportResult(s: RecognitionSupport) { res = s; l.countDown() }
+                            override fun onError(error: Int) { out.line("checkRecognitionSupport 錯誤：${errName(error)}"); l.countDown() }
+                        })
+                    }.onFailure { out.line("checkRecognitionSupport 例外：$it"); l.countDown() }
+                }
+                l.await(20, TimeUnit.SECONDS)
+                return res
             }
-            sup.await(20, TimeUnit.SECONDS)
-            // 把錄音從 pipe 餵進去（API 33 的 EXTRA_AUDIO_SOURCE）
+            fun ja(s: RecognitionSupport) = "已安裝 ${s.installedOnDeviceLanguages.filter { it.startsWith("ja") }}，" +
+                "等待下載 ${s.pendingOnDeviceLanguages.filter { it.startsWith("ja") }}，" +
+                "可下載 ${s.supportedOnDeviceLanguages.filter { it.startsWith("ja") }}，線上 ${s.onlineLanguages.filter { it.startsWith("ja") }}"
+            var sup = support()
+            sup?.let { out.line("ja 支援：${ja(it)}；已安裝的全部語言：${it.installedOnDeviceLanguages.joinToString().ifEmpty { "（無）" }}") }
+            if (onDevice && sup != null && sup.installedOnDeviceLanguages.none { it.startsWith("ja") } &&
+                (sup.supportedOnDeviceLanguages + sup.pendingOnDeviceLanguages).any { it.startsWith("ja") }) {
+                main.post {
+                    runCatching { r.triggerModelDownload(base); out.line("已要求下載日文模型（triggerModelDownload）") }
+                        .onFailure { out.line("triggerModelDownload 失敗：$it") }
+                }
+                var waited = 0
+                while (waited < 90) {
+                    Thread.sleep(5000); waited += 5
+                    sup = support() ?: break
+                    if (sup.installedOnDeviceLanguages.any { it.startsWith("ja") }) break
+                }
+                out.line("等了 $waited 秒：${sup?.let { ja(it) } ?: "查不到"}")
+            }
+            // 把錄音從 pipe 照即時速度餵進去（API 33 的 EXTRA_AUDIO_SOURCE），不經過麥克風、不經過畫面
             val pipe = ParcelFileDescriptor.createPipe()
             val intent = Intent(base)
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
@@ -474,9 +496,11 @@ object MlKitJobs {
             val done = CountDownLatch(1)
             val t0 = System.nanoTime()
             fun t() = "%.2fs".format((System.nanoTime() - t0) / 1e9)
+            var lastPartial = ""
+            var firstText = -1.0
             main.post {
                 r.setRecognitionListener(object : RecognitionListener {
-                    var partials = 0
+                    var shown = 0
                     override fun onReadyForSpeech(p: Bundle?) { out.line("${t()} 準備好了") }
                     override fun onBeginningOfSpeech() { out.line("${t()} 偵測到開始說話") }
                     override fun onRmsChanged(v: Float) {}
@@ -484,13 +508,18 @@ object MlKitJobs {
                     override fun onEndOfSpeech() { out.line("${t()} 說話結束") }
                     override fun onError(e: Int) { out.line("${t()} !! 錯誤：${errName(e)}"); done.countDown() }
                     override fun onResults(b: Bundle?) {
-                        val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        out.line("${t()} 結果：${list?.firstOrNull() ?: "（空）"}")
-                        if (!list.isNullOrEmpty()) result.putBoolean(Jobs.R_OK, true)
+                        val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        out.line("${t()} 最終結果：${text.ifEmpty { "（空）" }}")
+                        if (text.isEmpty() && lastPartial.isNotEmpty()) out.line("  最後的部分結果：$lastPartial")
+                        if (text.isNotEmpty() || lastPartial.isNotEmpty()) result.putBoolean(Jobs.R_OK, true)
                         done.countDown()
                     }
                     override fun onPartialResults(b: Bundle?) {
-                        if (partials++ < 15) out.line("${t()} 部分：${b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()}")
+                        val p = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (p.isEmpty() || p == lastPartial) return
+                        if (firstText < 0) firstText = (System.nanoTime() - t0) / 1e9
+                        lastPartial = p
+                        if (shown++ < 20) out.line("${t()} 部分：$p")
                     }
                     override fun onEvent(type: Int, p: Bundle?) {}
                 })
@@ -505,9 +534,10 @@ object MlKitJobs {
                     }
                 }
             }.start()
-            if (!done.await(45, TimeUnit.SECONDS)) out.line("（45 秒內沒有結果）")
+            if (!done.await(45, TimeUnit.SECONDS)) out.line("（45 秒內沒有最終結果；最後的部分結果：${lastPartial.ifEmpty { "（無）" }}）")
+            if (firstText >= 0) out.line("第一段文字出現：開始送錄音後 %.2f 秒（錄音 %.1f 秒，照即時速度送）".format(firstText, pcm.size / 32000.0))
             main.post { runCatching { r.destroy() } }
-            Thread.sleep(500)
+            Thread.sleep(800)
         }
     }
 
@@ -598,6 +628,8 @@ object MlKitJobs {
 
     // ── 廠商 AI 盤點（只讀）──
 
+    private val DETAIL_PKGS = setOf("com.google.android.as", "com.google.android.as.oss", "com.google.android.tts")
+    private val SPEECHY = Regex("RECORD_AUDIO|CAPTURE_AUDIO|SPEECH|CAPTION|RECOGNI|HOTWORD|SOUND_TRIGGER", RegexOption.IGNORE_CASE)
     private val INTEREST = Regex("asus|aicore|android\\.as$|google\\.android\\.as|tts|speech|caption|transcri|translat|recorder|qti|qualcomm|snpe|llm|genie|nnapi|aiservice|ai\\.|\\.ai", RegexOption.IGNORE_CASE)
     private val MODEL_EXT = Regex("\\.(tflite|onnx|ort|bin|dlc|qnn|serialized|gguf|pte|mnn|ctx|model|pb|param|data|weights|safetensors|so)$", RegexOption.IGNORE_CASE)
 
@@ -614,6 +646,19 @@ object MlKitJobs {
             val sys = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
             out.line()
             out.line("■ $p「$label」版本 ${info.versionName}${if (sys) "（系統）" else ""}")
+            if (p in DETAIL_PKGS) {
+                // 0.9.5：這幾個連沒對外開放的元件也列出來（找語音辨識、字幕相關的）
+                fun ex(e: Boolean) = if (e) "對外" else "不對外"
+                info.services?.forEach { out.line("  服務（${ex(it.exported)}）${it.name}${it.permission?.let { p2 -> "（需要 $p2）" } ?: ""}") }
+                info.providers?.forEach { out.line("  提供者（${ex(it.exported)}）${it.authority}${(it.readPermission ?: it.writePermission)?.let { p2 -> "（需要 $p2）" } ?: ""}") }
+                info.receivers?.filter { it.exported }?.forEach { out.line("  接收器（對外）${it.name}${it.permission?.let { p2 -> "（需要 $p2）" } ?: ""}") }
+                val req = info.requestedPermissions?.filter { SPEECHY.containsMatchIn(it) }.orEmpty()
+                if (req.isNotEmpty()) out.line("  它要求的相關權限：${req.joinToString()}")
+                for (action in listOf(RecognitionService.SERVICE_INTERFACE, "android.service.voice.VoiceInteractionService",
+                    "android.service.voice.HotwordDetectionService", "android.service.contentcapture.ContentCaptureService")) {
+                    pm.queryIntentServices(Intent(action).setPackage(p), 0).forEach { out.line("  實作 $action：${it.serviceInfo.name}") }
+                }
+            }
             val exported = buildList {
                 info.services?.filter { it.exported }?.forEach { add("服務 ${it.name}${it.permission?.let { p2 -> "（需要 $p2）" } ?: ""}") }
                 info.providers?.filter { it.exported }?.forEach { add("提供者 ${it.authority}${(it.readPermission ?: it.writePermission)?.let { p2 -> "（需要 $p2）" } ?: ""}") }
