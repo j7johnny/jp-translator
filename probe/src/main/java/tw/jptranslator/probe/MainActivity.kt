@@ -60,7 +60,8 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "逐項測試這支手機能用哪些推論方式、不能用的錯誤訊息、能用時的速度。" +
                 "每一項都在獨立的子行程裡跑，單一項目閃退不會影響其他項目。\n" +
-                "第一次會下載約 2.4 GB 的模型（建議用 Wi-Fi）。全部跑完約 20～40 分鐘（不含下載），測試時請留在這個畫面、接上電源。"
+                "第一次會下載約 4～5 GB 的模型（建議用 Wi-Fi）。全部跑完約 1.5～2 小時（不含下載），" +
+                "測試時請接上電源、不要切換 App；子行程的畫面出現時是正常的。"
         })
 
         fun check(key: String, label: String) {
@@ -68,13 +69,19 @@ class MainActivity : Activity() {
             checks[key] = cb
             root.addView(cb)
         }
+        fun missing(on: Boolean) = if (on) "" else "（這個 APK 沒有編入）"
+        check("top", "測試時把子行程的畫面放到最上層（取得 top-app 的 CPU 權限；建議開）")
         check("sys", "1. CPU 指令集、各核心最高頻率、記憶體")
+        check("diag", "A. 核心使用權診斷：主行程／子行程服務／子行程畫面在最上層")
         check("gpu", "2. OpenCL、Vulkan 能不能用（驅動版本、擴充功能）")
-        check("cpu", "3. llama.cpp CPU 測速（Q4_0 / Q4_K_M × 執行緒 × 綁定核心）")
-        check("sustained", "3b. 連續跑 N 分鐘看降頻（排在最後）")
-        check("opencl", "4. llama.cpp OpenCL 後端" + if (BuildConfig.WITH_OPENCL) "" else "（這個 APK 沒有編入）")
-        check("asr", "5. sherpa-onnx SenseVoice：cpu / nnapi / xnnpack / qnn")
-        check("qnn", "6. Qualcomm QNN HTP（NPU）後端能不能載入")
+        check("cpu", "3. llama.cpp CPU：Q4_0 執行緒 × poll × 綁定、Q4_K_M、優先權、對照組")
+        check("kleidi", "3c. llama.cpp CPU（KleidiAI 版）" + missing(BuildConfig.WITH_KLEIDIAI))
+        check("gpubench", "4. llama.cpp GPU：OpenCL 與 Vulkan 後端" + missing(BuildConfig.WITH_OPENCL || BuildConfig.WITH_VULKAN))
+        check("geniex", "E. GenieX（Qualcomm）llama.cpp：NPU／GPU／CPU" + missing(BuildConfig.WITH_GENIEX))
+        check("geniexHub", "E2. GenieX＋AI Hub 預編譯模型（NPU；會再下載約 1～2 GB）" + missing(BuildConfig.WITH_GENIEX))
+        check("asr", "5. SenseVoice：sherpa cpu、ONNX Runtime cpu／XNNPACK／NNAPI／QNN NPU／QNN GPU（fp32 模型 900 MB）")
+        check("qnn", "6. Qualcomm QNN HTP（NPU）／GPU 後端能不能載入")
+        check("sustained", "S. 連續測試（CPU、CPU＋ADPF、CPU＋持續效能模式、NPU；排在最後）")
 
         fun field(key: String, label: String, value: Int) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -94,7 +101,8 @@ class MainActivity : Activity() {
         field("reps", "每組重複次數", d.reps)
         field("maxThreads", "執行緒最多到", d.maxThreads)
         field("cooldown", "每組之間休息（秒）", d.cooldown)
-        field("minutes", "連續測試（分鐘）", d.minutes)
+        field("minutes", "連續測試每一種（分鐘）", d.minutes)
+        field("rest", "連續測試之間休息（秒）", d.rest)
 
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         start = Button(this).apply { text = "開始"; setOnClickListener { startRun() } }
@@ -139,18 +147,24 @@ class MainActivity : Activity() {
         val d = Options()
         return Options(
             sys = checks["sys"]!!.isChecked,
+            diag = checks["diag"]!!.isChecked,
             gpuInfo = checks["gpu"]!!.isChecked,
             cpuBench = checks["cpu"]!!.isChecked,
-            sustained = checks["sustained"]!!.isChecked,
-            openclBench = checks["opencl"]!!.isChecked,
+            kleidi = checks["kleidi"]!!.isChecked,
+            gpuBench = checks["gpubench"]!!.isChecked,
+            geniex = checks["geniex"]!!.isChecked,
+            geniexHub = checks["geniexHub"]!!.isChecked,
             asr = checks["asr"]!!.isChecked,
             qnn = checks["qnn"]!!.isChecked,
+            sustained = checks["sustained"]!!.isChecked,
+            top = checks["top"]!!.isChecked,
             pp = n("pp", d.pp).coerceIn(1, 512),
             tg = n("tg", d.tg).coerceIn(1, 512),
             reps = n("reps", d.reps).coerceIn(1, 10),
             maxThreads = n("maxThreads", d.maxThreads).coerceIn(1, 16),
             cooldown = n("cooldown", d.cooldown).coerceIn(0, 120),
             minutes = n("minutes", d.minutes).coerceIn(1, 60),
+            rest = n("rest", d.rest).coerceIn(0, 900),
         )
     }
 
@@ -226,13 +240,31 @@ class MainActivity : Activity() {
             .onFailure { Toast.makeText(this, "儲存失敗：$it", Toast.LENGTH_LONG).show() }
     }
 
+    override fun onResume() {
+        super.onResume()
+        current = this
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        if (current === this) current = null
         runner?.stop()
         scope.cancel()
         super.onDestroy()
     }
 
-    private companion object {
-        const val REQ_SAVE = 1
+    companion object {
+        private const val REQ_SAVE = 1
+
+        /** Runner 要從看得到的主畫面開子行程的畫面。 */
+        @Volatile var resumed = false
+            private set
+        @Volatile var current: MainActivity? = null
+            private set
     }
 }

@@ -7,33 +7,56 @@
 - 是獨立的 Gradle 專案：不修改 `app/`，也不影響正式版的建置、版本號和 CI 發佈流程。
 - 不需要 root，不會更動手機的系統設定。
 
-## 測試項目
+## 第二版（probe-0.2.0）新增了什麼
+
+第一版的結果顯示：CPU 最快的 2 顆核心（4.32 GHz）在測試時一直停在 1 GHz、7～8 條執行緒時速度崩潰、
+綁定核心沒有效果、連續跑 2.5 分鐘後頻率被壓低（溫控狀態仍是「正常」）。第二版針對這些，
+並把能在這支手機上試的推論方式都做進來：
 
 | # | 項目 | 做法 |
 |---|------|------|
-| 1 | CPU 指令集、各核心頻率、記憶體 | `getauxval(AT_HWCAP/HWCAP2)` 列出 dotprod、i8mm、bf16、fp16、SVE/SVE2、SME；`/sys/.../cpufreq` 各核心最高／最低／目前頻率；`/proc/meminfo` 與 `ActivityManager`；llama.cpp 各 CPU 版本的分數與實際選用的版本 |
-| 2 | OpenCL、Vulkan | 用 dlopen 載入手機內建的 `libOpenCL.so`、`libvulkan.so`，列出平台、裝置、驅動版本、擴充功能；OpenCL 另外實際編譯並執行一個小 kernel 確認結果正確 |
-| 3 | llama.cpp CPU 測速 | 專案現有的 llama.cpp（b13044），Q4_0 與 Q4_K_M（同一個轉檔者的 Qwen3 1.7B），執行緒 1～8 × 有無綁定核心，分開記錄「讀入提示」與「生成」每秒幾個 token，每一筆附上當時的溫控狀態與頻率 |
-| 3b | 連續 5 分鐘看降頻 | 用第 3 項生成最快的設定連續跑，每一輪記錄速度、各頻率群目前的頻率、溫控狀態、thermal headroom、電池溫度；最後算出第一分鐘和最後一分鐘差多少。排在所有項目最後，避免手機變熱影響其他數字 |
-| 4 | llama.cpp OpenCL 後端 | 全部層放到 GPU，Q4_0／Q4_K_M 各測一次，同樣記錄讀入提示與生成速度，並附上 OpenCL 後端初始化的記錄。可在畫面上取消勾選，或建置時用 `-PprobeOpencl=false` 完全不編入 |
-| 5 | sherpa-onnx 的 NNAPI／NPU | 先列出 NNAPI 裝置（有沒有硬體加速驅動），再用 provider = cpu、nnapi、xnnpack、qnn 各載入一次 SenseVoice，辨識附帶的日文測試錄音，記錄載入時間、RTF、辨識結果與 sherpa-onnx 的記錄（看有沒有偷偷改用 CPU） |
-| 6 | Qualcomm QNN HTP | 載入 `libQnnHtp.so`，依序呼叫 backendCreate → deviceCreate → contextCreate（HTP 在這一步才真的連上 NPU），記錄每一步的結果、錯誤碼與 QNN 自己的記錄。順便測 QNN GPU 後端 |
+| A | 核心使用權診斷 | 在三個位置各測一次：主行程（畫面在最上層）、子行程（被綁定的服務，第一版的位置）、子行程（它自己的畫面在最上層）。列出行程重要性、`Cpus_allowed_list`、cgroup、cpuset、uclamp；每顆核心各自綁定忙迴圈，記錄綁不綁得上、實際跑在哪顆、速度和頻率；再不綁定同時跑 8 條，看排程器把執行緒放在哪 |
+| 3 | llama.cpp CPU | Q4_0：執行緒 1～8 × poll（ggml 預設 50／0 = 不忙等）× 綁定（綁在最快的 n 顆）＋高優先權；Q4_K_M：4／6／8 條 × poll；再用第一版的位置（子行程服務）跑一組對照 |
+| 3c | KleidiAI | 同一份 llama.cpp 另外編一份開啟 `GGML_CPU_KLEIDIAI` 的 CPU 後端（Arm 的 i8mm／dotprod 最佳化矩陣運算），Q4_0 4／6／8 條 |
+| 4 | GPU | llama.cpp 的 OpenCL 後端與 **Vulkan 後端**（新），Q4_0／Q4_K_M |
+| E | GenieX（Qualcomm）llama.cpp | Maven 上的 `com.qualcomm.qti:geniex-android` 內附預編譯的 llama.cpp，含 **Hexagon NPU 後端**（`libggml-hexagon.so`、`libggml-htp-v79.so`）。同一個 Qwen3 1.7B GGUF 分別跑 NPU（Q4_0、Q4_0＋high_performance、Q4_K_M）、GPU、CPU，並輸出一段日翻中的結果確認算得對 |
+| E2 | GenieX＋AI Hub | 列出 Qualcomm AI Hub 上給這顆晶片預先編好的 LLM，挑一個小的下載（約 1～2 GB），用 QAIRT 執行環境跑在 NPU 上 |
+| 5 | SenseVoice | sherpa-onnx（CPU，基準）；再直接用 **ONNX Runtime（QNN 版）** 跑同一個模型：int8 CPU、fp32 CPU、XNNPACK、NNAPI、**QNN NPU（HTP，fp16）**、QNN GPU。前處理（fbank → LFR → CMVN）和 CTC 解碼自己做，輸出辨識結果比對 |
+| 6 | QNN 載入測試 | 同第一版：HTP 與 GPU 後端能不能建立 context |
+| S | 連續測試（各 N 分鐘，中間休息讓手機降溫） | CPU 最快設定；CPU＋**ADPF 效能提示**（PerformanceHintManager，把 ggml 的執行緒交給系統調度）；CPU＋**持續效能模式**（`Window.setSustainedPerformanceMode`，手機有支援才跑）；GenieX NPU；GenieX AI Hub 模型（NPU） |
 
-**每一項都在獨立的子行程（`:worker`）裡跑。** 原生程式崩潰（SIGSEGV、llama.cpp 的 GGML_ASSERT 等）
-只會結束那個子行程；主畫面會把系統記錄的結束原因（`ApplicationExitInfo`）與子行程的 logcat 寫進結果檔，
-接著跑下一項。每一項也有時間上限，卡住時會被強制結束並記為「逾時」。
+第一版的項目（CPU 指令集、OpenCL／Vulkan 資訊、NNAPI 裝置）照舊保留。
 
-### QNN 函式庫從哪裡來
+### 執行位置：子行程的畫面放到最上層
 
-不需要 QNN SDK：Qualcomm 在 Maven Central 發佈了 `com.qualcomm.qti:qnn-runtime`（這裡用 2.53.0），
-裡面有 `libQnnHtp.so`、`libQnnHtpV79Stub.so`、`libQnnHtpV79Skel.so` 等執行時需要的檔案。
-只打包 8 Elite 用得到的 Hexagon V79 版本。授權是「Qualcomm AI Hub Model License」（見 AAR 裡的 LICENSE.pdf），
-所以這個 APK 只建議自己測試用，不要公開散布。不想打包可以用 `-PprobeQnn=false`，結果檔會寫「沒有 QNN 函式庫」。
+Android 依「行程在做什麼」決定它能用哪些核心（cpuset）和排程優先權：顯示最上層畫面的行程在 `top-app` 群組，
+只是被綁定的服務常常在 `foreground` 之類的群組，不一定能用到最快的核心。第二版預設讓測試用的子行程
+開一個自己的畫面（「測試進行中」）蓋在主畫面上，這樣子行程就是 top-app；主行程同時開一個前景服務
+（通知列會出現「推論探測進行中」），避免被系統凍結。這只是一般 App 的行為，不改任何系統設定。
+
+- 子行程的畫面出現、消失是正常的（每一項開始和結束各一次）。
+- 測試時主畫面被蓋住，要停止請按子行程畫面上的「停止全部測試」。
+- 可以取消勾選「測試時把子行程的畫面放到最上層」，改回第一版的方式。
+
+**每一項仍然都在獨立的子行程（`:worker`）裡跑。** 原生程式崩潰（SIGSEGV、llama.cpp 的 GGML_ASSERT、
+GenieX／ONNX Runtime 的錯誤）只會結束那個子行程；主行程會把系統記錄的結束原因（`ApplicationExitInfo`）
+與子行程的 logcat 寫進結果檔，接著跑下一項。每一項也有時間上限，卡住時會被強制結束並記為「逾時」。
+
+### 函式庫從哪裡來（都不需要 SDK 或帳號）
+
+| 元件 | 來源 | 備註 |
+|------|------|------|
+| llama.cpp b13044（CPU 各版本、OpenCL、Vulkan、KleidiAI） | 專案 vendored 的原始碼，自己編 | 為了和 GenieX 內建的 `libllama.so`、`libggml*.so` 共存，全部改名為 `libpllama.so`、`libpggml-*.so`（見 `src/main/cpp/probe_rename.cmake`） |
+| GenieX 0.12.0 | Maven Central `com.qualcomm.qti:geniex-android` | BSD-3-Clause＋Qualcomm 使用條款；內附 QNN 2.51 的 HTP 函式庫，這版的 QNN 測試、ONNX Runtime 的 QNN 都用這一份 |
+| QNN GPU 後端 | Maven Central `com.qualcomm.qti:qnn-runtime` 2.53.0 | 只取 `libQnnGpu.so`（GenieX 沒有附） |
+| ONNX Runtime 1.29.0（QNN 版） | Maven Central `com.microsoft.onnxruntime:onnxruntime-android-qnn` | 取代 sherpa-onnx 自帶的 ONNX Runtime 1.28.2（兩者檔名相同只能留一份）。sherpa-onnx 的函式庫要求符號版本 `VERS_1.28.2`，建置時把它改寫成 `VERS_1.29.0`（見 `build.gradle.kts` 的 `patchVerneed`）；第 5 項的 sherpa 基準測試會顯示這樣是否正常 |
+
+只打包 8 Elite 用得到的 Hexagon V79 版本。Qualcomm 的元件有自己的授權條款，這個 APK 只建議自己測試用，不要公開散布。
 
 ## 建置
 
-需要 Android SDK（platform 36、build-tools 36.0.0、NDK 28.2.13676358、CMake 3.31.6），和正式版一樣。
-在**專案根目錄**執行：
+需要 Android SDK（platform 36、build-tools 36.0.0、NDK 28.2.13676358、CMake 3.31.6），和正式版一樣；
+另外需要主機上的 C++ 編譯器（gcc／clang，編 Vulkan 著色器產生器用）。在**專案根目錄**執行：
 
 ```bash
 ./probe/scripts/fetch-probe-deps.sh
@@ -43,21 +66,27 @@
 ./gradlew -p probe assembleRelease
 ```
 
-APK 在 `probe/build/outputs/apk/release/JpTranslatorProbe-release.apk`（用 debug 金鑰簽章，可以直接安裝）。
+APK 在 `probe/build/outputs/apk/release/JpTranslatorProbe-release.apk`（約 100 MB，用 debug 金鑰簽章，可以直接安裝）。
 推送到 GitHub 後，`.github/workflows/probe.yml` 也會自動建置，APK 在 Actions 頁面的 Artifacts。
 
-建置選項：
+建置選項（預設全部開啟）：
 
 - `-PprobeOpencl=false`：不編 llama.cpp 的 OpenCL 後端
-- `-PprobeQnn=false`：不打包 QNN 執行函式庫
+- `-PprobeVulkan=false`：不編 llama.cpp 的 Vulkan 後端（編著色器要比較久）
+- `-PprobeKleidiai=false`：不另外編 KleidiAI 版的 CPU 後端（建置時會從 GitHub 下載 KleidiAI 原始碼）
+- `-PprobeGeniex=false`：不打包 GenieX
+- `-PprobeOrtQnn=false`：不打包 ONNX Runtime（QNN 版），sherpa-onnx 改回用自帶的 ONNX Runtime
+- `-PprobeQnn=false`：不打包任何 QNN 函式庫（GenieX、ONNX Runtime QNN 版也一起關掉）
 
 ## 使用
 
 1. 安裝後開啟「推論探測」，勾選要測的項目（預設全選），按「開始」。
-2. 第一次會下載約 2.4 GB 的模型（Qwen3 1.7B 的 Q4_0、Q4_K_M 各約 1 GB，SenseVoice 約 240 MB），建議用 Wi-Fi。
+2. 第一次會下載模型（建議用 Wi-Fi）：Qwen3 1.7B 的 Q4_0、Q4_K_M 各約 1 GB，SenseVoice int8 約 240 MB、fp32 約 900 MB，
+   AI Hub 的模型約 1～2 GB（GenieX 自己下載）。第一版已經下載過的檔案不會重新下載。
    下載可以續傳，下載完會核對 SHA-256。也可以自己用 adb 把同名檔案放進
    `/sdcard/Android/data/tw.jptranslator.probe/files/models/`。
-3. 全部跑完約 20～40 分鐘（不含下載）。測試時請留在這個畫面（螢幕會保持開啟）並接上電源。
+3. 全部跑完約 1.5～2 小時（不含下載；連續測試預設每種 3 分鐘、中間休息 2 分鐘）。
+   請接上電源、不要切換 App 或關掉螢幕。
 4. 完成後按「分享結果檔」或「另存結果檔」，把 `probe-result-日期-時間.txt` 傳回來。
    檔案也留在 `/sdcard/Android/data/tw.jptranslator.probe/files/results/`。
 
@@ -65,7 +94,9 @@ APK 在 `probe/build/outputs/apk/release/JpTranslatorProbe-release.apk`（用 de
 
 - 測速用 Qwen3 1.7B，而不是正式版預設的 Hy-MT3 1.8B：Hy-MT3 官方只有 Q4_K_M，沒有同一來源的 Q4_0，
   兩種量化格式的比較就不公平。兩者大小、架構相近，速度可以互相參考。
-- QNN 只測到「能不能載入並建立 context」，沒有實際跑模型（那需要針對 8 Elite 預先編譯好的 QNN 模型）。
-- sherpa-onnx 的 `qnn` provider 需要另外編譯的 sherpa-onnx 與 QNN 專用模型；用正式版這份函式庫大概會失敗或改用 CPU，
-  結果檔會照實記錄。
+- llama.cpp 的 Hexagon（NPU）後端要 Hexagon SDK 才能自己編，這裡改用 GenieX 內附的預編譯版本（版本和 b13044 不同）。
+- GenieX 的數字是它自己回報的（prefill／decode 速度），算法和 llama.cpp 測速不完全一樣；提示長度也不同（約 150 tokens）。
+- ONNX Runtime 的 QNN NPU 第一次建立 session 要在手機上編譯整個圖，會比較久；不支援的運算會自動退回 CPU，
+  結果檔附上的 logcat 會寫有多少節點真的跑在 NPU 上。
+- 持續效能模式、ADPF 是否有效完全看廠商實作，這裡只照實記錄數字。
 - NNAPI 從 Android 15 起已被 Google 標為淘汰，結果僅供參考。

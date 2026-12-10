@@ -29,7 +29,7 @@ jobs:
             "platforms;android-36" "build-tools;36.0.0" \
             "ndk;28.2.13676358" "cmake;3.31.6"
 
-      - name: 下載 llama.cpp、sherpa-onnx、OpenCL 標頭檔與 loader
+      - name: 下載 llama.cpp、sherpa-onnx、OpenCL／Vulkan／SPIR-V 標頭檔與 OpenCL loader
         run: ./probe/scripts/fetch-probe-deps.sh
 
       - name: 建置探測 APK

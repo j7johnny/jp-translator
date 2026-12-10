@@ -27,18 +27,24 @@ import java.util.Locale
 /** 使用者勾選的項目與參數。 */
 data class Options(
     val sys: Boolean = true,
+    val diag: Boolean = true,
     val gpuInfo: Boolean = true,
     val cpuBench: Boolean = true,
-    val sustained: Boolean = true,
-    val openclBench: Boolean = true,
+    val kleidi: Boolean = true,
+    val gpuBench: Boolean = true,
+    val geniex: Boolean = true,
+    val geniexHub: Boolean = true,
     val asr: Boolean = true,
     val qnn: Boolean = true,
+    val sustained: Boolean = true,
+    val top: Boolean = true,
     val pp: Int = 128,
     val tg: Int = 32,
     val reps: Int = 2,
     val cooldown: Int = 3,
     val maxThreads: Int = 8,
-    val minutes: Int = 5,
+    val minutes: Int = 3,
+    val rest: Int = 120,
 )
 
 /**
@@ -46,7 +52,10 @@ data class Options(
  */
 class Runner(private val context: Context, private val onLine: (String) -> Unit) {
 
-    private data class Job(val section: String, val title: String, val name: String, val args: Bundle, val timeoutMin: Int)
+    private data class Job(
+        val section: String, val title: String, val name: String, val args: Bundle, val timeoutMin: Int,
+        val top: Boolean = false, val sustainedMode: Boolean = false,
+    )
 
     private sealed class Ev {
         data class Connected(val messenger: Messenger) : Ev()
@@ -56,8 +65,12 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         data object Died : Ev()
     }
 
-    @Volatile var cancelled = false
+    @Volatile private var stopped = false
     @Volatile private var workerPid = 0
+
+    // 子行程畫面上的「停止」按鈕會留下這個檔案（主畫面那時被蓋住，按不到停止）
+    private val stopFile = File(context.filesDir, WorkerActivity.STOP_FILE).apply { delete() }
+    val cancelled: Boolean get() = stopped || stopFile.exists()
 
     private val resultsDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "results").apply { mkdirs() }
     private val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -67,7 +80,7 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
     private val parts = mutableListOf<File>()
 
     fun stop() {
-        cancelled = true
+        stopped = true
         workerPid.takeIf { it > 0 }?.let { Process.killProcess(it) }
     }
 
@@ -75,17 +88,48 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
     suspend fun runAll(o: Options): File {
         val started = System.currentTimeMillis()
         val models = Models.dir(context)
+        KeepAliveService.start(context)
+        try {
+            body(o, models)
+        } finally {
+            KeepAliveService.stop(context)
+        }
+        return writeReport(o, started)
+    }
 
+    private suspend fun body(o: Options, models: File) {
         if (o.sys) run(Job("1", "CPU 指令集、各核心頻率、記憶體", "sys", Bundle(), 3))
+
+        // ── A. 核心使用權：v1 發現 2 顆最快的核心一直停在 1 GHz、7～8 條執行緒時速度崩潰，
+        //    懷疑是子行程不在 top-app 的 CPU 群組。這裡比較三種執行位置。
+        val useTop = o.top
+        if (o.diag) {
+            val part = newPart("A", "核心使用權：主行程（畫面在最上層＋前景服務）")
+            onLine("▶ [A] 核心使用權：主行程")
+            withContext(Dispatchers.IO) {
+                val out = Out(part) { onLineMain("  $it") }
+                runCatching { Jobs.diag(context, out, Bundle()) }.onFailure { out.line("!! 例外：$it") }
+                out.close()
+            }
+            summary += "[A] 核心使用權：主行程：完成"
+            run(Job("A", "核心使用權：子行程（被綁定的服務，v1 的方式）", "diag", Bundle(), 3))
+            val r = run(Job("A", "核心使用權：子行程（它的畫面在最上層）", "diag", Bundle(), 3, top = true))
+            if (o.top && r != null && !r.getBoolean(Jobs.R_ALL_CORES)) {
+                onLine("子行程畫面在最上層時仍然不能用全部核心")
+            }
+        }
+        val place = if (useTop) "子行程畫面在最上層" else "子行程服務"
+
         if (o.gpuInfo) {
             run(Job("2", "OpenCL（直接呼叫手機的 libOpenCL.so）", "opencl-info", Bundle(), 3))
             run(Job("2", "Vulkan", "vulkan-info", Bundle(), 3))
         }
 
         // 需要模型的項目：先下載
-        val needGguf = o.cpuBench || o.sustained || o.openclBench
+        val needGguf = o.cpuBench || o.sustained || o.gpuBench || o.kleidi || o.geniex
         val ggufErr = mutableMapOf<String, String>()
         var asrErr: String? = null
+        var fp32Err: String? = null
         if (needGguf || o.asr) {
             val part = newPart("0", "模型下載")
             val lines = StringBuilder()
@@ -101,62 +145,151 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
                     if (err != null) ggufErr[q] = err
                     note("${m.name}：${err ?: "就緒"}")
                 }
-                if (o.asr) for (m in Models.senseVoice) {
-                    val err = Models.download(context, m, ::onLineMain, { cancelled })
-                    if (err != null) asrErr = "${m.name}：$err"
-                    note("${m.name}：${err ?: "就緒"}")
+                if (o.asr) {
+                    for (m in Models.senseVoice) {
+                        val err = Models.download(context, m, ::onLineMain, { cancelled })
+                        if (err != null) asrErr = "${m.name}：$err"
+                        note("${m.name}：${err ?: "就緒"}")
+                    }
+                    if (BuildConfig.WITH_ORT_QNN) {
+                        val m = Models.senseVoiceFp32
+                        fp32Err = Models.download(context, m, ::onLineMain, { cancelled })
+                        note("${m.name}（fp32）：${fp32Err ?: "就緒"}")
+                    }
                 }
             }
             part.appendText(lines.toString())
         }
         fun gguf(q: String) = Models.file(context, Models.gguf.getValue(q)).path
+        fun benchArgs(q: String, cfg: List<IntArray>, cpuLib: String = "", gpuLib: String = "") = Bundle().apply {
+            putString("quant", q); putString("model", gguf(q))
+            putInt("pp", o.pp); putInt("tg", o.tg); putInt("reps", o.reps); putInt("cooldown", o.cooldown)
+            putString("cpuLib", cpuLib); putString("gpuLib", gpuLib)
+            putIntArray("cfgThreads", cfg.map { it[0] }.toIntArray())
+            putIntArray("cfgPoll", cfg.map { it[1] }.toIntArray())
+            putIntArray("cfgPin", cfg.map { it[2] }.toIntArray())
+            putIntArray("cfgPrio", cfg.map { it.getOrElse(3) { Native.PRIO_NORMAL } }.toIntArray())
+        }
+        // 設定：[執行緒, poll(-1=預設50, 0=不忙等), 綁定(0/1), 優先權]
+        fun cfg(t: Int, poll: Int, pin: Int, prio: Int = Native.PRIO_NORMAL) = intArrayOf(t, poll, pin, prio)
+        val maxT = o.maxThreads.coerceIn(1, 16)
+        val mid = listOf(4, 6, 8).filter { it <= maxT }
 
-        val threads = (1..o.maxThreads.coerceIn(1, 16)).toList().toIntArray()
-        var best: Triple<String, Int, Boolean>? = null // 量化、執行緒、綁定
+        // ── 3. llama.cpp CPU ──
+        var best = Bundle().apply {
+            putInt(Jobs.R_BEST_THREADS, 6); putInt(Jobs.R_BEST_POLL, -1); putBoolean(Jobs.R_BEST_PIN, false)
+        }
+        var bestQuant = "Q4_0"
         var bestTg = 0.0
         if (o.cpuBench) for (q in Models.QUANTS) {
             if (ggufErr[q] != null) {
                 skip("3", "llama.cpp CPU 測速：$q", "模型下載失敗：${ggufErr[q]}")
                 continue
             }
-            val args = Bundle().apply {
-                putString("quant", q); putString("model", gguf(q))
-                putInt("pp", o.pp); putInt("tg", o.tg); putInt("reps", o.reps); putInt("cooldown", o.cooldown)
-                putIntArray("threads", threads)
+            val list = if (q == "Q4_0") {
+                (1..maxT).flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0), cfg(t, -1, 1), cfg(t, 0, 1)) } +
+                    mid.map { cfg(it, -1, 0, Native.PRIO_HIGH) }
+            } else {
+                mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0)) }
             }
-            val r = run(Job("3", "llama.cpp CPU 測速：$q（執行緒 1～${o.maxThreads}，有無綁定核心）", "cpu-bench", args, 60))
+            val r = run(Job("3", "llama.cpp CPU 測速：$q（$place；執行緒 × poll × 綁定）", "llama-bench", benchArgs(q, list), 90, top = useTop))
             if (r != null && r.getDouble(Jobs.R_BEST_TG) > bestTg) {
                 bestTg = r.getDouble(Jobs.R_BEST_TG)
-                best = Triple(q, r.getInt(Jobs.R_BEST_THREADS), r.getBoolean(Jobs.R_BEST_PIN))
+                best = r
+                bestQuant = q
+            }
+        }
+        if (o.cpuBench && useTop && ggufErr["Q4_0"] == null) {
+            // 對照：同樣的設定放在 v1 的位置（被綁定的服務）
+            val list = mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0)) }
+            run(Job("3", "llama.cpp CPU 測速：Q4_0（對照：子行程服務，v1 的位置）", "llama-bench", benchArgs("Q4_0", list), 30))
+        }
+
+        // ── 3c. KleidiAI 版 CPU 後端 ──
+        if (o.kleidi) {
+            if (!BuildConfig.WITH_KLEIDIAI) skip("3c", "llama.cpp CPU（KleidiAI）", "這個 APK 沒有編入（-PprobeKleidiai=false）")
+            else if (ggufErr["Q4_0"] != null) skip("3c", "llama.cpp CPU（KleidiAI）", "模型下載失敗")
+            else {
+                val list = mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0)) }
+                run(Job("3c", "llama.cpp CPU（KleidiAI 版 armv8.6）：Q4_0（$place）", "llama-bench",
+                    benchArgs("Q4_0", list, cpuLib = Native.KLEIDI_LIB), 40, top = useTop))
             }
         }
 
-        if (o.openclBench) for (q in Models.QUANTS) {
-            if (ggufErr[q] != null) {
-                skip("4", "llama.cpp OpenCL 後端：$q", "模型下載失敗：${ggufErr[q]}")
-                continue
-            }
-            val args = Bundle().apply {
-                putString("quant", q); putString("model", gguf(q))
-                putInt("pp", o.pp); putInt("tg", o.tg); putInt("reps", o.reps)
-            }
-            run(Job("4", "llama.cpp OpenCL 後端：$q", "opencl-bench", args, 40))
+        // ── 4. GPU 後端 ──
+        if (o.gpuBench) for ((name, lib, on) in listOf(
+            Triple("OpenCL", Native.OPENCL_LIB, BuildConfig.WITH_OPENCL),
+            Triple("Vulkan", Native.VULKAN_LIB, BuildConfig.WITH_VULKAN),
+        )) for (q in Models.QUANTS) {
+            val title = "llama.cpp $name 後端：$q"
+            if (!on) { skip("4", title, "這個 APK 沒有編入"); continue }
+            if (ggufErr[q] != null) { skip("4", title, "模型下載失敗"); continue }
+            val list = listOf(cfg(2, -1, 0), cfg(6, -1, 0))
+            run(Job("4", "$title（$place）", "llama-bench", benchArgs(q, list, gpuLib = lib), 40, top = useTop))
         }
 
+        // ── E. GenieX（Qualcomm）──
+        var npuWorks = false
+        var hubModel: Bundle? = null
+        if (o.geniex || o.geniexHub) {
+            val info = run(Job("E", "GenieX：SDK 與 AI Hub 模型清單", "geniex-info", Bundle(), 5, top = useTop))
+            if (o.geniex) for ((device, q, power) in listOf(
+                Triple("npu", "Q4_0", null), Triple("npu", "Q4_0", "high_performance"), Triple("npu", "Q4_K_M", null),
+                Triple("gpu", "Q4_0", null), Triple("cpu", "Q4_0", null),
+            )) {
+                val title = "GenieX llama.cpp：$device，$q" + (power?.let { "，power_mode=$it" } ?: "")
+                if (ggufErr[q] != null) { skip("E", title, "模型下載失敗"); continue }
+                val args = Bundle().apply {
+                    putString("runtime", "llama_cpp"); putString("device", device); putString("model", gguf(q))
+                    putInt("threads", best.getInt(Jobs.R_BEST_THREADS, 6)); putString("power", power)
+                    putInt("reps", 3); putInt("maxTokens", o.tg * 2)
+                }
+                val r = run(Job("E", "$title（$place）", "geniex-llm", args, 25, top = useTop))
+                if (device == "npu" && r?.getBoolean(Jobs.R_OK) == true) npuWorks = true
+            }
+            if (o.geniexHub) {
+                val args = Bundle().apply { putString("chipset", info?.getString(Jobs.R_CHIPSET)) }
+                val pulled = run(Job("E", "GenieX：下載 AI Hub 預編譯模型（NPU 專用）", "geniex-pull", args, 90))
+                if (pulled?.getString(Jobs.R_MODEL) != null) {
+                    hubModel = pulled
+                    val a = Bundle().apply {
+                        putString("runtime", "qairt"); putString("device", "npu")
+                        putString("model", pulled.getString(Jobs.R_MODEL)); putString("tokenizer", pulled.getString(Jobs.R_TOKENIZER))
+                        putInt("reps", 3); putInt("maxTokens", o.tg * 2)
+                    }
+                    run(Job("E", "GenieX QAIRT：${pulled.getString(Jobs.R_NAME)}（NPU）", "geniex-llm", a, 25, top = useTop))
+                } else {
+                    summary += "[E] GenieX QAIRT：沒有模型可以測（見上一項）"
+                }
+            }
+        }
+
+        // ── 5. 語音辨識（SenseVoice）──
         if (o.asr) {
             run(Job("5", "NNAPI 裝置清單", "nnapi-info", Bundle(), 2))
-            for (p in listOf("cpu", "nnapi", "xnnpack", "qnn")) {
-                if (asrErr != null) {
-                    skip("5", "sherpa-onnx SenseVoice：provider=$p", "模型下載失敗：$asrErr")
-                    continue
+            if (asrErr != null) skip("5", "SenseVoice", "模型下載失敗：$asrErr")
+            else {
+                val int8 = Models.file(context, Models.senseVoice[0]).path
+                val tokens = Models.file(context, Models.senseVoice[1]).path
+                val wav = Models.file(context, Models.senseVoice[2]).path
+                val sherpa = Bundle().apply {
+                    putString("provider", "cpu"); putString("model", int8); putString("tokens", tokens); putString("wav", wav)
                 }
-                val args = Bundle().apply {
-                    putString("provider", p)
-                    putString("model", Models.file(context, Models.senseVoice[0]).path)
-                    putString("tokens", Models.file(context, Models.senseVoice[1]).path)
-                    putString("wav", Models.file(context, Models.senseVoice[2]).path)
+                run(Job("5", "sherpa-onnx SenseVoice int8：cpu（基準；改用 ONNX Runtime ${BuildConfig.ORT_VERSION}）", "asr", sherpa, 5, top = useTop))
+                if (BuildConfig.WITH_ORT_QNN) {
+                    run(Job("5", "ONNX Runtime（QNN 版）資訊", "ort-info", Bundle(), 2))
+                    val fp32 = Models.file(context, Models.senseVoiceFp32).path
+                    val runs = listOf("int8" to "cpu", "fp32" to "cpu", "fp32" to "xnnpack", "fp32" to "nnapi", "fp32" to "qnn-htp", "fp32" to "qnn-gpu")
+                    for ((prec, p) in runs) {
+                        val title = "ONNX Runtime SenseVoice $prec：$p"
+                        if (prec == "fp32" && fp32Err != null) { skip("5", title, "fp32 模型下載失敗：$fp32Err"); continue }
+                        val args = Bundle().apply {
+                            putString("provider", p); putString("model", if (prec == "int8") int8 else fp32)
+                            putString("tokens", tokens); putString("wav", wav); putInt("threads", 4)
+                        }
+                        run(Job("5", title, "ort-asr", args, 10, top = useTop))
+                    }
                 }
-                run(Job("5", "sherpa-onnx SenseVoice：provider=$p", "asr", args, 5))
             }
         }
 
@@ -165,23 +298,66 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
             run(Job("6", "Qualcomm QNN：GPU 後端（參考）", "qnn", Bundle().apply { putString("lib", "libQnnGpu.so") }, 3))
         }
 
-        // 放最後：連續跑會讓手機變熱，放前面會影響其他項目的數字
+        // ── 放最後：連續跑會讓手機變熱，放前面會影響其他項目的數字 ──
         if (o.sustained) {
-            val (q, t, pin) = best ?: Triple("Q4_0", 6, false)
+            val q = bestQuant
             if (ggufErr[q] != null) {
-                skip("3b", "連續 ${o.minutes} 分鐘（看降頻）", "模型下載失敗：${ggufErr[q]}")
-            } else {
-                val args = Bundle().apply {
-                    putString("quant", q); putString("model", gguf(q))
-                    putInt("threads", t); putBoolean("pin", pin); putInt("minutes", o.minutes)
-                    putInt("pp", o.pp); putInt("tg", o.tg)
+                skip("S", "連續測試", "模型下載失敗：${ggufErr[q]}")
+                return
+            }
+            val t = best.getInt(Jobs.R_BEST_THREADS, 6)
+            val pin = best.getBoolean(Jobs.R_BEST_PIN, false)
+            val poll = best.getInt(Jobs.R_BEST_POLL, -1)
+            fun sArgs(adpf: Boolean) = Bundle().apply {
+                putString("quant", q); putString("model", gguf(q))
+                putInt("threads", t); putBoolean("pin", pin); putInt("poll", poll); putInt("minutes", o.minutes)
+                putInt("pp", o.pp); putInt("tg", o.tg); putBoolean("adpf", adpf)
+            }
+            val desc = "$q、執行緒 $t、綁定 ${if (pin) "是" else "否"}、poll ${if (poll < 0) 50 else poll}"
+            val pm = context.getSystemService(android.os.PowerManager::class.java)
+            val variants = mutableListOf(
+                Triple("CPU（$place，$desc）", sArgs(false), false),
+                Triple("CPU＋ADPF 效能提示（$desc）", sArgs(true), false),
+            )
+            if (useTop && pm.isSustainedPerformanceModeSupported) {
+                variants += Triple("CPU＋持續效能模式（$desc）", sArgs(false), true)
+            }
+            var first = true
+            for ((title, args, sus) in variants) {
+                if (!first) rest(o.rest)
+                first = false
+                run(Job("S", "連續 ${o.minutes} 分鐘：$title", "sustained", args, o.minutes + 15, top = useTop, sustainedMode = sus))
+            }
+            if (!pm.isSustainedPerformanceModeSupported) summary += "[S] 持續效能模式：這支手機回報不支援，略過"
+            if (npuWorks && ggufErr["Q4_0"] == null) {
+                rest(o.rest)
+                val a = Bundle().apply {
+                    putString("runtime", "llama_cpp"); putString("device", "npu"); putString("model", gguf("Q4_0"))
+                    putInt("threads", t); putInt("maxTokens", o.tg * 2); putInt("minutes", o.minutes)
                 }
-                val why = if (best != null) "用 CPU 測速裡生成最快的設定" else "沒有 CPU 測速結果，用預設設定"
-                run(Job("3b", "連續 ${o.minutes} 分鐘（看降頻；$why）", "sustained", args, o.minutes + 15))
+                run(Job("S", "連續 ${o.minutes} 分鐘：GenieX NPU（Q4_0）", "geniex-llm", a, o.minutes + 15, top = useTop))
+            }
+            val hm = hubModel
+            if (hm != null) {
+                rest(o.rest)
+                val a = Bundle().apply {
+                    putString("runtime", "qairt"); putString("device", "npu")
+                    putString("model", hm.getString(Jobs.R_MODEL)); putString("tokenizer", hm.getString(Jobs.R_TOKENIZER))
+                    putInt("maxTokens", o.tg * 2); putInt("minutes", o.minutes)
+                }
+                run(Job("S", "連續 ${o.minutes} 分鐘：GenieX QAIRT ${hm.getString(Jobs.R_NAME)}（NPU）", "geniex-llm", a, o.minutes + 15, top = useTop))
             }
         }
+    }
 
-        return writeReport(o, started)
+    /** 連續測試之間休息，讓手機降溫（記錄休息前後的溫度）。 */
+    private suspend fun rest(sec: Int) {
+        if (sec <= 0 || cancelled) return
+        val before = SysInfo.thermalLine(context)
+        onLine("休息 $sec 秒讓手機降溫（$before）")
+        var left = sec
+        while (left > 0 && !cancelled) { delay(1000); left-- }
+        summary += "    （休息 $sec 秒：休息前 $before；休息後 ${SysInfo.thermalLine(context)}）"
     }
 
     private fun onLineMain(s: String) = Handler(Looper.getMainLooper()).post { onLine(s) }
@@ -233,6 +409,18 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         var result: Bundle? = null
         var pid = 0
         var died = false
+        var top = job.top
+        if (top) {
+            // 子行程的畫面只能從看得到的主畫面開（背景不能開畫面）：等上一個子行程的畫面關掉、主畫面回到前面
+            val ok = withTimeoutOrNull(20_000) { while (!MainActivity.resumed) delay(100); true } == true
+            val act = MainActivity.current
+            if (!ok || act == null) {
+                part.appendText("!! 主畫面不在最上層（使用者切到別的 App？），這一項改用子行程服務的方式跑\n")
+                top = false
+            } else {
+                act.startActivity(Intent(act, WorkerActivity::class.java).putExtra(WorkerActivity.EXTRA_SUSTAINED, job.sustainedMode))
+            }
+        }
         if (!context.bindService(Intent(context, ProbeService::class.java), conn, Context.BIND_AUTO_CREATE)) {
             part.appendText("!! 無法啟動子行程（bindService 失敗）\n")
             summary += "[${job.section}] ${job.title}：無法啟動子行程"
@@ -254,7 +442,7 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
                 status = "無法連上子行程"
                 part.appendText("!! $status\n")
             } else {
-                val args = Bundle(job.args).apply { putString("partFile", part.path) }
+                val args = Bundle(job.args).apply { putString("partFile", part.path); putBoolean(Jobs.A_TOP, top) }
                 connected.send(Message.obtain(null, ProbeService.MSG_RUN).apply {
                     this.replyTo = replyTo
                     data = Bundle().apply {
@@ -335,7 +523,10 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
         val sb = StringBuilder()
         sb.appendLine("旅日翻譯 推論探測結果")
-        sb.appendLine("探測 App ${pkg.versionName}（${context.packageName}），llama.cpp b13044，sherpa-onnx 2.0.3，qnn-runtime ${BuildConfig.QNN_VERSION}，OpenCL 後端${if (BuildConfig.WITH_OPENCL) "有編入" else "未編入"}")
+        sb.appendLine("探測 App ${pkg.versionName}（${context.packageName}），llama.cpp b13044，sherpa-onnx 2.0.3")
+        sb.appendLine("編入：OpenCL ${BuildConfig.WITH_OPENCL}、Vulkan ${BuildConfig.WITH_VULKAN}、KleidiAI ${BuildConfig.WITH_KLEIDIAI}、" +
+            "GenieX ${if (BuildConfig.WITH_GENIEX) BuildConfig.GENIEX_VERSION else "否"}、" +
+            "ONNX Runtime QNN 版 ${if (BuildConfig.WITH_ORT_QNN) BuildConfig.ORT_VERSION else "否"}；QNN：${BuildConfig.QNN_VERSION}")
         sb.appendLine("裝置：${Build.MANUFACTURER} ${Build.MODEL}，Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}），${Build.DISPLAY}")
         sb.appendLine("開始：${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(started))}，共 ${(System.currentTimeMillis() - started) / 1000} 秒")
         sb.appendLine("參數：$o")

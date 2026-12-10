@@ -1,6 +1,7 @@
 package tw.jptranslator.probe
 
 import android.app.ActivityManager
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -155,6 +156,44 @@ object SysInfo {
         val pm = context.getSystemService(PowerManager::class.java)
         return "省電模式：${pm.isPowerSaveMode}，持續效能模式支援：${pm.isSustainedPerformanceModeSupported}，" +
             thermalLine(context)
+    }
+
+    /** 這個行程在系統眼中的地位：重要性、cgroup、cpuset（決定能用哪些核心）。 */
+    fun processReport(context: Context): String = buildString {
+        val info = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(info)
+        appendLine("行程：pid ${android.os.Process.myPid()}，${Application.getProcessName()}，" +
+            "重要性 ${importanceName(info.importance)}（${info.importance}），原因 ${info.importanceReasonCode}")
+        val status = read("/proc/self/status").orEmpty().lines()
+        status.filter { it.startsWith("Cpus_allowed_list") }.forEach { appendLine(it.replace("\t", " ")) }
+        val cgroups = read("/proc/self/cgroup").orEmpty().lines().filter { it.isNotBlank() }
+        appendLine("cgroup：" + cgroups.joinToString("；"))
+        // cgroup v1 的 cpuset 掛在 /dev/cpuset，cpu 控制器（uclamp）在 /dev/cpuctl
+        for (line in cgroups) {
+            val parts = line.split(':', limit = 3)
+            if (parts.size < 3) continue
+            val path = parts[2].trimEnd('/')
+            when {
+                parts[1] == "cpuset" -> appendLine("  這個行程的 cpuset（/dev/cpuset$path/cpus）：${read("/dev/cpuset$path/cpus") ?: "讀不到"}")
+                parts[1] == "cpu" -> appendLine(
+                    "  這個行程的 cpu 群組 $path：uclamp.min ${read("/dev/cpuctl$path/cpu.uclamp.min") ?: "讀不到"}，" +
+                        "uclamp.max ${read("/dev/cpuctl$path/cpu.uclamp.max") ?: "讀不到"}"
+                )
+            }
+        }
+        val sets = listOf("top-app", "foreground", "background", "system-background", "restricted")
+            .joinToString("，") { "$it=${read("/dev/cpuset/$it/cpus") ?: "?"}" }
+        appendLine("各 cpuset 的核心（參考）：$sets")
+    }
+
+    private fun importanceName(i: Int) = when (i) {
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "前景（畫面最上層或被它綁定）"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> "前景服務"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE -> "看得到"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE -> "可察覺"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "服務"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED -> "快取（背景）"
+        else -> "其他"
     }
 
     fun mhz(khz: Long) = if (khz > 0) "${khz / 1000} MHz" else "讀不到"

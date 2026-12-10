@@ -37,34 +37,64 @@ class Out(private val file: File, private val send: (String) -> Unit) {
  */
 object Jobs {
 
+    // 測試參數：子行程的畫面要不要放到最上層（Runner 和 ProbeService 都看這個）
+    const val A_TOP = "top"
+
     // 每個測試回傳的結果（例如 CPU 測速最快的設定），給後面的測試用
     const val R_BEST_THREADS = "bestThreads"
     const val R_BEST_PIN = "bestPin"
+    const val R_BEST_POLL = "bestPoll"
     const val R_BEST_TG = "bestTg"
+    const val R_BEST_PP = "bestPp"
+    const val R_ALL_CORES = "allCores"
+    const val R_OK = "ok"
+    const val R_MODEL = "model"
+    const val R_TOKENIZER = "tokenizer"
+    const val R_NAME = "name"
+    const val R_CHIPSET = "chipset"
 
     fun run(context: Context, name: String, args: Bundle, out: Out): Bundle {
         val result = Bundle()
         when (name) {
             "sys" -> sys(context, out)
+            "diag" -> diag(context, out, result)
             "opencl-info" -> out.block(Native.text(Native.openclInfo()))
             "vulkan-info" -> out.block(Native.text(Native.vulkanInfo()))
-            "cpu-bench" -> cpuBench(context, args, out, result)
+            "llama-bench" -> llamaBench(context, args, out, result)
             "sustained" -> sustained(context, args, out)
-            "opencl-bench" -> openclBench(context, args, out)
             "nnapi-info" -> out.block(Native.text(Native.nnapiInfo()))
             "asr" -> asr(context, args, out)
             "qnn" -> qnn(context, args, out)
+            "geniex-info" -> GenieXJobs.info(context, out, result)
+            "geniex-pull" -> GenieXJobs.pull(context, args, out, result)
+            "geniex-llm" -> GenieXJobs.llm(context, args, out, result)
+            "ort-info" -> OrtAsr.info(out)
+            "ort-asr" -> OrtAsr.run(context, args, out)
             else -> out.line("不認得的測試：$name")
         }
         return result
     }
 
-    private fun libDir(context: Context) = context.applicationInfo.nativeLibraryDir
+    // ── 核心使用權診斷 ─────────────────────────────────────────
 
-    private fun llamaInit(context: Context, out: Out, opencl: Boolean, abortFile: File) {
+    /** 這個行程能不能用到全部核心（尤其是 2 顆最快的）。主行程也會直接呼叫。 */
+    fun diag(context: Context, out: Out, result: Bundle) {
+        out.block(SysInfo.processReport(context))
+        val text = Native.text(Native.coreDiag(400, SysInfo.cpuCount(), 2000))
+        out.block(text)
+        val n = SysInfo.cpuCount()
+        val allowed = Regex("sched_getaffinity.*：([0-9,]+)").find(text)?.groupValues?.get(1)
+            ?.split(',')?.mapNotNull { it.toIntOrNull() }.orEmpty()
+        result.putBoolean(R_ALL_CORES, allowed.size == n)
+        out.line(if (allowed.size == n) "結論：這個位置可以用全部 $n 個核心" else "結論：這個位置只能用 ${allowed.joinToString(",")}（共 $n 個核心）")
+    }
+
+    fun libDir(context: Context) = context.applicationInfo.nativeLibraryDir
+
+    private fun llamaInit(context: Context, out: Out, abortFile: File, cpuLib: String = "", gpuLib: String = "") {
         val cache = File(context.cacheDir, "opencl-kernels").apply { mkdirs() }
-        out.block(Native.text(Native.llamaInit(libDir(context), opencl, abortFile.path, cache.path)))
-        flushLlamaLog(out, onlyProblems = true)
+        out.block(Native.text(Native.llamaInit(libDir(context), cpuLib, gpuLib, abortFile.path, cache.path)))
+        flushLlamaLog(out, onlyProblems = gpuLib.isEmpty())
     }
 
     /** llama.cpp 的記錄：onlyProblems 時只留警告和錯誤（不然載入模型會印出幾百行）。 */
@@ -98,7 +128,7 @@ object Jobs {
         out.line(SysInfo.powerReport(context))
         out.line()
         out.line("── llama.cpp（b13044）挑選的 CPU 後端 ──")
-        llamaInit(context, out, opencl = false, abortFile = File(context.cacheDir, "abort-sys.txt"))
+        llamaInit(context, out, abortFile = File(context.cacheDir, "abort-sys.txt"))
     }
 
     // ── 3. CPU 測速 ──────────────────────────────────────────
@@ -125,130 +155,141 @@ object Jobs {
         return listOf(a, b).filter { it.isNotEmpty() }.joinToString("｜")
     }
 
-    private fun cpuBench(context: Context, args: Bundle, out: Out, result: Bundle) {
+    /**
+     * llama.cpp 測速（CPU 或 GPU 後端）。要跑的設定用四個平行陣列給：
+     * cfgThreads、cfgPoll（-1 = ggml 預設 50、0 = 不忙等）、cfgPin（1 = 綁在最快的 n 個核心）、cfgPrio。
+     */
+    private fun llamaBench(context: Context, args: Bundle, out: Out, result: Bundle) {
         val quant = args.getString("quant")!!
         val path = args.getString("model")!!
         val pp = args.getInt("pp")
         val tg = args.getInt("tg")
         val reps = args.getInt("reps")
         val cooldown = args.getInt("cooldown")
-        val threadsList = args.getIntArray("threads")!!
+        val cpuLib = args.getString("cpuLib").orEmpty()
+        val gpuLib = args.getString("gpuLib").orEmpty()
+        val threads = args.getIntArray("cfgThreads")!!
+        val polls = args.getIntArray("cfgPoll")!!
+        val pins = args.getIntArray("cfgPin")!!
+        val prios = args.getIntArray("cfgPrio")!!
+        val gpu = gpuLib.isNotEmpty()
         val abort = File(args.getString("partFile")!!)
-        llamaInit(context, out, opencl = false, abortFile = abort)
+        out.block(SysInfo.processReport(context).lines().take(2).joinToString("\n"))
+        llamaInit(context, out, abort, cpuLib, gpuLib)
         val cores = SysInfo.coresFastestFirst()
         out.line("量化格式：$quant；讀入提示 $pp tokens、生成 $tg tokens，每組 $reps 次取平均（另先暖機一次）；每組之間休息 $cooldown 秒")
-        out.line("綁定核心 = 是：n 條執行緒固定在最快的 n 個核心（$cores 的前 n 個，strict）；否：由系統排程")
-        val h = loadModel(out, path, gpu = false, pp, tg)
+        if (!gpu) out.line("綁定 = 是：n 條執行緒固定在最快的 n 個核心（$cores 的前 n 個，strict）；poll = 執行緒等工作時忙等的程度（預設 50，0 = 直接睡）")
+        else out.line("全部層放到 GPU（n_gpu_layers=999）；第一次載入要編譯 GPU kernel，會比較久；CPU 執行緒只負責排程與少數運算")
+        val h = loadModel(out, path, gpu, pp, tg)
+        flushLlamaLog(out, onlyProblems = true,
+            keyword = Regex("repack|CPU_REPACK|KLEIDI|extra buffer|offload|OpenCL|Vulkan|Adreno|buffer size|graph splits", RegexOption.IGNORE_CASE))
         if (h == 0L) return
-        flushLlamaLog(out, onlyProblems = true, keyword = Regex("repack|CPU_REPACK|extra buffer", RegexOption.IGNORE_CASE))
         out.line()
-        out.line("執行緒｜綁定｜結果｜開始時的狀態")
+        out.line("設定｜結果｜開始時的狀態")
         var bestTg = 0.0
-        for (t in threadsList) {
-            for (pin in listOf(false, true)) {
-                if (cooldown > 0) Thread.sleep(cooldown * 1000L)
-                val state = SysInfo.thermalLine(context) + "，" + SysInfo.clusterFreqLine()
-                val cpus = if (pin) cores.take(t).toIntArray() else null
-                val r = Native.benchRun(h, t, cpus, pp, tg, reps, warmup = true)
-                val label = "$quant  執行緒 $t｜綁定 ${if (pin) "是" else "否"}"
-                if (r == null) {
-                    out.line("$label｜失敗：${Native.text(Native.lastError())}")
-                    flushLlamaLog(out, onlyProblems = true)
-                    continue
-                }
-                out.line("$label｜${fmtRes(r, pp > 0, tg > 0)}｜$state")
-                if (r[3] > bestTg) {
-                    bestTg = r[3]
-                    result.putInt(R_BEST_THREADS, t)
-                    result.putBoolean(R_BEST_PIN, pin)
-                    result.putDouble(R_BEST_TG, r[3])
-                }
+        for (i in threads.indices) {
+            if (cooldown > 0 && i > 0) Thread.sleep(cooldown * 1000L)
+            val t = threads[i]
+            val pin = pins[i] == 1
+            val state = SysInfo.thermalLine(context) + "，" + SysInfo.clusterFreqLine()
+            val cpus = if (pin) cores.take(t).toIntArray() else null
+            val r = Native.benchRun(h, t, cpus, polls[i], prios[i], pp, tg, reps, warmup = true)
+            val label = "$quant 執行緒 $t｜綁定 ${if (pin) "是" else "否"}｜poll ${if (polls[i] < 0) "50" else polls[i]}" +
+                if (prios[i] != Native.PRIO_NORMAL) "｜優先權 ${prios[i]}" else ""
+            if (r == null) {
+                out.line("$label｜失敗：${Native.text(Native.lastError())}")
+                flushLlamaLog(out, onlyProblems = true)
+                continue
+            }
+            out.line("$label｜${fmtRes(r, pp > 0, tg > 0)}｜$state")
+            flushLlamaLog(out, onlyProblems = true)
+            if (r[3] > bestTg) {
+                bestTg = r[3]
+                result.putInt(R_BEST_THREADS, t)
+                result.putBoolean(R_BEST_PIN, pin)
+                result.putInt(R_BEST_POLL, polls[i])
+                result.putDouble(R_BEST_TG, r[3])
+                result.putDouble(R_BEST_PP, r[0])
             }
         }
-        flushLlamaLog(out, onlyProblems = true)
         Native.benchFree(h)
         if (bestTg > 0) {
-            out.line("生成最快：執行緒 ${result.getInt(R_BEST_THREADS)}、綁定 ${if (result.getBoolean(R_BEST_PIN)) "是" else "否"}，%.1f t/s".format(bestTg))
+            out.line("生成最快：執行緒 ${result.getInt(R_BEST_THREADS)}、綁定 ${if (result.getBoolean(R_BEST_PIN)) "是" else "否"}、" +
+                "poll ${result.getInt(R_BEST_POLL).let { if (it < 0) 50 else it }}，%.1f t/s".format(bestTg))
         }
     }
 
-    // ── 3b. 連續 N 分鐘（看降頻）────────────────────────────────
+    // ── 連續 N 分鐘（看降頻）──────────────────────────────────
 
     private fun sustained(context: Context, args: Bundle, out: Out) {
         val quant = args.getString("quant")!!
         val path = args.getString("model")!!
         val threads = args.getInt("threads")
         val pin = args.getBoolean("pin")
+        val poll = args.getInt("poll")
         val minutes = args.getInt("minutes")
         val pp = args.getInt("pp")
         val tg = args.getInt("tg")
-        llamaInit(context, out, opencl = false, abortFile = File(args.getString("partFile")!!))
-        out.line("設定：$quant、執行緒 $threads、綁定 ${if (pin) "是" else "否"}，連續 $minutes 分鐘，每一輪＝讀入提示 $pp + 生成 $tg tokens，中間不休息")
+        val adpf = args.getBoolean("adpf")
+        llamaInit(context, out, File(args.getString("partFile")!!))
+        out.line("設定：$quant、執行緒 $threads、綁定 ${if (pin) "是" else "否"}、poll ${if (poll < 0) 50 else poll}，連續 $minutes 分鐘，" +
+            "每一輪＝讀入提示 $pp + 生成 $tg tokens，中間不休息")
         val h = loadModel(out, path, gpu = false, pp, tg)
         if (h == 0L) return
         val cpus = if (pin) SysInfo.coresFastestFirst().take(threads).toIntArray() else null
+        // threadpool 一直掛著：ADPF 要拿到執行緒 id，而且每一輪不用重建
+        val before = tids()
+        if (!Native.benchAttach(h, threads, cpus, poll, Native.PRIO_NORMAL)) {
+            out.line("建立 threadpool 失敗：${Native.text(Native.lastError())}")
+            Native.benchFree(h)
+            return
+        }
+        val workers = tids() - before
+        var hint: Adpf? = null
+        if (adpf) {
+            hint = Adpf.create(context, (workers + Process.myTid()).toIntArray(), out)
+            out.line("ADPF（PerformanceHintManager）：${hint?.describe ?: "無法建立 hint session"}；ggml 執行緒 id：$workers＋${Process.myTid()}")
+        }
         out.line("開始前：${SysInfo.thermalLine(context)}，${SysInfo.clusterFreqLine()}")
         out.line("經過時間｜讀入提示 t/s｜生成 t/s｜目前頻率｜溫度")
         val start = System.nanoTime()
         val endNs = start + minutes * 60_000_000_000L
         val samples = mutableListOf<Triple<Double, Double, Double>>() // 秒, pp, tg
         while (System.nanoTime() < endNs) {
-            val r = Native.benchRun(h, threads, cpus, pp, tg, 1, warmup = false)
+            val t0 = System.nanoTime()
+            val r = Native.benchRun(h, threads, cpus, poll, Native.PRIO_NORMAL, pp, tg, 1, warmup = false)
+            val took = System.nanoTime() - t0
             val sec = (System.nanoTime() - start) / 1e9
             if (r == null) {
                 out.line("%5.0f 秒｜失敗：%s".format(sec, Native.text(Native.lastError())))
                 break
             }
+            hint?.report(took)
             samples += Triple(sec, r[0], r[3])
             out.line("%5.0f 秒｜%6.1f｜%5.1f｜%s｜%s".format(sec, r[0], r[3], SysInfo.clusterFreqLine(), SysInfo.thermalLine(context)))
         }
+        hint?.close()
+        Native.benchDetach(h)
         Native.benchFree(h)
-        if (samples.size >= 2) {
-            val firstMin = samples.filter { it.first <= 60 }.ifEmpty { samples.take(1) }
-            val lastMin = samples.filter { it.first >= samples.last().first - 60 }
-            fun avg(l: List<Triple<Double, Double, Double>>, f: (Triple<Double, Double, Double>) -> Double) = l.map(f).average()
-            val pp0 = avg(firstMin) { it.second }
-            val pp1 = avg(lastMin) { it.second }
-            val tg0 = avg(firstMin) { it.third }
-            val tg1 = avg(lastMin) { it.third }
-            out.line("摘要：第一分鐘平均 讀入提示 %.1f、生成 %.1f t/s；最後一分鐘平均 讀入提示 %.1f、生成 %.1f t/s".format(pp0, tg0, pp1, tg1))
-            out.line("掉了：讀入提示 %.0f%%、生成 %.0f%%".format((1 - pp1 / pp0) * 100, (1 - tg1 / tg0) * 100))
-        }
+        summarize(samples, out)
     }
 
-    // ── 4. llama.cpp OpenCL 後端 ────────────────────────────────
-
-    private fun openclBench(context: Context, args: Bundle, out: Out) {
-        val quant = args.getString("quant")!!
-        val path = args.getString("model")!!
-        val pp = args.getInt("pp")
-        val tg = args.getInt("tg")
-        val reps = args.getInt("reps")
-        if (!BuildConfig.WITH_OPENCL) {
-            out.line("這個 APK 建置時關閉了 OpenCL 後端（-PprobeOpencl=false），略過")
-            return
-        }
-        llamaInit(context, out, opencl = true, abortFile = File(args.getString("partFile")!!))
-        out.line("── OpenCL 後端初始化的記錄 ──")
-        flushLlamaLog(out, onlyProblems = false)
-        out.line("量化格式：$quant；全部層放到 GPU（n_gpu_layers=999）；第一次載入要編譯 OpenCL kernel，會比較久")
-        val h = loadModel(out, path, gpu = true, pp, tg)
-        flushLlamaLog(out, onlyProblems = true, keyword = Regex("offload|OpenCL|Adreno|buffer size|graph splits", RegexOption.IGNORE_CASE))
-        if (h == 0L) return
-        out.line("CPU 執行緒｜結果｜開始時的狀態")
-        for (t in listOf(1, 4, 8)) {
-            val state = SysInfo.thermalLine(context)
-            val r = Native.benchRun(h, t, null, pp, tg, reps, warmup = true)
-            if (r == null) {
-                out.line("$quant OpenCL 執行緒 $t｜失敗：${Native.text(Native.lastError())}")
-                flushLlamaLog(out, onlyProblems = true)
-                continue
-            }
-            out.line("$quant OpenCL 執行緒 $t｜${fmtRes(r, pp > 0, tg > 0)}｜$state")
-        }
-        flushLlamaLog(out, onlyProblems = true)
-        Native.benchFree(h)
+    fun summarize(samples: List<Triple<Double, Double, Double>>, out: Out) {
+        if (samples.size < 2) return
+        val firstMin = samples.filter { it.first <= 60 }.ifEmpty { samples.take(1) }
+        val lastMin = samples.filter { it.first >= samples.last().first - 60 }
+        fun avg(l: List<Triple<Double, Double, Double>>, f: (Triple<Double, Double, Double>) -> Double) = l.map(f).average()
+        val pp0 = avg(firstMin) { it.second }
+        val pp1 = avg(lastMin) { it.second }
+        val tg0 = avg(firstMin) { it.third }
+        val tg1 = avg(lastMin) { it.third }
+        out.line("摘要：第一分鐘平均 讀入提示 %.1f、生成 %.1f t/s；最後一分鐘平均 讀入提示 %.1f、生成 %.1f t/s".format(pp0, tg0, pp1, tg1))
+        out.line("掉了：讀入提示 %.0f%%、生成 %.0f%%".format((1 - pp1 / pp0) * 100, (1 - tg1 / tg0) * 100))
     }
+
+    /** 這個行程目前所有執行緒的 id。 */
+    private fun tids(): Set<Int> =
+        File("/proc/self/task").list()?.mapNotNull { it.toIntOrNull() }?.toSet().orEmpty()
 
     // ── 5. sherpa-onnx：SenseVoice 用不同的執行方式 ─────────────────
 
@@ -283,7 +324,7 @@ object Jobs {
             OfflineRecognizer(null, config)
         } catch (e: Throwable) {
             out.line("載入失敗：$e")
-            appendLogcat(out, Regex("sherpa|onnx|nnapi|qnn|xnnpack|provider", RegexOption.IGNORE_CASE))
+            appendLogcat(out, Regex("sherpa|onnx|nnapi|qnn|xnnpack|provider", RegexOption.IGNORE_CASE), exclude = CONFIG_DUMP)
             return
         }
         out.line("載入：%.2f 秒".format((System.nanoTime() - t0) / 1e9))
@@ -306,11 +347,14 @@ object Jobs {
         out.line("平均 %.3f 秒，即時倍率 RTF %.3f（10 秒語音約 %.2f 秒）".format(avg, avg / (samples.size.toDouble() / rate), avg / (samples.size.toDouble() / rate) * 10))
         out.line("辨識結果：$text")
         out.line("注意：sherpa-onnx 遇到不支援的 provider 常會自動改用 CPU，要看下面的記錄才知道實際用了什麼")
-        appendLogcat(out, Regex("sherpa|onnx|nnapi|qnn|xnnpack|provider|fallback|execution", RegexOption.IGNORE_CASE))
+        appendLogcat(out, Regex("sherpa|onnx|nnapi|qnn|xnnpack|provider|fallback|execution", RegexOption.IGNORE_CASE), exclude = CONFIG_DUMP)
     }
 
+    // sherpa-onnx debug=true 時會把整份設定印出來，篩選關鍵字時會把真正的訊息擠掉
+    private val CONFIG_DUMP = Regex("Config\\(|config=|=\"\"|feat_config|model_config", RegexOption.IGNORE_CASE)
+
     /** 16-bit PCM 單聲道 WAV（sherpa 的測試檔就是這種格式）。 */
-    private fun readWav(f: File): Pair<FloatArray, Int> {
+    fun readWav(f: File): Pair<FloatArray, Int> {
         RandomAccessFile(f, "r").use { raf ->
             val bytes = ByteArray(raf.length().toInt())
             raf.readFully(bytes)
@@ -345,7 +389,7 @@ object Jobs {
         val lib = args.getString("lib")!!
         val dir = libDir(context)
         val bundled = File(dir).listFiles()?.map { it.name }?.filter { it.startsWith("libQnn") }?.sorted().orEmpty()
-        out.line("APK 內的 QNN 函式庫（qnn-runtime ${BuildConfig.QNN_VERSION}，來自 Maven Central）：" +
+        out.line("APK 內的 QNN 函式庫（${BuildConfig.QNN_VERSION}，來自 Maven Central）：" +
             if (bundled.isEmpty()) "沒有（建置時用 -PprobeQnn=false 關掉了）" else bundled.joinToString())
         val vendor = listOf("/vendor/lib64", "/system/lib64", "/odm/lib64").flatMap { d ->
             (File(d).listFiles()?.map { it.name } ?: emptyList()).filter { it.contains("Qnn", true) || it == "libcdsprpc.so" }.map { "$d/$it" }
@@ -355,17 +399,21 @@ object Jobs {
             out.line("結論：沒有 QNN 函式庫可以測（需要 QNN SDK 或 qnn-runtime）")
             return
         }
-        // HTP 的 skel（libQnnHtpV79Skel.so）是由 NPU 那一端透過 FastRPC 讀取的，用 ADSP_LIBRARY_PATH 指定位置
-        val adsp = listOf(dir, "/vendor/lib/rfsa/adsp", "/vendor/dsp/cdsp", "/system/lib/rfsa/adsp", "/dsp").joinToString(";")
-        out.block(Native.text(Native.qnnProbe("$dir/$lib", adsp)))
+        out.block(Native.text(Native.qnnProbe("$dir/$lib", adspPath(context))))
         appendLogcat(out, Regex("qnn|htp|fastrpc|adsprpc|cdsp|dsp", RegexOption.IGNORE_CASE))
     }
+
+    /** HTP 的 skel（libQnnHtpV79Skel.so 等）是由 NPU 那一端透過 FastRPC 讀取的，用 ADSP_LIBRARY_PATH 指定位置。 */
+    fun adspPath(context: Context) =
+        listOf(libDir(context), "/vendor/lib/rfsa/adsp", "/vendor/dsp/cdsp", "/system/lib/rfsa/adsp", "/dsp").joinToString(";")
 
     // ── 共用：這個行程的 logcat ──────────────────────────────────
 
     /** 讀這個子行程自己的 logcat（不需要權限：App 只看得到自己 UID 的記錄）。 */
-    fun appendLogcat(out: Out, filter: Regex? = null, maxLines: Int = 80) {
-        val lines = ownLogcat(Process.myPid()).filter { filter == null || filter.containsMatchIn(it) }
+    fun appendLogcat(out: Out, filter: Regex? = null, maxLines: Int = 80, exclude: Regex? = null) {
+        val lines = ownLogcat(Process.myPid())
+            .filter { (filter == null || filter.containsMatchIn(it)) && (exclude == null || !exclude.containsMatchIn(it)) }
+            .map { if (it.length > 400) it.take(400) + "…" else it }
         out.line("  logcat（這個子行程，${if (filter != null) "篩選相關的、" else ""}最後 $maxLines 行）：")
         if (lines.isEmpty()) out.line("    （沒有）")
         lines.takeLast(maxLines).forEach { out.line("    $it") }

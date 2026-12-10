@@ -3,6 +3,9 @@
 
     <!-- 下載測試用的模型 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 測試時主行程用前景服務保持執行（子行程的畫面會蓋在主畫面上面） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <application
         android:label="@string/app_name"
@@ -25,6 +28,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 子行程的畫面：放在最上層時子行程才拿得到 top-app 的 CPU 權限 -->
+        <activity
+            android:name=".WorkerActivity"
+            android:exported="false"
+            android:process=":worker"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density" />
+
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="在手機上量測推論速度的技術探測工具，測試期間保持執行" />
+        </service>
 
         <!-- 每個測試都在這個子行程裡跑：原生程式崩潰只會結束子行程，主畫面照常記錄 -->
         <service

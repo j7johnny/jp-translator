@@ -32,6 +32,9 @@ object Models {
         hf(SENSE_VOICE, "test_wavs/ja.wav", 230_444, null),
     )
 
+    // 同一個模型的 fp32 版（900 MB）：QNN 的 NPU／GPU 不能跑 int8 動態量化的模型，要用這個（在 NPU 上以 fp16 計算）
+    val senseVoiceFp32 = hf(SENSE_VOICE, "model.onnx", 937_617_178, "977016bd9c79f9eb343430b5cc305e07ab64d5212dff41b0dcfa1694bee9a8cb")
+
     fun dir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, "models").apply { mkdirs() }
 

@@ -9,18 +9,25 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/auxv.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <asm/hwcap.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
+#include <map>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -644,9 +651,23 @@ bool ends_with(const std::string & s, const std::string & suffix) {
     return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-// 和 ggml_backend_load_best() 相同的挑法，但把每個版本的分數都記下來；不載入 OpenCL 後端時可以只載入 CPU
-std::string load_cpu_backend(const std::string & dir) {
+// 和 ggml_backend_load_best() 相同的挑法，但把每個版本的分數都記下來。
+// cpu_lib 為空：掃描 libpggml-cpu-*.so 挑分數最高的；否則直接載入指定的檔案（例如 KleidiAI 版）。
+std::string load_cpu_backend(const std::string & dir, const std::string & cpu_lib) {
     std::string out;
+    if (!cpu_lib.empty()) {
+        const std::string path = dir + "/" + cpu_lib;
+        void * h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!h) return "指定的 CPU 後端 " + cpu_lib + " 載入失敗：" + dl_error() + "\n";
+        auto score_fn = (int (*)()) dlsym(h, "ggml_backend_score");
+        const int score = score_fn ? score_fn() : -1;
+        dlclose(h);
+        out += fmt("指定的 CPU 後端：%s（分數 %d%s）\n", cpu_lib.c_str(), score, score == 0 ? "，這支手機不支援" : "");
+        if (score == 0) return out;
+        ggml_backend_reg_t reg = ggml_backend_load(path.c_str());
+        out += reg ? "已載入\n" : "ggml_backend_load 失敗\n";
+        return out;
+    }
     std::string best;
     int best_score = 0;
     DIR * d = opendir(dir.c_str());
@@ -654,7 +675,7 @@ std::string load_cpu_backend(const std::string & dir) {
     std::vector<std::string> files;
     while (dirent * ent = readdir(d)) {
         std::string name = ent->d_name;
-        if (name.rfind("libggml-cpu", 0) == 0 && ends_with(name, ".so")) files.push_back(name);
+        if (name.rfind("libpggml-cpu-", 0) == 0 && ends_with(name, ".so")) files.push_back(name);
     }
     closedir(d);
     std::sort(files.begin(), files.end());
@@ -678,6 +699,142 @@ std::string load_cpu_backend(const std::string & dir) {
     if (best.empty()) return out + "沒有可用的 CPU 後端\n";
     ggml_backend_reg_t reg = ggml_backend_load(best.c_str());
     out += "使用：" + best.substr(best.rfind('/') + 1) + (reg ? "" : "（載入失敗）") + "\n";
+    return out;
+}
+
+// 載入 GPU 後端（libpggml-opencl.so／libpggml-vulkan.so）
+std::string load_gpu_backend(const std::string & dir, const std::string & file) {
+    const std::string path = dir + "/" + file;
+    if (access(path.c_str(), F_OK) != 0) return "APK 裡沒有 " + file + "（建置時關掉了）\n";
+    // 先自己 dlopen 一次，失敗時才拿得到 dlerror 的原因
+    void * h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!h) return file + " 載入失敗：" + dl_error() + "\n";
+    dlclose(h);
+    ggml_backend_reg_t reg = ggml_backend_load(path.c_str());
+    return reg ? file + " 已載入\n" : file + "：ggml_backend_load 失敗（後端初始化不通過，見記錄）\n";
+}
+
+// ── 核心診斷：這個行程能用哪些核心、每顆核心實際跑多快 ─────────
+
+std::string read_small(const char * path) {
+    FILE * f = fopen(path, "r");
+    if (!f) return "";
+    char buf[256] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    std::string s(buf, n);
+    while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+
+long cur_khz(int cpu) {
+    const std::string s = read_small(fmt("/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu).c_str());
+    return s.empty() ? -1 : atol(s.c_str());
+}
+
+std::string mask_str(const cpu_set_t & set, int ncpu) {
+    std::string out;
+    for (int c = 0; c < ncpu; c++) if (CPU_ISSET(c, &set)) out += (out.empty() ? "" : ",") + std::to_string(c);
+    return out.empty() ? "(空)" : out;
+}
+
+volatile uint64_t g_sink = 0;
+
+// 單執行緒忙迴圈 ms 毫秒，回傳每秒百萬次迭代；途中取樣 cpu 頻率與實際所在核心
+struct SpinResult { double mips; long khz; int ran_on; int switches; };
+
+SpinResult spin(int ms, int watch_cpu) {
+    SpinResult r{0, -1, -1, 0};
+    const double t0 = now_s();
+    uint64_t x = 0x9E3779B97F4A7C15ull, iters = 0;
+    int last = sched_getcpu();
+    r.ran_on = last;
+    double next_sample = t0 + ms / 2000.0;
+    while (true) {
+        for (int i = 0; i < 20000; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; }
+        iters += 20000;
+        const double t = now_s();
+        const int c = sched_getcpu();
+        if (c != last) { r.switches++; last = c; }
+        if (t >= next_sample && r.khz < 0) r.khz = cur_khz(watch_cpu >= 0 ? watch_cpu : c);
+        if (t - t0 >= ms / 1000.0) { r.mips = iters / (t - t0) / 1e6; break; }
+    }
+    g_sink += x;
+    return r;
+}
+
+std::string core_diag(int ms_per_core, int par_threads, int par_ms) {
+    std::string out;
+    const int ncpu = (int) sysconf(_SC_NPROCESSORS_CONF);
+    cpu_set_t orig;
+    CPU_ZERO(&orig);
+    if (sched_getaffinity(0, sizeof(orig), &orig) != 0) {
+        out += fmt("sched_getaffinity 失敗：%s\n", strerror(errno));
+        CPU_ZERO(&orig);
+        for (int c = 0; c < ncpu; c++) CPU_SET(c, &orig);
+    }
+    out += "sched_getaffinity（這個執行緒目前允許的核心）：" + mask_str(orig, ncpu) + "\n";
+    out += fmt("nice 值：%d\n", getpriority(PRIO_PROCESS, 0));
+    out += fmt("各核心單執行緒測試（綁定到該核心忙迴圈 %d ms）：\n", ms_per_core);
+    for (int c = 0; c < ncpu; c++) {
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(c, &one);
+        if (sched_setaffinity(0, sizeof(one), &one) != 0) {
+            out += fmt("  cpu%d：綁定失敗（%s）\n", c, strerror(errno));
+            continue;
+        }
+        sched_yield();
+        SpinResult r = spin(ms_per_core, c);
+        out += fmt("  cpu%d：綁定成功，實際在 cpu%d 上跑%s，%.0f M 迭代/秒，期間頻率 %ld MHz\n", c, r.ran_on,
+                   r.switches ? fmt("（中途換了 %d 次核心）", r.switches).c_str() : "", r.mips, r.khz / 1000);
+    }
+    sched_setaffinity(0, sizeof(orig), &orig);
+
+    // 不綁定、同時跑 par_threads 條：看排程器把執行緒放到哪些核心
+    std::vector<std::thread> ths;
+    std::vector<std::vector<int>> hist((size_t) par_threads, std::vector<int>((size_t) ncpu, 0));
+    std::vector<double> mips((size_t) par_threads, 0);
+    std::atomic<bool> stop{false};
+    for (int i = 0; i < par_threads; i++) {
+        ths.emplace_back([&, i]() {
+            const double t0 = now_s();
+            uint64_t x = 0x1234567ull + i, iters = 0;
+            while (!stop.load(std::memory_order_relaxed)) {
+                for (int k = 0; k < 20000; k++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; }
+                iters += 20000;
+                const int c = sched_getcpu();
+                if (c >= 0 && c < ncpu) hist[(size_t) i][(size_t) c]++;
+            }
+            mips[(size_t) i] = iters / (now_s() - t0) / 1e6;
+            g_sink += x;
+        });
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(par_ms / 2));
+    std::string freqs;
+    for (int c = 0; c < ncpu; c++) freqs += fmt("%s%ld", c ? "/" : "", cur_khz(c) / 1000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(par_ms - par_ms / 2));
+    stop = true;
+    for (auto & t : ths) t.join();
+    out += fmt("不綁定同時跑 %d 條忙迴圈 %d ms（看排程器把執行緒放在哪些核心）：\n", par_threads, par_ms);
+    std::vector<long> per_cpu((size_t) ncpu, 0);
+    for (int i = 0; i < par_threads; i++) {
+        long total = 0;
+        for (int c = 0; c < ncpu; c++) total += hist[(size_t) i][(size_t) c];
+        std::string where;
+        for (int c = 0; c < ncpu; c++) {
+            per_cpu[(size_t) c] += hist[(size_t) i][(size_t) c];
+            if (total && hist[(size_t) i][(size_t) c] * 100 / total >= 5)
+                where += fmt(" cpu%d %ld%%", c, hist[(size_t) i][(size_t) c] * 100 / total);
+        }
+        out += fmt("  執行緒 %d：%.0f M 迭代/秒，時間分布：%s\n", i, mips[(size_t) i], where.c_str());
+    }
+    long all = 0;
+    for (long v : per_cpu) all += v;
+    std::string used;
+    for (int c = 0; c < ncpu; c++) used += fmt(" cpu%d %ld%%", c, all ? per_cpu[(size_t) c] * 100 / all : 0);
+    out += "  各核心佔總時間：" + used + "\n";
+    out += "  中途各核心頻率（MHz，cpu0/1/…）：" + freqs + "\n";
     return out;
 }
 
@@ -706,7 +863,40 @@ struct Bench {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     int n_batch = 0;
+    ggml_threadpool * tp = nullptr;  // benchAttach 建立、一直掛著的 threadpool（ADPF 要知道執行緒 id）
+    int tp_threads = 0;
 };
+
+struct TpFns {
+    decltype(ggml_threadpool_new) * create = nullptr;
+    decltype(ggml_threadpool_free) * destroy = nullptr;
+};
+
+TpFns tp_fns() {
+    TpFns f;
+    ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    ggml_backend_reg_t cpu_reg = cpu_dev ? ggml_backend_dev_backend_reg(cpu_dev) : nullptr;
+    if (cpu_reg) {
+        f.create = (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_new");
+        f.destroy = (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_free");
+    }
+    return f;
+}
+
+// poll：執行緒等工作時忙等的程度（0 = 不忙等直接睡，ggml 預設 50）；prio：GGML_SCHED_PRIO_*（-1～3）
+ggml_threadpool_params tp_params(JNIEnv * env, int n_threads, jintArray jcpus, int poll, int prio) {
+    ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+    if (jcpus) {
+        const jsize n = env->GetArrayLength(jcpus);
+        std::vector<jint> cpus((size_t) n);
+        if (n) env->GetIntArrayRegion(jcpus, 0, n, cpus.data());
+        for (jint c : cpus) if (c >= 0 && c < GGML_MAX_N_THREADS) tpp.cpumask[c] = true;
+        tpp.strict_cpu = n > 0;
+    }
+    if (poll >= 0) tpp.poll = (uint32_t) poll;
+    tpp.prio = (ggml_sched_priority) prio;
+    return tpp;
+}
 
 std::string g_error;
 
@@ -779,8 +969,8 @@ JNIEXPORT jbyteArray JNICALL JNI_FN(qnnProbe)(JNIEnv * env, jobject, jstring lib
     return jbytes(env, qnn_probe(jstr(env, lib), jstr(env, adsp)));
 }
 
-// 載入 ggml 後端。withOpencl=false 時只載入 CPU（OpenCL 後端完全不會被碰到）。
-JNIEXPORT jbyteArray JNICALL JNI_FN(llamaInit)(JNIEnv * env, jobject, jstring jlib_dir, jboolean with_opencl,
+// 載入 ggml 後端。cpuLib 為空 = 自動挑；gpuLib 為空 = 只載入 CPU（GPU 後端完全不會被碰到）。
+JNIEXPORT jbyteArray JNICALL JNI_FN(llamaInit)(JNIEnv * env, jobject, jstring jlib_dir, jstring jcpu_lib, jstring jgpu_lib,
                                                jstring jabort_file, jstring jcache_dir) {
     snprintf(g_abort_path, sizeof(g_abort_path), "%s", jstr(env, jabort_file).c_str());
     ggml_set_abort_callback(on_ggml_abort);
@@ -788,26 +978,16 @@ JNIEXPORT jbyteArray JNICALL JNI_FN(llamaInit)(JNIEnv * env, jobject, jstring jl
     const std::string cache = jstr(env, jcache_dir);
     if (!cache.empty()) setenv("GGML_OPENCL_KERNEL_CACHE_DIR", cache.c_str(), 1);
     const std::string dir = jstr(env, jlib_dir);
-    std::string out = load_cpu_backend(dir);
-    if (with_opencl) {
-        const std::string path = dir + "/libggml-opencl.so";
-        if (access(path.c_str(), F_OK) != 0) {
-            out += "APK 裡沒有 libggml-opencl.so（建置時用 -PprobeOpencl=false 關掉了）\n";
-        } else {
-            // 先自己 dlopen 一次，失敗時才拿得到 dlerror 的原因
-            void * h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-            if (!h) {
-                out += "libggml-opencl.so 載入失敗：" + dl_error() + "\n";
-            } else {
-                dlclose(h);
-                ggml_backend_reg_t reg = ggml_backend_load(path.c_str());
-                out += reg ? "libggml-opencl.so 已載入\n" : "libggml-opencl.so：ggml_backend_load 失敗（後端初始化不通過，見記錄）\n";
-            }
-        }
-    }
+    std::string out = load_cpu_backend(dir, jstr(env, jcpu_lib));
+    const std::string gpu = jstr(env, jgpu_lib);
+    if (!gpu.empty()) out += load_gpu_backend(dir, gpu);
     llama_backend_init();
     out += backends_report();
     return jbytes(env, out);
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_FN(coreDiag)(JNIEnv * env, jobject, jint ms_per_core, jint par_threads, jint par_ms) {
+    return jbytes(env, core_diag(ms_per_core, par_threads, par_ms));
 }
 
 JNIEXPORT jbyteArray JNICALL JNI_FN(takeLog)(JNIEnv * env, jobject) {
@@ -875,45 +1055,79 @@ JNIEXPORT jlong JNICALL JNI_FN(benchLoad)(JNIEnv * env, jobject, jstring jpath, 
 JNIEXPORT void JNICALL JNI_FN(benchFree)(JNIEnv *, jobject, jlong handle) {
     auto * b = reinterpret_cast<Bench *>(handle);
     if (!b) return;
+    if (b->tp) {
+        llama_detach_threadpool(b->ctx);
+        tp_fns().destroy(b->tp);
+    }
     llama_free(b->ctx);
     llama_model_free(b->model);
     delete b;
 }
 
-// 跑一組設定。cpus：要綁定的核心（null 或空陣列 = 不綁定）。
+// 建立一個一直掛在 context 上的 threadpool（之後的 benchRun 都用它，直到 benchDetach）。
+// 執行緒在這裡就建立好了，Kotlin 可以比對 /proc/self/task 找出它們的 id 交給 ADPF。
+JNIEXPORT jboolean JNICALL JNI_FN(benchAttach)(JNIEnv * env, jobject, jlong handle, jint n_threads, jintArray jcpus,
+                                               jint poll, jint prio) {
+    g_error.clear();
+    auto * b = reinterpret_cast<Bench *>(handle);
+    TpFns f = tp_fns();
+    if (!b || !f.create) {
+        g_error = "沒有模型或 CPU 後端沒有 ggml_threadpool_new";
+        return JNI_FALSE;
+    }
+    if (b->tp) {
+        llama_detach_threadpool(b->ctx);
+        f.destroy(b->tp);
+        b->tp = nullptr;
+    }
+    ggml_threadpool_params tpp = tp_params(env, n_threads, jcpus, poll, prio);
+    b->tp = f.create(&tpp);
+    if (!b->tp) {
+        g_error = "建立 threadpool 失敗";
+        return JNI_FALSE;
+    }
+    b->tp_threads = n_threads;
+    llama_attach_threadpool(b->ctx, b->tp, nullptr);
+    llama_set_n_threads(b->ctx, n_threads, n_threads);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL JNI_FN(benchDetach)(JNIEnv *, jobject, jlong handle) {
+    auto * b = reinterpret_cast<Bench *>(handle);
+    if (!b || !b->tp) return;
+    llama_detach_threadpool(b->ctx);
+    tp_fns().destroy(b->tp);
+    b->tp = nullptr;
+}
+
+// 跑一組設定。cpus：要綁定的核心（null 或空陣列 = 不綁定）；poll／prio 見 tp_params。
+// 已經 benchAttach 過時，n_threads／cpus／poll／prio 都不管，直接用掛著的 threadpool。
 // 回傳 [讀入提示 t/s 平均, 最低, 最高, 生成 t/s 平均, 最低, 最高]；失敗時回傳 null，原因在 lastError()。
 // nPrompt 或 nGen 為 0 時那一項不測（回傳 0）。
 JNIEXPORT jdoubleArray JNICALL JNI_FN(benchRun)(JNIEnv * env, jobject, jlong handle, jint n_threads, jintArray jcpus,
-                                                jint n_prompt, jint n_gen, jint reps, jboolean warmup) {
+                                                jint poll, jint prio, jint n_prompt, jint n_gen, jint reps, jboolean warmup) {
     g_error.clear();
     auto * b = reinterpret_cast<Bench *>(handle);
     if (!b) {
         g_error = "沒有載入模型";
         return nullptr;
     }
-    ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    ggml_backend_reg_t cpu_reg = cpu_dev ? ggml_backend_dev_backend_reg(cpu_dev) : nullptr;
-    auto tp_new = cpu_reg ? (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_new") : nullptr;
-    auto tp_free = cpu_reg ? (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_free") : nullptr;
-    if (!tp_new || !tp_free) {
-        g_error = "CPU 後端沒有 ggml_threadpool_new";
-        return nullptr;
-    }
-    ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
-    if (jcpus) {
-        const jsize n = env->GetArrayLength(jcpus);
-        std::vector<jint> cpus((size_t) n);
-        if (n) env->GetIntArrayRegion(jcpus, 0, n, cpus.data());
-        for (jint c : cpus) if (c >= 0 && c < GGML_MAX_N_THREADS) tpp.cpumask[c] = true;
-        tpp.strict_cpu = n > 0;
-    }
-    ggml_threadpool * tp = tp_new(&tpp);
+    ggml_threadpool * tp = b->tp;
+    TpFns f = tp_fns();
     if (!tp) {
-        g_error = "建立 threadpool 失敗";
-        return nullptr;
+        if (!f.create || !f.destroy) {
+            g_error = "CPU 後端沒有 ggml_threadpool_new";
+            return nullptr;
+        }
+        ggml_threadpool_params tpp = tp_params(env, n_threads, jcpus, poll, prio);
+        tp = f.create(&tpp);
+        if (!tp) {
+            g_error = "建立 threadpool 失敗";
+            return nullptr;
+        }
+        llama_attach_threadpool(b->ctx, tp, nullptr);
+        llama_set_n_threads(b->ctx, n_threads, n_threads);
     }
-    llama_attach_threadpool(b->ctx, tp, nullptr);
-    llama_set_n_threads(b->ctx, n_threads, n_threads);
     llama_memory_t mem = llama_get_memory(b->ctx);
 
     bool ok = true;
@@ -937,8 +1151,10 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(benchRun)(JNIEnv * env, jobject, jlong han
             if (ok) tg.push_back(n_gen / (now_s() - t0));
         }
     }
-    llama_detach_threadpool(b->ctx);
-    tp_free(tp);
+    if (tp != b->tp) {
+        llama_detach_threadpool(b->ctx);
+        f.destroy(tp);
+    }
     if (!ok) return nullptr;
 
     auto stats = [](const std::vector<double> & v, double * o) {
