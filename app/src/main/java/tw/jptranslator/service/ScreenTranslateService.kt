@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +69,22 @@ object ScreenTranslateBus {
 
     /** 螢幕上文字的語言（相機、螢幕頁右上角的「日 → 中」），服務執行中也可以改。 */
     val source = MutableStateFlow(Lang.JA)
+
+    /** 最近一次各階段花的時間，用來判斷慢在哪裡。 */
+    data class Timing(
+        /** 看一次畫面（擷取、比對）花的毫秒。 */
+        val lookMs: Long = 0,
+        /** 文字辨識花的毫秒，以及辨識到幾塊要翻的文字。 */
+        val ocrMs: Long = 0,
+        val blocks: Int = 0,
+        /** 最近一輪翻譯：幾塊、第一塊幾毫秒、全部幾毫秒。 */
+        val translated: Int = 0,
+        val firstMs: Long = 0,
+        val totalMs: Long = 0,
+    )
+
+    internal val _timing = MutableStateFlow(Timing())
+    val timing: StateFlow<Timing> = _timing.asStateFlow()
 }
 
 /**
@@ -186,6 +203,7 @@ class ScreenTranslateService : LifecycleService() {
         val tr = BlockTranslator(
             lifecycleScope,
             source = ScreenTranslateBus.source.value,
+            parallel = { g.settings.state.value.llmParallel },
             onError = { msg ->
                 lastError = msg
                 ScreenTranslateBus._status.value = msg
@@ -234,6 +252,15 @@ class ScreenTranslateService : LifecycleService() {
                     updateStatus()
                 }
                 if (frozenBitmap != null) renderHold()
+            }
+        }
+        lifecycleScope.launch {
+            tr.lastRound.collect { r ->
+                if (r != null) {
+                    ScreenTranslateBus._timing.update {
+                        it.copy(translated = r.count, firstMs = r.firstMs, totalMs = r.totalMs)
+                    }
+                }
             }
         }
         return START_NOT_STICKY
@@ -376,6 +403,7 @@ class ScreenTranslateService : LifecycleService() {
      * 處理一張新的螢幕畫面。回傳 false 代表這張畫面不能用（上面還蓋著剛拿掉的譯文），等下一輪。
      */
     private suspend fun lookAt(frame: Bitmap, source: Lang): Boolean {
+        val t0 = SystemClock.elapsedRealtime()
         if (tracker.checkShown { box -> crop(frame, box) }) {
             frame.recycle()
             pushLive()
@@ -391,8 +419,9 @@ class ScreenTranslateService : LifecycleService() {
         mask(frame, tracker.masks(extra))
         val width = frame.width
         val height = frame.height
+        val t1 = SystemClock.elapsedRealtime()
         val blocks = try {
-            g.ocr.recognize(InputImage.fromBitmap(frame, 0), source)
+            g.ocr.recognize(InputImage.fromBitmap(frame, 0), source, g.settings.current.mergeVertical)
         } catch (e: CancellationException) {
             // 辨識途中被取消：ML Kit 可能還在讀這張圖，不回收，交給 GC
             throw e
@@ -403,6 +432,8 @@ class ScreenTranslateService : LifecycleService() {
         frame.recycle()
         val texts = blocks.filter { wantsTranslation(it, source) }
             .map { ScreenText(drawBox(it.box, width, height), it.text) }
+        val t2 = SystemClock.elapsedRealtime()
+        ScreenTranslateBus._timing.update { it.copy(lookMs = t1 - t0, ocrMs = t2 - t1, blocks = texts.size) }
         tracker.onOcr(texts, thumb, thumbWidth, extra)
         return true
     }
@@ -464,7 +495,7 @@ class ScreenTranslateService : LifecycleService() {
             try {
                 val blocks = withContext(Dispatchers.Default) {
                     try {
-                        g.ocr.recognize(InputImage.fromBitmap(forOcr, 0), source).also { forOcr.recycle() }
+                        g.ocr.recognize(InputImage.fromBitmap(forOcr, 0), source, g.settings.current.mergeVertical).also { forOcr.recycle() }
                     } catch (e: CancellationException) {
                         // 辨識途中放開了按鈕：ML Kit 可能還在讀這張圖，不回收，交給 GC
                         throw e

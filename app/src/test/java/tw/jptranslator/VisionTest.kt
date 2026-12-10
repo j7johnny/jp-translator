@@ -3,7 +3,9 @@ package tw.jptranslator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -20,9 +22,13 @@ import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.ScreenDiff
 import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.ScreenText
+import tw.jptranslator.engine.vision.TextGroup
+import tw.jptranslator.engine.vision.TextLayout
+import tw.jptranslator.engine.vision.TextLine
 import tw.jptranslator.ui.common.EngineNotices
 import tw.jptranslator.ui.common.NoticeKind
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 螢幕翻譯、文字排隊翻譯與左上角狀態提示的邏輯。 */
 class VisionTest {
@@ -263,6 +269,98 @@ class VisionTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun blockTranslatorRunsSeveralAtOnceUpToTheLimit() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val running = AtomicInteger()
+        val peak = AtomicInteger()
+        val gate = CompletableDeferred<Unit>()
+        var limit = 3
+        var now = 1000L
+        val tr = BlockTranslator(scope, Lang.JA, parallel = { limit }, clock = { now }) { text, _ ->
+            peak.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+            gate.await()
+            running.decrementAndGet()
+            text.uppercase()
+        }
+        try {
+            val texts = ('a'..'j').map { it.toString() }
+            tr.want(texts)
+            // 三個同時在翻，其他的在等
+            withTimeout(5000) { while (running.get() < 3) delay(5) }
+            delay(100)
+            assertEquals(3, running.get())
+            assertNull(tr.lastRound.value)
+            now = 3500L
+            gate.complete(Unit)
+            withTimeout(5000) { tr.translations.first { it.size == texts.size } }
+            assertEquals(3, peak.get())
+            assertEquals(texts.associateWith { it.uppercase() }, tr.translations.value)
+
+            // 全部翻完之後才算一輪：十塊，從開始到結束 2.5 秒
+            val round = withTimeout(5000) { tr.lastRound.first { it != null } }!!
+            assertEquals(10, round.count)
+            assertEquals(2500L, round.firstMs)
+            assertEquals(2500L, round.totalMs)
+
+            // 同樣的文字不會重翻；上限改了，下一批馬上用新的
+            limit = 1
+            peak.set(0)
+            tr.want(texts + listOf("k", "l"))
+            withTimeout(5000) { tr.translations.first { it.size == texts.size + 2 } }
+            assertEquals(1, peak.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // ── 直排文字（漫畫對話框）──────────────────────────────────────
+
+    private fun column(text: String, left: Int, top: Int, width: Int = 30) =
+        TextLine(text, Box(left, top, left + width, top + text.length * width))
+
+    @Test
+    fun verticalColumnsAreReadRightToLeftAndMergedPerBubble() {
+        // 一個對話框被拆成三塊（每一欄一塊），順序還是亂的；右邊遠處是另一個對話框
+        val bubble = listOf(
+            TextGroup(listOf(column("本気で", 160, 100))),
+            TextGroup(listOf(column("お前、", 200, 100))),
+            TextGroup(listOf(column("言ってるのか", 120, 110), column("？", 85, 110))),
+        )
+        val other = TextGroup(listOf(column("逃げろ！", 400, 90), column("早く", 360, 90)))
+        val caption = TextGroup(listOf(TextLine("第3話 決戦", Box(100, 20, 320, 50))))
+
+        val merged = TextLayout.arrange(bubble + other + caption)
+        assertEquals(3, merged.size)
+        assertEquals(listOf("お前、", "本気で", "言ってるのか", "？"), merged[0].lines.map { it.text })
+        assertEquals(Box(85, 100, 230, 290), merged[0].box)
+        assertEquals(listOf("逃げろ！", "早く"), merged[1].lines.map { it.text })
+        assertEquals(caption, merged[2])
+
+        // 不合併時只整理每一塊裡面欄的順序
+        val plain = TextLayout.arrange(bubble + other + caption, merge = false)
+        assertEquals(5, plain.size)
+        assertEquals(listOf("言ってるのか", "？"), plain[2].lines.map { it.text })
+    }
+
+    @Test
+    fun verticalMergeLeavesSeparateBubblesAndHorizontalTextAlone() {
+        val a = TextGroup(listOf(column("そうだな", 300, 100)))
+        // 隔了超過一欄的寬度：不同的對話框
+        val far = TextGroup(listOf(column("なるほど", 240, 100)))
+        // 左右緊鄰但上下幾乎沒有重疊：上下兩個對話框
+        val below = TextGroup(listOf(column("まさか", 265, 215)))
+        // 橫排的兩行（寬大於高）不會被當成直排
+        val horizontal = TextGroup(
+            listOf(TextLine("営業時間のお知らせ", Box(10, 400, 280, 430)), TextLine("本日は休業します", Box(10, 435, 250, 465))),
+        )
+        assertFalse(TextLayout.sameBubble(a, far))
+        assertFalse(TextLayout.sameBubble(a, below))
+        assertFalse(TextLayout.isVertical(horizontal))
+        val out = TextLayout.arrange(listOf(a, far, below, horizontal))
+        assertEquals(listOf(a, far, below, horizontal), out)
     }
 
     // ── 左上角的模型狀態提示 ────────────────────────────────────────

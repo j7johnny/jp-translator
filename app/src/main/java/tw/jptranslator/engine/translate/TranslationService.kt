@@ -14,6 +14,7 @@ import tw.jptranslator.core.TaiwanTerms
 import tw.jptranslator.engine.cloud.CloudException
 import tw.jptranslator.engine.cloud.CloudService
 import tw.jptranslator.engine.cloud.cloudConfig
+import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
@@ -135,24 +136,22 @@ class TranslationService(
         purpose: Purpose,
         onPartial: (String) -> Unit,
     ): Translation {
-        val s = settings.current
-        llm.ensureLoaded(models.primaryFile(spec), spec.name, s.llmContext, s.llmThreads)
         val ctx = contextLines.takeLast(3)
         // 本地模型多半看不懂台灣用語（實測「便利商店」會被翻成「便利な店舗」），先換成大陸說法
         val input = if (from == Lang.ZH) TaiwanTerms.toMainland(text) else text
-        val prompt = Prompts.localPrompt(spec.promptStyle, input, from, to, ctx, purpose) { system, user ->
-            llm.applyTemplate(system, user)
-        }
         // 譯文長度大約和原文相當；留足空間但避免小模型停不下來
         val maxTokens = (text.length * 3 + 48).coerceIn(64, 768)
         val raw = llm.generate(
-            prompt = prompt,
+            model = LlmModel(models.primaryFile(spec), spec.name),
             sampling = spec.sampling,
             maxTokens = maxTokens,
             onText = { partial -> onPartial(finish(partial, to)) },
             // 已經翻完一段又開始寫說明時就停
             stop = Prompts::localStop,
-        )
+        ) { template ->
+            // 輪到這一句時才組提示（在翻譯執行緒上，用當時載入的模型的 chat template）
+            Prompts.localPrompt(spec.promptStyle, input, from, to, ctx, purpose) { system, user -> template(system, user) }
+        }
         val out = finish(raw, to)
         if (out.isBlank()) throw TranslateException("本地模型沒有產生譯文")
         return Translation(out, "本地・${spec.name}", local = true)

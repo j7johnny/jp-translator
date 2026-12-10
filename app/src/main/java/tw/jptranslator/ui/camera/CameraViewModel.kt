@@ -63,10 +63,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     )
     val ui: StateFlow<CameraUi> = _ui.asStateFlow()
 
-    /** 畫面上的文字排隊翻譯（一次翻一塊）。 */
+    /** 畫面上的文字排隊翻譯（幾塊一起翻）。 */
     private val blocks = BlockTranslator(
         viewModelScope,
         source = _ui.value.source,
+        parallel = { g.settings.state.value.llmParallel },
         onError = { msg -> _ui.update { it.copy(message = msg) } },
     ) { text, from ->
         g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCache = true).text
@@ -124,7 +125,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         liveBusy = true
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val found = g.ocr.recognize(InputImage.fromBitmap(frame, 0), _ui.value.source)
+                val found = g.ocr.recognize(InputImage.fromBitmap(frame, 0), _ui.value.source, g.settings.current.mergeVertical)
                 if (_ui.value.frozen != null || g.settings.current.holdToTranslate) return@launch
                 // 連續兩張都看到一樣的文字才翻譯，避免鏡頭晃動時一直翻到辨識錯的字
                 val texts = found.map { it.text }.toSet()
@@ -172,7 +173,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         analyzeJob?.cancel()
         analyzeJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                val found = g.ocr.recognize(InputImage.fromBitmap(bitmap, 0), _ui.value.source)
+                val found = g.ocr.recognize(InputImage.fromBitmap(bitmap, 0), _ui.value.source, g.settings.current.mergeVertical)
                 // 由上而下、由左而右排好，清單比較好讀
                 val sorted = found.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
                 _ui.update {

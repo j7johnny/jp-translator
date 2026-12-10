@@ -1,16 +1,29 @@
 // llama.cpp ↔ Kotlin 的 JNI 橋接層。
 //
 // 一個 handle 代表一個已載入的模型（model + context + chat template）。
-// 翻譯是一次一句、彼此獨立的短請求，所以每次 generate() 都送完整提示；
-// 如果和上一次的提示有相同前綴（例如同樣的系統提示），會重用 KV cache，只算新的部分。
+//
+// 翻譯是很多彼此獨立的短請求（畫面上的一塊字、一句字幕、一句對話）。
+// 手機 CPU 上一次只算一個 token 時，大部分時間花在把幾 GB 的權重從記憶體讀出來；
+// 同一趟一起算好幾個序列的 token，權重只要讀一次，總速度可以快上好幾倍。
+// 所以 run() 是「連續批次」：有 N 個格子（slot），每個格子跑一個請求，
+// 哪一格空了就向 Kotlin 要下一個請求補進來，直到沒有請求為止。
+//
+// KV cache 的用法（kv_unified：所有序列共用同一塊緩衝）：
+//   序列 0        ：「前綴保管處」，放這類請求共同的開頭（例如同一段翻譯指示），本身不產生文字；
+//   序列 1..N     ：N 個格子。
+// 新請求的提示如果是以保管處的內容開頭，就把保管處整個共用過來，只算後面不同的部分。
+// 保管處一律「整個」共用、不切一半：這樣連 Qwen3.5 這類含遞迴層（狀態無法倒回）的模型也適用。
 
 #include <jni.h>
 #include <android/log.h>
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -19,6 +32,7 @@
 #include "chat.h"
 #include "common.h"
 #include "ggml.h"
+#include "ggml-backend.h"
 #include "llama.h"
 #include "sampling.h"
 
@@ -31,19 +45,39 @@ namespace {
 
 constexpr int kBatchSize = 512;
 
-// generate() 的錯誤碼（負數）
+/** 格子數的上限（序列 0 另外留給前綴保管處）。 */
+constexpr int kMaxSlots = 8;
+
+/** 共同開頭比這個長就不放進「前綴保管處」，免得佔掉太多 context。 */
+constexpr size_t kMaxHolderTokens = 512;
+
+/** 和上一個請求至少有這麼多個相同的開頭 token，才值得建立前綴保管處。 */
+constexpr size_t kMinShare = 4;
+
+/** 已經有保管處時，新的共同開頭至少要多這麼多個 token 才值得重建。 */
+constexpr size_t kMinGain = 8;
+
+// 每個請求的結果碼（負數是錯誤；>= 0 是產生的 token 數）
 constexpr jint kErrBadHandle = -1;
 constexpr jint kErrPromptTooLong = -2;
 constexpr jint kErrDecode = -3;
 constexpr jint kErrCancelled = -4;
 constexpr jint kErrCallback = -5;
 
+/** run() 每個格子的參數個數（Kotlin 在 next() 裡填好）：maxTokens, temp, topK, topP, minP, repeatPenalty。 */
+constexpr int kParamsPerSlot = 6;
+
+/** run() 回報的統計欄位數：提示 token、產生 token、解碼次數、解碼微秒、總微秒、同時最多幾格。 */
+constexpr int kStatsSize = 6;
+
 struct Session {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     common_chat_templates_ptr templates;
-    std::vector<llama_token> cached;  // 目前在 KV cache（序列 0）裡的 token
+    std::vector<llama_token> holder;       // 序列 0（前綴保管處）裡的 token
+    std::vector<llama_token> last_prompt;  // 上一個請求的提示（只用來找共同的開頭，不在 KV cache 裡）
     int n_ctx = 0;
+    int n_slots = 1;
     std::atomic<bool> cancel{false};
 
     ~Session() {
@@ -110,17 +144,60 @@ Session * from_handle(jlong handle) {
     return reinterpret_cast<Session *>(handle);
 }
 
+int64_t now_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool abort_requested(void * data) {
+    return static_cast<Session *>(data)->cancel.load();
+}
+
+/** 一個格子：跑一個請求。 */
+struct Slot {
+    // WAITING：還沒開始（等空間，或等別的格子把前綴保管處建好）
+    // PREFIX ：這個請求負責建立前綴保管處，提示的前 prefix_len 個 token 先算進序列 0
+    // PROMPT ：讀提示剩下的部分；GENERATE：產生譯文
+    enum State { FREE, WAITING, PREFIX, PROMPT, GENERATE };
+    State state = FREE;
+    std::vector<llama_token> prompt;
+    size_t lcp_prev = 0;          // 和上一個請求的提示有幾個相同的開頭 token
+    size_t prefix_len = 0;        // PREFIX：要放進保管處的 token 數
+    size_t n_done = 0;            // 提示已經在 KV cache 裡的 token 數（含共用的前綴）
+    llama_pos pos = 0;            // 下一個要寫入的位置
+    int budget = 0;               // 最多產生幾個 token
+    int generated = 0;
+    llama_token pending = 0;      // 已經取樣、還沒送進模型的 token
+    int32_t i_batch = -1;         // 這一趟解碼裡，這個格子要取 logits 的位置
+    bool prompt_ended = false;    // 這一趟解碼含有提示的最後一個 token
+    bool wait_space = false;      // WAITING：在等 KV cache 的空間
+    common_sampler * sampler = nullptr;
+    common_params_sampling sparams;
+
+    bool running() const { return state == PREFIX || state == PROMPT || state == GENERATE; }
+
+    /** 這個請求最多會用掉多少 KV cache（保守估計：不算共用前綴省下的）。 */
+    int need() const { return (int) prompt.size() + budget; }
+};
+
+bool starts_with(const std::vector<llama_token> & text, const std::vector<llama_token> & prefix) {
+    return text.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), text.begin());
+}
+
 }  // namespace
 
 extern "C" {
 
 JNIEXPORT void JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeInit(JNIEnv * env, jobject /*thiz*/, jstring jlib_dir,
-                                                       jstring jabort_file) {
+                                                       jstring jabort_file, jstring jcache_dir) {
     const std::string abort_file = to_string(env, jabort_file);
     snprintf(g_abort_path, sizeof(g_abort_path), "%s", abort_file.c_str());
     ggml_set_abort_callback(on_ggml_abort);
     llama_log_set(android_log, nullptr);
+    // GPU（OpenCL）後端第一次要編譯運算核心，很花時間；編好的放在 App 的快取資料夾，之後直接用
+    const std::string cache_dir = to_string(env, jcache_dir);
+    if (!cache_dir.empty()) setenv("GGML_OPENCL_KERNEL_CACHE_DIR", cache_dir.c_str(), 1);
     const std::string lib_dir = to_string(env, jlib_dir);
     LOGI("載入 ggml 後端：%s", lib_dir.c_str());
     ggml_backend_load_all_from_path(lib_dir.c_str());
@@ -132,12 +209,32 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeSystemInfo(JNIEnv * env, jobje
     return to_bytes(env, llama_print_system_info());
 }
 
+// 這支手機上可以用的運算裝置（GPU 等；不含 CPU），一行一個：「名稱\t說明」。沒有就回傳空字串。
+JNIEXPORT jbyteArray JNICALL
+Java_tw_jptranslator_engine_llm_LlamaNative_nativeDevices(JNIEnv * env, jobject /*thiz*/) {
+    std::string out;
+    const size_t n = ggml_backend_dev_count();
+    for (size_t i = 0; i < n; i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU ||
+            ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
+            continue;
+        }
+        const char * name = ggml_backend_dev_name(dev);
+        const char * desc = ggml_backend_dev_description(dev);
+        out += std::string(name ? name : "?") + "\t" + (desc ? desc : "") + "\n";
+    }
+    return to_bytes(env, out);
+}
+
+// n_slots：同時可以跑幾個請求（1–8）。n_gpu_layers：放到 GPU 的層數（0 = 全部用 CPU）。
 JNIEXPORT jlong JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeLoad(JNIEnv * env, jobject /*thiz*/, jstring jpath,
-                                                        jint n_ctx, jint n_threads) {
+                                                        jint n_ctx, jint n_threads, jint n_threads_batch,
+                                                        jint n_slots, jint n_gpu_layers) {
     const std::string path = to_string(env, jpath);
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0;  // ROG Phone 9 上 CPU（Oryon）跑 1–4B 量化模型已經夠快
+    mparams.n_gpu_layers = std::max(0, (int) n_gpu_layers);
 
     llama_model * model = llama_model_load_from_file(path.c_str(), mparams);
     if (!model) {
@@ -148,37 +245,68 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeLoad(JNIEnv * env, jobject /*t
     const int trained = llama_model_n_ctx_train(model);
     int ctx_size = n_ctx > 0 ? n_ctx : 4096;
     if (trained > 0 && ctx_size > trained) ctx_size = trained;
+    const int slots = std::max(1, std::min(kMaxSlots, (int) n_slots));
+
+    auto * s = new Session();
+    s->model = model;
+    s->n_slots = slots;
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = (uint32_t) ctx_size;
     cparams.n_batch = kBatchSize;
     cparams.n_ubatch = kBatchSize;
+    cparams.n_seq_max = (uint32_t) slots + 1;  // 序列 0 是前綴保管處
+    cparams.kv_unified = true;                 // 各序列共用同一塊 KV 緩衝，共用前綴不用複製資料
     cparams.n_threads = n_threads;
-    cparams.n_threads_batch = n_threads;
+    cparams.n_threads_batch = n_threads_batch > 0 ? n_threads_batch : n_threads;
+    cparams.abort_callback = abort_requested;
+    cparams.abort_callback_data = s;
 
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
         LOGE("無法建立 context（n_ctx=%d）", ctx_size);
-        llama_model_free(model);
+        delete s;
         return 0;
     }
-
-    auto * s = new Session();
-    s->model = model;
     s->ctx = ctx;
-    s->n_ctx = ctx_size;
+    s->n_ctx = (int) llama_n_ctx(ctx);
     try {
         s->templates = common_chat_templates_init(model, "");
     } catch (const std::exception & e) {
         LOGW("讀取 chat template 失敗：%s", e.what());
     }
-    LOGI("模型已載入：%s（n_ctx=%d, threads=%d）", path.c_str(), ctx_size, n_threads);
+
+    // 暖機：先算一個 token，把權重從儲存空間讀進記憶體（GPU 則是把運算核心編好），
+    // 第一次翻譯才不會特別慢
+    {
+        const llama_vocab * vocab = llama_model_get_vocab(model);
+        llama_token tok = llama_vocab_bos(vocab);
+        if (tok == LLAMA_TOKEN_NULL) tok = llama_vocab_eos(vocab);
+        if (tok != LLAMA_TOKEN_NULL) {
+            common_batch batch(ctx);
+            batch.add(tok, 0, 0, true);
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) LOGW("暖機解碼失敗");
+            llama_memory_clear(llama_get_memory(ctx), true);
+        }
+    }
+
+    LOGI("模型已載入：%s（n_ctx=%d, threads=%d/%d, slots=%d, gpu_layers=%d）", path.c_str(), s->n_ctx,
+         (int) cparams.n_threads, (int) cparams.n_threads_batch, slots, (int) mparams.n_gpu_layers);
     return reinterpret_cast<jlong>(s);
 }
 
 JNIEXPORT void JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeFree(JNIEnv * /*env*/, jobject /*thiz*/, jlong handle) {
     delete from_handle(handle);
+}
+
+// 執行中換執行緒數（不用重新載入模型）。不能在 run() 進行中呼叫。
+JNIEXPORT void JNICALL
+Java_tw_jptranslator_engine_llm_LlamaNative_nativeSetThreads(JNIEnv * /*env*/, jobject /*thiz*/, jlong handle,
+                                                             jint n_threads, jint n_threads_batch) {
+    Session * s = from_handle(handle);
+    if (!s || n_threads <= 0) return;
+    llama_set_n_threads(s->ctx, n_threads, n_threads_batch > 0 ? n_threads_batch : n_threads);
 }
 
 JNIEXPORT jbyteArray JNICALL
@@ -190,7 +318,8 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeModelInfo(JNIEnv * env, jobjec
     std::string info = std::string(desc) +
                        " | " + std::to_string(llama_model_size(s->model) / (1024 * 1024)) + " MiB" +
                        " | " + std::to_string(llama_model_n_params(s->model) / 1000000) + "M params" +
-                       " | ctx " + std::to_string(s->n_ctx);
+                       " | ctx " + std::to_string(s->n_ctx) +
+                       " | " + std::to_string(s->n_slots) + " slots";
     return to_bytes(env, info);
 }
 
@@ -201,6 +330,7 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeHasChatTemplate(JNIEnv * /*env
 }
 
 // 用模型內建的 chat template（Jinja）把 system / user 訊息組成提示。失敗時回傳 null。
+// 只讀取模板、不碰 context，所以可以在 run() 的 callback 裡呼叫。
 JNIEXPORT jbyteArray JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeApplyTemplate(JNIEnv * env, jobject /*thiz*/, jlong handle,
                                                                  jbyteArray jsystem, jbyteArray juser,
@@ -236,138 +366,340 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeApplyTemplate(JNIEnv * env, jo
     return nullptr;
 }
 
+// 停掉正在進行的 run()：所有格子都以「已取消」結束。
 JNIEXPORT void JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeCancel(JNIEnv * /*env*/, jobject /*thiz*/, jlong handle) {
     Session * s = from_handle(handle);
     if (s) s->cancel.store(true);
 }
 
-// 產生文字。每產生一段就呼叫 callback.onToken(byte[])；回傳 false 代表停止。
-// 回傳值：產生的 token 數（>= 0），或負數錯誤碼。
+// 連續批次產生文字，直到 Kotlin 沒有請求、所有格子也都跑完為止。
+//
+// callback：
+//   byte[] next(int slot)                 有空格時呼叫：回傳下一個請求的提示（UTF-8），沒有就回傳 null。
+//                                         回傳前要把這一格的參數填進 params[slot * 6 ..]。
+//   boolean onToken(int slot, byte[] p)   這一格產生了一段文字；回傳 false 代表這個請求到此為止。
+//   void onDone(int slot, int status)     這一格結束：status >= 0 是產生的 token 數，負數是錯誤碼。
+//
+// max_slots：這一趟最多同時用幾格。stats：統計（可以是 null）。回傳 0，或負數錯誤碼。
 JNIEXPORT jint JNICALL
-Java_tw_jptranslator_engine_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject /*thiz*/, jlong handle,
-                                                            jbyteArray jprompt, jint max_tokens,
-                                                            jfloat temp, jint top_k, jfloat top_p,
-                                                            jfloat min_p, jfloat repeat_penalty,
-                                                            jobject callback) {
+Java_tw_jptranslator_engine_llm_LlamaNative_nativeRun(JNIEnv * env, jobject /*thiz*/, jlong handle,
+                                                       jint max_slots, jfloatArray jparams, jlongArray jstats,
+                                                       jobject callback) {
     Session * s = from_handle(handle);
     if (!s) return kErrBadHandle;
     s->cancel.store(false);
 
     jclass cb_class = env->GetObjectClass(callback);
-    jmethodID on_token = env->GetMethodID(cb_class, "onToken", "([B)Z");
-    if (!on_token) return kErrCallback;
+    jmethodID m_next = env->GetMethodID(cb_class, "next", "(I)[B");
+    jmethodID m_token = env->GetMethodID(cb_class, "onToken", "(I[B)Z");
+    jmethodID m_done = env->GetMethodID(cb_class, "onDone", "(II)V");
+    if (!m_next || !m_token || !m_done) {
+        env->ExceptionClear();
+        return kErrCallback;
+    }
+
+    const int n_slots = std::max(1, std::min(s->n_slots, (int) max_slots));
+    if (!jparams || env->GetArrayLength(jparams) < n_slots * kParamsPerSlot) return kErrCallback;
 
     const llama_vocab * vocab = llama_model_get_vocab(s->model);
-    const std::string prompt = from_bytes(env, jprompt);
-    std::vector<llama_token> tokens = common_tokenize(s->ctx, prompt, /*add_special*/ true, /*parse_special*/ true);
-
-    // 模板本身已經含有 BOS 時，tokenize 又會再加一個；去掉重複的
     const llama_token bos = llama_vocab_bos(vocab);
-    if (tokens.size() >= 2 && tokens[0] == bos && tokens[1] == bos) {
-        tokens.erase(tokens.begin());
-    }
-    if (tokens.empty()) return kErrDecode;
-
-    const int budget = std::max(16, (int) max_tokens);
-    if ((int) tokens.size() + budget > s->n_ctx) {
-        LOGW("提示太長：%zu tokens（n_ctx=%d）", tokens.size(), s->n_ctx);
-        return kErrPromptTooLong;
-    }
-
-    // 找出和 KV cache 相同的前綴，只計算後面的 token
     llama_memory_t mem = llama_get_memory(s->ctx);
-    size_t n_past = 0;
-    while (n_past < s->cached.size() && n_past < tokens.size() && s->cached[n_past] == tokens[n_past]) {
-        n_past++;
-    }
-    if (n_past == tokens.size()) n_past--;  // 至少重算最後一個 token，才拿得到 logits
-    if (!llama_memory_seq_rm(mem, 0, (llama_pos) n_past, -1)) {
-        // 遞迴式架構（Mamba / DeltaNet 等）無法部分刪除，整個清掉重算
-        llama_memory_clear(mem, true);
-        n_past = 0;
-    }
-    s->cached.resize(n_past);
 
+    std::vector<Slot> slots((size_t) n_slots);
     common_batch batch(s->ctx);
-    for (size_t i = n_past; i < tokens.size(); i += kBatchSize) {
-        if (s->cancel.load()) {
-            s->cached.clear();
-            llama_memory_clear(mem, true);
-            return kErrCancelled;
+
+    int64_t stat_prompt = 0, stat_gen = 0, stat_calls = 0, stat_decode_us = 0, stat_max_active = 0;
+    const int64_t t_start = now_us();
+
+    // 格子 i 用序列 i + 1（序列 0 是前綴保管處）
+    auto seq_of = [](int slot) { return (llama_seq_id) (slot + 1); };
+
+    auto finish = [&](int i, jint status) {
+        Slot & sl = slots[(size_t) i];
+        if (sl.state == Slot::FREE) return;
+        if (sl.sampler) common_sampler_free(sl.sampler);
+        sl = Slot();
+        llama_memory_seq_rm(mem, seq_of(i), -1, -1);
+        env->CallVoidMethod(callback, m_done, (jint) i, status);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    };
+
+    // 整個重來：KV cache 的內容不可靠了（取消、解碼失敗）
+    auto reset_all = [&](jint status) {
+        for (int i = 0; i < n_slots; i++) finish(i, status);
+        llama_memory_clear(mem, true);
+        s->holder.clear();
+    };
+
+    auto n_running = [&]() {
+        int n = 0;
+        for (const Slot & sl : slots) if (sl.running()) n++;
+        return n;
+    };
+
+    // 進行中的請求加上保管處，最多會用掉多少 KV cache
+    auto in_use = [&]() {
+        int total = (int) s->holder.size();
+        for (const Slot & sl : slots) if (sl.running()) total += sl.need();
+        return total;
+    };
+
+    auto building_holder = [&]() {
+        for (const Slot & sl : slots) if (sl.state == Slot::PREFIX) return true;
+        return false;
+    };
+
+    // 讓等待中的請求開始，並決定要不要共用（或建立）前綴保管處
+    auto try_start = [&](int i) {
+        Slot & sl = slots[(size_t) i];
+        sl.wait_space = false;
+        if (sl.need() > s->n_ctx) {
+            LOGW("提示太長：%zu tokens + %d（n_ctx=%d）", sl.prompt.size(), sl.budget, s->n_ctx);
+            finish(i, kErrPromptTooLong);
+            return;
         }
-        const size_t end = std::min(tokens.size(), i + kBatchSize);
-        batch.clear();
-        for (size_t j = i; j < end; j++) {
-            batch.add(tokens[j], (llama_pos) j, 0, j == tokens.size() - 1);
+        if (in_use() + sl.need() > s->n_ctx) {
+            if (n_running() > 0) {
+                // 等其他請求跑完、空間夠了再開始；這段期間不再收新的請求，免得它一直排不到
+                sl.wait_space = true;
+                return;
+            }
+            // 只剩保管處佔著空間：清掉它
+            llama_memory_seq_rm(mem, 0, -1, -1);
+            s->holder.clear();
         }
-        if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
-            LOGE("提示解碼失敗");
-            s->cached.clear();
-            llama_memory_clear(mem, true);
-            return kErrDecode;
+
+        // 這個請求最多可以拿幾個 token 當共同開頭（至少留一個 token 自己算，才拿得到 logits）
+        const size_t shareable = std::min({sl.lcp_prev, sl.prompt.size() - 1, kMaxHolderTokens});
+        const bool has_holder = !s->holder.empty() && sl.prompt.size() > s->holder.size() &&
+                                starts_with(sl.prompt, s->holder);
+        const bool want_build = has_holder ? shareable >= s->holder.size() + kMinGain : shareable >= kMinShare;
+
+        llama_memory_seq_rm(mem, seq_of(i), -1, -1);
+        sl.sampler = common_sampler_init(s->model, sl.sparams);
+        if (!sl.sampler) {
+            finish(i, kErrDecode);
+            return;
         }
-        s->cached.insert(s->cached.end(), tokens.begin() + (long) i, tokens.begin() + (long) end);
-    }
 
-    common_params_sampling sparams;
-    sparams.temp = temp;
-    sparams.top_k = top_k;
-    sparams.top_p = top_p;
-    sparams.min_p = min_p;
-    sparams.penalty_repeat = repeat_penalty;
-    sparams.penalty_last_n = 64;
-    common_sampler * sampler = common_sampler_init(s->model, sparams);
-    if (!sampler) return kErrDecode;
+        if (want_build && !building_holder()) {
+            // 由這個請求把共同開頭算進保管處（之後和它同類的請求都直接共用）
+            llama_memory_seq_rm(mem, 0, -1, -1);
+            s->holder.clear();
+            sl.prefix_len = shareable;
+            sl.n_done = 0;
+            sl.pos = 0;
+            sl.state = Slot::PREFIX;
+        } else if (has_holder) {
+            llama_memory_seq_cp(mem, 0, seq_of(i), -1, -1);
+            sl.n_done = s->holder.size();
+            sl.pos = (llama_pos) sl.n_done;
+            sl.state = Slot::PROMPT;
+        } else if (want_build) {
+            // 別的格子正在建保管處（多半就是同一段開頭）：等它建好再共用
+            common_sampler_free(sl.sampler);
+            sl.sampler = nullptr;
+        } else {
+            sl.n_done = 0;
+            sl.pos = 0;
+            sl.state = Slot::PROMPT;
+        }
+    };
 
-    int generated = 0;
-    jint result = 0;
-    // 一個 token 可能只是半個 UTF-8 字元；Kotlin 端會累積位元組後再解碼
-    llama_pos pos = (llama_pos) tokens.size();
-
-    while (generated < budget) {
-        if (s->cancel.load()) { result = kErrCancelled; break; }
-        if (pos >= s->n_ctx) break;
-
-        const llama_token tok = common_sampler_sample(sampler, s->ctx, -1);
-        common_sampler_accept(sampler, tok, true);
-        if (llama_vocab_is_eog(vocab, tok)) break;
-        // 其他控制 token（例如 PLaMo 的 <|plamo:tag|>）代表譯文已經結束；轉成文字會是空字串，所以直接停
-        if (llama_vocab_get_attr(vocab, tok) & LLAMA_TOKEN_ATTR_CONTROL) break;
-
-        const std::string piece = common_token_to_piece(s->ctx, tok, /*special*/ false);
-        generated++;
-
-        jbyteArray bytes = to_bytes(env, piece);
-        const jboolean keep_going = env->CallBooleanMethod(callback, on_token, bytes);
-        env->DeleteLocalRef(bytes);
+    // 向 Kotlin 要一個新請求放進空格。回傳 false 代表目前沒有請求了。
+    auto admit = [&](int i) -> bool {
+        jbyteArray jprompt = (jbyteArray) env->CallObjectMethod(callback, m_next, (jint) i);
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
-            result = kErrCallback;
+            return false;
+        }
+        if (!jprompt) return false;
+        const std::string prompt = from_bytes(env, jprompt);
+        env->DeleteLocalRef(jprompt);
+
+        jfloat p[kParamsPerSlot];
+        env->GetFloatArrayRegion(jparams, i * kParamsPerSlot, kParamsPerSlot, p);
+
+        Slot & sl = slots[(size_t) i];
+        sl = Slot();
+        sl.state = Slot::WAITING;
+        sl.budget = std::max(16, (int) p[0]);
+        sl.sparams.temp = p[1];
+        sl.sparams.top_k = (int32_t) p[2];
+        sl.sparams.top_p = p[3];
+        sl.sparams.min_p = p[4];
+        sl.sparams.penalty_repeat = p[5];
+        sl.sparams.penalty_last_n = 64;
+        sl.prompt = common_tokenize(s->ctx, prompt, /*add_special*/ true, /*parse_special*/ true);
+        // 模板本身已經含有 BOS 時，tokenize 又會再加一個；去掉重複的
+        if (sl.prompt.size() >= 2 && sl.prompt[0] == bos && sl.prompt[1] == bos) {
+            sl.prompt.erase(sl.prompt.begin());
+        }
+        if (sl.prompt.empty()) {
+            finish(i, kErrDecode);
+            return true;
+        }
+        while (sl.lcp_prev < sl.prompt.size() && sl.lcp_prev < s->last_prompt.size() &&
+               sl.prompt[sl.lcp_prev] == s->last_prompt[sl.lcp_prev]) {
+            sl.lcp_prev++;
+        }
+        s->last_prompt = sl.prompt;
+        try_start(i);
+        return true;
+    };
+
+    jint result = 0;
+    bool more = true;  // Kotlin 那邊可能還有請求
+
+    while (true) {
+        if (s->cancel.load()) {
+            reset_all(kErrCancelled);
+            result = kErrCancelled;
             break;
         }
-        if (keep_going != JNI_TRUE) break;
 
+        // 1. 等待中的看看能不能開始了；再補滿空格
+        bool short_of_space = false;
+        for (int i = 0; i < n_slots; i++) {
+            Slot & sl = slots[(size_t) i];
+            if (sl.state == Slot::WAITING) try_start(i);
+            short_of_space = short_of_space || sl.wait_space;
+        }
+        // 上一輪說沒有請求了也還是每一輪問一次：可能有新的請求剛排進來
+        more = true;
+        for (int i = 0; i < n_slots && more && !short_of_space; i++) {
+            Slot & sl = slots[(size_t) i];
+            if (sl.state != Slot::FREE) continue;
+            more = admit(i);
+            short_of_space = sl.wait_space;
+        }
+
+        const int active = n_running();
+        if (active == 0) {
+            bool waiting = false;
+            for (const Slot & sl : slots) waiting = waiting || sl.state == Slot::WAITING;
+            // 沒有進行中的請求時，try_start 一定會讓等待中的開始（或以錯誤結束），下一輪就會處理
+            if (waiting) continue;
+            if (!more) break;
+            continue;
+        }
+        stat_max_active = std::max<int64_t>(stat_max_active, active);
+
+        // 2. 組這一趟的批次：先放各格已取樣的 token，剩下的空間分給還在讀提示的格子
         batch.clear();
-        batch.add(tok, pos, 0, true);
-        if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
-            LOGE("產生 token 時解碼失敗");
-            result = kErrDecode;
+        int room = kBatchSize;
+        for (int i = 0; i < n_slots; i++) {
+            Slot & sl = slots[(size_t) i];
+            sl.i_batch = -1;
+            sl.prompt_ended = false;
+            if (sl.state != Slot::GENERATE) continue;
+            sl.i_batch = batch.add(sl.pending, sl.pos, seq_of(i), true);
+            sl.pos++;
+            room--;
+            stat_gen++;
+        }
+        for (int i = 0; i < n_slots && room > 0; i++) {
+            Slot & sl = slots[(size_t) i];
+            if (sl.state == Slot::PREFIX) {
+                // 共同開頭算進序列 0（保管處），不用取 logits
+                while (room > 0 && sl.n_done < sl.prefix_len) {
+                    batch.add(sl.prompt[sl.n_done], sl.pos, 0, false);
+                    sl.n_done++;
+                    sl.pos++;
+                    room--;
+                    stat_prompt++;
+                }
+                continue;
+            }
+            if (sl.state != Slot::PROMPT) continue;
+            while (room > 0 && sl.n_done < sl.prompt.size()) {
+                const bool last = sl.n_done + 1 == sl.prompt.size();
+                const int32_t idx = batch.add(sl.prompt[sl.n_done], sl.pos, seq_of(i), last);
+                if (last) {
+                    sl.i_batch = idx;
+                    sl.prompt_ended = true;
+                }
+                sl.n_done++;
+                sl.pos++;
+                room--;
+                stat_prompt++;
+            }
+        }
+
+        // 3. 解碼
+        const int64_t t0 = now_us();
+        const int32_t rc = llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        stat_decode_us += now_us() - t0;
+        stat_calls++;
+        if (rc != 0) {
+            if (s->cancel.load()) {
+                reset_all(kErrCancelled);
+                result = kErrCancelled;
+            } else {
+                LOGE("解碼失敗（%d）", (int) rc);
+                reset_all(kErrDecode);
+                result = kErrDecode;
+            }
             break;
         }
-        s->cached.push_back(tok);
-        pos++;
+
+        // 4. 保管處建好了：建立它的請求自己也共用過去，接著讀提示剩下的部分
+        for (int i = 0; i < n_slots; i++) {
+            Slot & sl = slots[(size_t) i];
+            if (sl.state == Slot::PREFIX && sl.n_done == sl.prefix_len) {
+                s->holder.assign(sl.prompt.begin(), sl.prompt.begin() + (long) sl.prefix_len);
+                llama_memory_seq_cp(mem, 0, seq_of(i), -1, -1);
+                sl.state = Slot::PROMPT;
+            } else if (sl.prompt_ended) {
+                sl.state = Slot::GENERATE;
+            }
+        }
+
+        // 5. 每一格取樣下一個 token
+        for (int i = 0; i < n_slots; i++) {
+            Slot & sl = slots[(size_t) i];
+            if (sl.state != Slot::GENERATE || sl.i_batch < 0) continue;
+
+            const llama_token tok = common_sampler_sample(sl.sampler, s->ctx, sl.i_batch);
+            common_sampler_accept(sl.sampler, tok, true);
+
+            // 其他控制 token（例如 PLaMo 的 <|plamo:tag|>）代表譯文已經結束；轉成文字會是空字串，所以直接停
+            if (llama_vocab_is_eog(vocab, tok) || (llama_vocab_get_attr(vocab, tok) & LLAMA_TOKEN_ATTR_CONTROL)) {
+                finish(i, sl.generated);
+                continue;
+            }
+
+            // 一個 token 可能只是半個 UTF-8 字元；Kotlin 端會累積位元組後再解碼
+            const std::string piece = common_token_to_piece(s->ctx, tok, /*special*/ false);
+            sl.generated++;
+            jbyteArray bytes = to_bytes(env, piece);
+            const jboolean keep_going = env->CallBooleanMethod(callback, m_token, (jint) i, bytes);
+            env->DeleteLocalRef(bytes);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                finish(i, kErrCallback);
+                continue;
+            }
+            if (keep_going != JNI_TRUE || sl.generated >= sl.budget || sl.pos >= s->n_ctx) {
+                finish(i, sl.generated);
+                continue;
+            }
+            sl.pending = tok;
+        }
     }
 
-    common_sampler_free(sampler);
-    if (result < 0) {
-        if (result != kErrCancelled) {
-            s->cached.clear();
-            llama_memory_clear(mem, true);
-        }
-        return result;
+    // 只留保管處的前綴，其他序列都清掉
+    for (int i = 0; i < n_slots; i++) llama_memory_seq_rm(mem, seq_of(i), -1, -1);
+
+    if (jstats && env->GetArrayLength(jstats) >= kStatsSize) {
+        const jlong stats[kStatsSize] = {
+            (jlong) stat_prompt, (jlong) stat_gen, (jlong) stat_calls,
+            (jlong) stat_decode_us, (jlong) (now_us() - t_start), (jlong) stat_max_active,
+        };
+        env->SetLongArrayRegion(jstats, 0, kStatsSize, stats);
     }
-    return generated;
+    return result;
 }
 
 }  // extern "C"

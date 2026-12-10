@@ -12,7 +12,8 @@ import tw.jptranslator.core.Lang
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 畫面上一塊一塊的文字（相機、螢幕）排隊翻譯：一次翻一塊，翻完再看畫面上還有什麼沒翻。
+ * 畫面上一塊一塊的文字（相機、螢幕）排隊翻譯：同時翻 [parallel] 塊，哪一塊翻完就補下一塊。
+ * 本地模型幾句一起算，總速度比一句一句算快得多；字多的畫面（漫畫、文章）差別最明顯。
  *
  * 呼叫端只要一直用 [want] 告訴它「現在畫面上想翻的文字」（依重要程度排序），
  * 再從 [translations] 拿已經翻好的結果。
@@ -20,9 +21,15 @@ import java.util.concurrent.ConcurrentHashMap
 class BlockTranslator(
     scope: CoroutineScope,
     source: Lang = Lang.JA,
+    /** 同時翻幾塊（每次要拿下一塊時都會問一次，改了設定馬上生效）。 */
+    private val parallel: () -> Int = { 1 },
     private val onError: (String) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
     private val translate: suspend (text: String, from: Lang) -> String,
 ) {
+    /** 一輪翻譯：翻了 [count] 塊，第一塊花 [firstMs]，全部花 [totalMs]。 */
+    data class Round(val count: Int, val firstMs: Long, val totalMs: Long)
+
     private val _translations = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /** 原文 → 譯文。 */
@@ -45,33 +52,81 @@ class BlockTranslator(
     var source: Lang = source
         private set
 
+    /** 正在翻的文字：每一塊只會有一個工作在翻。 */
+    private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     init {
-        scope.launch {
-            while (true) {
-                val next = nextWanted() ?: run {
-                    wanted.first { request -> request.texts.any(::needsTranslation) }
-                    null
-                } ?: continue
-                val src = this@BlockTranslator.source
-                try {
-                    val text = translate(next, src)
-                    // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了
-                    if (src == this@BlockTranslator.source) {
-                        _translations.update { old -> trim(old) + (next to text) }
+        repeat(MAX_PARALLEL) {
+            scope.launch {
+                while (true) {
+                    val next = claim() ?: run {
+                        roundIdle()
+                        wanted.first { request -> hasRoom() && request.texts.any(::available) }
+                        null
+                    } ?: continue
+                    val src = this@BlockTranslator.source
+                    var ok = false
+                    roundBegin()
+                    try {
+                        val text = translate(next, src)
+                        // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了
+                        if (src == this@BlockTranslator.source) {
+                            _translations.update { old -> trim(old) + (next to text) }
+                            ok = true
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        failed += next
+                        e.message?.let(onError)
+                    } finally {
+                        inFlight -= next
+                        roundEnd(ok)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    failed += next
-                    e.message?.let(onError)
                 }
             }
         }
     }
 
+    // ── 計時：一輪 = 從開始有東西要翻，到全部翻完 ──
+    private val roundLock = Any()
+    private var roundActive = 0
+    private var roundCount = 0
+    private var roundStart = 0L
+    private var roundFirst = 0L
+    private val _lastRound = MutableStateFlow<Round?>(null)
+
+    /** 最近一輪翻譯花的時間（給使用者看慢在哪裡）。 */
+    val lastRound: StateFlow<Round?> = _lastRound.asStateFlow()
+
+    private fun roundBegin() = synchronized(roundLock) {
+        if (roundActive++ == 0 && roundCount == 0) roundStart = clock()
+    }
+
+    private fun roundEnd(ok: Boolean) = synchronized(roundLock) {
+        roundActive--
+        if (ok && roundCount++ == 0) roundFirst = clock() - roundStart
+    }
+
+    /** 沒有東西可以翻了：沒有人還在翻的話，這一輪就結束。 */
+    private fun roundIdle() = synchronized(roundLock) {
+        if (roundActive == 0 && roundCount > 0) {
+            _lastRound.value = Round(roundCount, roundFirst, clock() - roundStart)
+            roundCount = 0
+        }
+    }
+
     private fun needsTranslation(text: String) = text !in _translations.value && text !in failed
 
-    private fun nextWanted(): String? = wanted.value.texts.firstOrNull(::needsTranslation)
+    private fun available(text: String) = needsTranslation(text) && text !in inFlight
+
+    private fun hasRoom() = inFlight.size < parallel().coerceIn(1, MAX_PARALLEL)
+
+    /** 拿下一塊還沒翻、也沒有別人在翻的文字；翻完的那個工作會自己回來拿下一塊，所以名額滿了不用另外叫醒誰。 */
+    private fun claim(): String? {
+        if (!hasRoom()) return null
+        return wanted.value.texts.firstOrNull { needsTranslation(it) && inFlight.add(it) }
+    }
 
     /** 長時間開著（螢幕翻譯）時不要無限累積：太多就丟掉最舊、目前畫面上也沒有的。 */
     private fun trim(old: Map<String, String>): Map<String, String> {
@@ -103,5 +158,8 @@ class BlockTranslator(
 
     companion object {
         const val MAX_ENTRIES = 400
+
+        /** 最多同時翻幾塊（和本地模型的上限一致）。 */
+        const val MAX_PARALLEL = 8
     }
 }

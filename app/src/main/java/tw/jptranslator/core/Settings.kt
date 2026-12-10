@@ -32,6 +32,10 @@ data class Settings(
     val asrZhModelId: String = "sensevoice",
     val llmThreads: Int = 6,
     val llmContext: Int = 4096,
+    /** 本地模型同時翻幾句（連續批次）。一次只算一句時大部分時間花在讀記憶體，幾句一起算總速度快很多。 */
+    val llmParallel: Int = 4,
+    /** 實驗性：把本地翻譯模型放到 GPU（Adreno，OpenCL）上跑。 */
+    val llmGpu: Boolean = false,
     val asrThreads: Int = 4,
     /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
     val forceTaiwanChinese: Boolean = true,
@@ -70,6 +74,8 @@ data class Settings(
      * true = 按住按鈕才暫停畫面並翻譯，放開就回到即時畫面。
      */
     val holdToTranslate: Boolean = false,
+    /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
+    val mergeVertical: Boolean = true,
 
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** 上次停留的分頁，下次打開 App 直接回到這裡 */
@@ -138,6 +144,8 @@ class SettingsStore(context: Context) {
             asrZhModelId = prefs.getString("asrZhModelId", d.asrZhModelId)!!,
             llmThreads = prefs.getInt("llmThreads", d.llmThreads),
             llmContext = prefs.getInt("llmContext", d.llmContext),
+            llmParallel = prefs.getInt("llmParallel", d.llmParallel),
+            llmGpu = prefs.getBoolean("llmGpu", d.llmGpu),
             asrThreads = prefs.getInt("asrThreads", d.asrThreads),
             forceTaiwanChinese = prefs.getBoolean("forceTaiwanChinese", d.forceTaiwanChinese),
             cloudProvider = CloudProvider.fromName(prefs.getString("cloudProvider", null)),
@@ -165,6 +173,7 @@ class SettingsStore(context: Context) {
             screenTileAdded = prefs.getBoolean("screenTileAdded", d.screenTileAdded),
             subtitleTileAdded = prefs.getBoolean("subtitleTileAdded", d.subtitleTileAdded),
             holdToTranslate = prefs.getBoolean("holdToTranslate", d.holdToTranslate),
+            mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
             lastTab = prefs.getString("lastTab", d.lastTab)!!,
@@ -185,6 +194,8 @@ class SettingsStore(context: Context) {
             .putString("asrZhModelId", s.asrZhModelId)
             .putInt("llmThreads", s.llmThreads)
             .putInt("llmContext", s.llmContext)
+            .putInt("llmParallel", s.llmParallel)
+            .putBoolean("llmGpu", s.llmGpu)
             .putInt("asrThreads", s.asrThreads)
             .putBoolean("forceTaiwanChinese", s.forceTaiwanChinese)
             .putString("cloudProvider", s.cloudProvider.name)
@@ -203,6 +214,7 @@ class SettingsStore(context: Context) {
             .putBoolean("screenTileAdded", s.screenTileAdded)
             .putBoolean("subtitleTileAdded", s.subtitleTileAdded)
             .putBoolean("holdToTranslate", s.holdToTranslate)
+            .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
             .putString("lastTab", s.lastTab)
             .apply()

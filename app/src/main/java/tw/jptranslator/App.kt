@@ -23,6 +23,8 @@ import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.CloudAsr
 import tw.jptranslator.engine.audio.SpeechPipeline
 import tw.jptranslator.engine.cloud.CloudService
+import tw.jptranslator.engine.llm.LlmConfig
+import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.TranslationService
@@ -60,7 +62,10 @@ class AppGraph(val app: Application) {
     val settings = SettingsStore(app)
     val models = ModelManager(app, scope)
     val openCC = OpenCC(app.assets)
-    val llm = LocalLlm(app)
+    val llm = LocalLlm(app) {
+        val s = settings.current
+        LlmConfig(nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0)
+    }
     val cloud = CloudService()
     val translator = TranslationService(app, settings, models, llm, cloud, openCC)
     val asr = AsrEngine(models, settings, openCC, CloudAsr())
@@ -94,10 +99,9 @@ class AppGraph(val app: Application) {
 
     /** 載入目前選用的本地翻譯模型（已經載入就什麼都不做）。 */
     private suspend fun loadSelectedLlm() {
-        val s = settings.current
         val spec = translator.localModel() ?: return
         runCatching {
-            llm.ensureLoaded(models.primaryFile(spec), spec.name, s.llmContext, s.llmThreads)
+            llm.ensureLoaded(LlmModel(models.primaryFile(spec), spec.name))
         }.onFailure { Log.w("App", "預載翻譯模型失敗：${it.message}") }
     }
 
@@ -117,7 +121,7 @@ class AppGraph(val app: Application) {
         scope.launch {
             combine(settings.state, installed) { s, _ ->
                 if (s.engineMode == EngineMode.CLOUD_ONLY) null
-                else translator.localModel()?.let { Triple(it.id, s.llmContext, s.llmThreads) }
+                else translator.localModel()?.let { listOf(it.id, s.llmContext, s.llmThreads, s.llmGpu) }
             }
                 .distinctUntilChanged()
                 .drop(1) // 啟動時那一次由 preloadModels() 處理
