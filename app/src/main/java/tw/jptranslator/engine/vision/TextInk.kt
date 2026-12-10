@@ -5,11 +5,11 @@ import kotlin.math.max
 import kotlin.math.pow
 
 /**
- * 一塊字原本的樣子：底色 [background] 和字的顏色 [text]（都是不透明的 ARGB），以及一個字大約多大 [size]（像素，0 = 不知道）。
- * 譯文照這兩個顏色、差不多的大小畫在原文的位置，看起來就像把原文直接換成中文（和系統「畫圈搜尋」的翻譯一樣），
- * 不用另外框起來。
+ * 一塊字原本的樣子：底色 [background] 和字的顏色 [text]（都是不透明的 ARGB）、一個字大約多大 [size]（像素，0 = 不知道）、
+ * 是不是直排 [vertical]（漫畫的對話框）。
+ * 譯文照這些畫在原文的位置，看起來就像把原文直接換成中文（和系統「畫圈搜尋」的翻譯一樣），不用另外框起來。
  */
-data class TextInk(val background: Int, val text: Int, val size: Int = 0) {
+data class TextInk(val background: Int, val text: Int, val size: Int = 0, val vertical: Boolean = false) {
     companion object {
         /** 字和底色至少要有這麼大的對比（WCAG 的對比值），不夠就改用黑字或白字。 */
         private const val MIN_CONTRAST = 3.0

@@ -21,10 +21,12 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.TextInk
+import tw.jptranslator.engine.vision.VerticalText
 
 /**
  * 畫在螢幕上的一塊譯文。座標是整個螢幕的像素座標（和擷取到的畫面相同）。
- * [ink] 是原文的底色和字色：譯文用同樣的底色蓋住原文、用同樣顏色的字寫上去；不知道就用米白底黑字。
+ * [ink] 是原文的樣子：譯文用同樣的底色蓋住原文、用同樣顏色的字寫上去，原文直排的話譯文也直排；
+ * 不知道就用米白底黑字橫排。
  */
 data class OverlayItem(val box: Rect, val text: String, val ink: TextInk? = null)
 
@@ -36,7 +38,17 @@ data class OverlayItem(val box: Rect, val text: String, val ink: TextInk? = null
 @SuppressLint("ViewConstructor")
 class ScreenOverlayView(context: Context) : View(context) {
 
-    private class Laid(val box: Rect, val layout: StaticLayout, val dy: Float, val ink: TextInk?)
+    /** 排好的一塊譯文：橫排用 [layout]（往下移 [dy] 置中），直排用 [vertical]。 */
+    private class Laid(val box: Rect, val layout: StaticLayout?, val dy: Float, val ink: TextInk?, val vertical: Vertical? = null)
+
+    /** 直排：每一格的字和位置（第幾欄、第幾格），整組欄的右上角在 [right]、[top]。 */
+    private class Vertical(
+        val cells: List<String>,
+        val positions: List<Pair<Int, Int>>,
+        val grid: VerticalText.Grid,
+        val right: Float,
+        val top: Float,
+    )
 
     /** 排版結果的快取：按住翻譯時每翻好一塊就會重畫一次，已經排過的不用重排。 */
     private data class FitKey(val text: String, val width: Int, val height: Int, val maxSize: Int)
@@ -58,6 +70,10 @@ class ScreenOverlayView(context: Context) : View(context) {
         // 和一般 App 的內文差不多粗，比粗體自然
         typeface = Typeface.create(Typeface.DEFAULT, 500, false)
     }
+    private val verticalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, 500, false)
+        textAlign = Paint.Align.CENTER
+    }
     private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(225, 22, 35, 61) }
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -76,6 +92,8 @@ class ScreenOverlayView(context: Context) : View(context) {
             // 原文的字有多大：譯文最大就到差不多那麼大（短的譯文不會放得比原文大很多）
             val original = item.ink?.size ?: 0
             val maxSize = if (original > 0) (original * ORIGINAL_SIZE_RATIO).toInt() else (MAX_SIZE_DP * dpScale).toInt()
+            // 原文直排（漫畫的對話框）：譯文也直排，由右往左
+            if (item.ink?.vertical == true) return@map layVertical(item, pad.toFloat(), maxSize.toFloat())
             val key = FitKey(item.text, w, item.box.height(), maxSize)
             val layout = fitted[key] ?: fit(item.text, w, item.box.height(), maxSize.toFloat())
             next[key] = layout
@@ -83,6 +101,19 @@ class ScreenOverlayView(context: Context) : View(context) {
         }
         fitted = next
         invalidate()
+    }
+
+    private fun layVertical(item: OverlayItem, pad: Float, maxSize: Float): Laid {
+        val cells = VerticalText.cells(item.text)
+        val w = (item.box.width() - pad * 2).coerceAtLeast(8f)
+        val h = (item.box.height() - pad * 2).coerceAtLeast(8f)
+        val grid = VerticalText.fit(cells, w, h, 7f * dpScale, maxSize)
+        val positions = VerticalText.positions(cells, grid.rows)
+        // 整組欄在框裡左右置中；最長的那一欄上下置中
+        val longest = (positions.maxOfOrNull { it.second } ?: 0) + 1
+        val right = item.box.left + pad + (w + grid.width) / 2f
+        val top = item.box.top + pad + ((h - longest * grid.advance) / 2f).coerceAtLeast(0f)
+        return Laid(item.box, null, 0f, item.ink, Vertical(cells, positions, grid, right, top))
     }
 
     /** 找出放得進框裡、又不超過 [maxSize] 的最大字級。 */
@@ -127,12 +158,21 @@ class ScreenOverlayView(context: Context) : View(context) {
             boxRect.inset(-COVER_PX, -COVER_PX)
             boxPaint.color = l.ink?.background ?: PAPER_DEFAULT
             canvas.drawRoundRect(boxRect, radius, radius, boxPaint)
+            val v = l.vertical
+            if (v != null) {
+                canvas.save()
+                canvas.clipRect(boxRect)
+                drawVertical(canvas, v, l.ink?.text ?: INK_DEFAULT)
+                canvas.restore()
+                continue
+            }
+            val layout = l.layout ?: continue
             // 字的顏色跟著原文；StaticLayout 用建立時的那支筆，畫之前把顏色換掉
-            l.layout.paint.color = l.ink?.text ?: INK_DEFAULT
+            layout.paint.color = l.ink?.text ?: INK_DEFAULT
             canvas.save()
             canvas.clipRect(boxRect)
             canvas.translate(l.box.left + pad, l.box.top + l.dy)
-            l.layout.draw(canvas)
+            layout.draw(canvas)
             canvas.restore()
         }
         canvas.restore()
@@ -148,6 +188,26 @@ class ScreenOverlayView(context: Context) : View(context) {
             val fm = hintPaint.fontMetrics
             canvas.drawText(hint, cx, top + h / 2 - (fm.ascent + fm.descent) / 2, hintPaint)
         }
+    }
+
+    /** 直排：一格一個字，由右往左一欄一欄畫。 */
+    private fun drawVertical(canvas: Canvas, v: Vertical, color: Int) {
+        val g = v.grid
+        verticalPaint.color = color
+        verticalPaint.textSize = g.size
+        val fm = verticalPaint.fontMetrics
+        val lift = (fm.ascent + fm.descent) / 2f
+        for ((i, cell) in v.cells.withIndex()) {
+            val (col, row) = v.positions[i]
+            if (col < 0) continue
+            val cx = v.right - g.size / 2f - col * (g.size + g.gap)
+            val cy = v.top + row * g.advance + g.advance / 2f
+            // 兩位數字併成一格：太寬就壓扁一點
+            val w = verticalPaint.measureText(cell)
+            verticalPaint.textScaleX = if (cell.length > 1 && w > g.size * 0.95f) g.size * 0.95f / w else 1f
+            canvas.drawText(cell, cx, cy - lift, verticalPaint)
+        }
+        verticalPaint.textScaleX = 1f
     }
 
     private companion object {

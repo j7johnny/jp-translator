@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import tw.jptranslator.core.GlossaryStore
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
@@ -113,7 +114,8 @@ class AppGraph(val app: Application) {
         budget = { LlmBudget.forDevice(totalMemBytes, settings.current.llmKeepLoaded) },
     )
     val cloud = CloudService()
-    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC)
+    val glossary = GlossaryStore(app)
+    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC) { glossary.activeTerms() }
     val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
     val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr())
     val speech = SpeechPipeline(app.assets, asr)

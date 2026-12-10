@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -65,6 +66,7 @@ import tw.jptranslator.engine.vision.ScreenSettle
 import tw.jptranslator.engine.vision.ScreenTapSession
 import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.engine.vision.TextInk
+import tw.jptranslator.engine.vision.VerticalText
 import tw.jptranslator.ui.MainActivity
 
 /** 螢幕翻譯服務的狀態，給 App 內的「螢幕」分頁顯示。 */
@@ -283,6 +285,15 @@ class ScreenTranslateService : LifecycleService() {
 
         lifecycleScope.launch {
             g.settings.state.map { it.screenMode }.distinctUntilChanged().collect { applyMode(it) }
+        }
+        // 名詞表改了：螢幕上的譯文都用新的名詞表重翻
+        lifecycleScope.launch {
+            g.glossary.version.drop(1).collect {
+                tr.reset()
+                endHold()
+                stopTap()
+                restartLive()
+            }
         }
         // 浮動按鈕的大小、靠邊的方式、底座：設定一改就套用
         lifecycleScope.launch {
@@ -1005,7 +1016,8 @@ class ScreenTranslateService : LifecycleService() {
         }
         val inner = Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top)
         val lines = block.lineBoxes.map { Box(it.left, it.top, it.right, it.bottom) }
-        TextInk.sample(px, region.width, inner)?.copy(size = TextInk.glyphSize(lines, box))
+        TextInk.sample(px, region.width, inner)
+            ?.copy(size = TextInk.glyphSize(lines, box), vertical = VerticalText.isVertical(lines, box))
     }.getOrNull()
 
     private fun bubbleBox(): Box? =

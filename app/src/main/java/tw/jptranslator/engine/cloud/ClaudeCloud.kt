@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.Term
 import tw.jptranslator.engine.translate.Prompts
 import tw.jptranslator.engine.translate.Purpose
 import java.time.Duration
@@ -70,6 +71,7 @@ class ClaudeCloud {
         to: Lang,
         context: List<ContextLine>,
         purpose: Purpose,
+        terms: List<Term> = emptyList(),
         onText: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val params = MessageCreateParams.builder()
@@ -78,7 +80,7 @@ class ClaudeCloud {
             .system(Prompts.CLOUD_SYSTEM)
             // 翻譯是簡單、講求速度的工作：用最低的思考強度
             .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
-            .addUserMessage(Prompts.cloudUser(text, from, to, context, purpose))
+            .addUserMessage(Prompts.cloudUser(text, from, to, context, purpose, terms))
             .withFallback(model)
             .build()
 

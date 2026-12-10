@@ -96,6 +96,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 if (reason != null) _ui.update { it.copy(message = "PP-OCR 這次不能用，改用內建的 ML Kit（$reason）。可以到「設定 → 文字辨識」再試一次") }
             }
         }
+        // 名詞表改了：畫面上的譯文都用新的名詞表重翻
+        viewModelScope.launch {
+            g.glossary.version.drop(1).collect { blocks.reset() }
+        }
         // 「即時／按住」也可能是在螢幕翻譯的浮動按鈕上切換的，所以用觀察的，不只看這一頁的按鈕
         viewModelScope.launch {
             g.settings.state.map { it.holdToTranslate }.distinctUntilChanged().drop(1).collect { onHoldModeChanged() }

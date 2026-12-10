@@ -7,6 +7,8 @@ import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.EngineMode
+import tw.jptranslator.core.Glossaries
+import tw.jptranslator.core.Term
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
@@ -47,14 +49,21 @@ class TranslationService(
     private val llm: LocalLlm,
     private val cloud: CloudService,
     private val openCC: OpenCC,
+    /** 名詞表：開著的名詞表裡的詞（角色名、地名的固定翻法）。 */
+    private val glossary: () -> List<Term> = { emptyList() },
 ) {
     /** 相機與螢幕翻譯會反覆看到同樣的文字，翻過的直接拿快取。 */
     private val cache = LruCache<String, Translation>(500)
 
-    fun cached(text: String, from: Lang, to: Lang, useCase: UseCase = UseCase.CAMERA): Translation? = cache.get(key(text, from, to, useCase))
+    fun cached(text: String, from: Lang, to: Lang, useCase: UseCase = UseCase.CAMERA): Translation? =
+        cache.get(key(text, from, to, useCase, Glossaries.relevant(glossary(), text.trim(), from)))
 
-    /** 快取分用途存：相機和螢幕可能用不同的模型，譯文不一樣。 */
-    private fun key(text: String, from: Lang, to: Lang, useCase: UseCase) = "${useCase.name}|${from.code}>${to.code}:${text.trim()}"
+    /**
+     * 快取分用途存：相機和螢幕可能用不同的模型，譯文不一樣。
+     * 也帶著這句用到的名詞表的詞：名詞表改了，用到那些詞的句子要重翻。
+     */
+    private fun key(text: String, from: Lang, to: Lang, useCase: UseCase, terms: List<Term>) =
+        "${useCase.name}|${from.code}>${to.code}|${Glossaries.signature(terms)}:${text.trim()}"
 
     /**
      * [useCase] 要用的本地翻譯模型（必須已下載）：指定的，或照那種用法的偏好自動挑的。
@@ -156,7 +165,9 @@ class TranslationService(
     ): Translation {
         val input = text.trim()
         if (input.isEmpty()) throw TranslateException("沒有要翻譯的文字")
-        if (useCache) cached(input, from, to, useCase)?.let { return it }
+        // 這句用得到的名詞表的詞
+        val terms = Glossaries.relevant(glossary(), input, from)
+        if (useCache) cache.get(key(input, from, to, useCase, terms))?.let { return it }
 
         val s = settings.current
         val pick = if (s.engineMode == EngineMode.CLOUD_ONLY) null else pickLocal(useCase, from)
@@ -193,13 +204,13 @@ class TranslationService(
         for (useLocal in order) {
             try {
                 val result = if (useLocal) {
-                    translateLocal(local!!, input, from, to, contextLines, purpose, onPartial)
+                    translateLocal(local!!, input, from, to, contextLines, purpose, terms, onPartial)
                 } else {
-                    translateCloud(input, from, to, contextLines, purpose, onPartial)
+                    translateCloud(input, from, to, contextLines, purpose, terms, onPartial)
                 }
                 if (result.text.isNotBlank()) {
                     // 借用的模型翻的不記：最適合的模型載好之後，同樣的字要用它重翻
-                    if (useCache && !(useLocal && pick?.standIn == true)) cache.put(key(input, from, to, useCase), result)
+                    if (useCache && !(useLocal && pick?.standIn == true)) cache.put(key(input, from, to, useCase, terms), result)
                     return result
                 }
             } catch (e: CancellationException) {
@@ -227,25 +238,30 @@ class TranslationService(
         to: Lang,
         contextLines: List<ContextLine>,
         purpose: Purpose,
+        terms: List<Term>,
         onPartial: (String) -> Unit,
     ): Translation {
         val ctx = contextLines.takeLast(3)
+        // 名詞表：看得懂的模型放進提示；看不懂的先把原文裡的詞換成譯文（譯文多半會照抄）
+        val withTerms = if (terms.isEmpty() || Prompts.takesGlossary(spec.promptStyle)) text else Glossaries.substitute(text, terms)
+        val promptTerms = if (Prompts.takesGlossary(spec.promptStyle)) terms else emptyList()
         // 本地模型多半看不懂台灣用語（實測「便利商店」會被翻成「便利な店舗」），先換成大陸說法
-        val input = if (from == Lang.ZH) TaiwanTerms.toMainland(text) else text
+        val input = if (from == Lang.ZH) TaiwanTerms.toMainland(withTerms) else withTerms
         // 譯文長度大約和原文相當；留足空間但避免小模型停不下來
         val maxTokens = (text.length * 3 + 48).coerceIn(64, 768)
         val raw = llm.generate(
             model = llmModel(spec),
             sampling = spec.sampling,
             maxTokens = maxTokens,
-            onText = { partial -> onPartial(finish(partial, to)) },
+            onText = { partial -> onPartial(Glossaries.enforce(finish(partial, to), terms)) },
             // 已經翻完一段又開始寫說明時就停
             stop = Prompts::localStop,
         ) { template ->
             // 輪到這一句時才組提示（在翻譯執行緒上，用當時載入的模型的 chat template）
-            Prompts.localPrompt(spec.promptStyle, input, from, to, ctx, purpose) { system, user -> template(system, user) }
+            Prompts.localPrompt(spec.promptStyle, input, from, to, ctx, purpose, promptTerms) { system, user -> template(system, user) }
         }
-        val out = finish(raw, to)
+        // 小模型有時把人名照抄成原文：換成名詞表的譯文
+        val out = Glossaries.enforce(finish(raw, to), terms)
         if (out.isBlank()) throw TranslateException("本地模型沒有產生譯文")
         return Translation(out, "本地・${spec.name}", local = true)
     }
@@ -277,17 +293,18 @@ class TranslationService(
         to: Lang,
         contextLines: List<ContextLine>,
         purpose: Purpose,
+        terms: List<Term>,
         onPartial: (String) -> Unit,
     ): Translation {
         val cfg = settings.current.cloudConfig()
         val raw = try {
-            cloud.translate(cfg, text, from, to, contextLines.takeLast(4), purpose) { partial ->
-                onPartial(finish(partial, to))
+            cloud.translate(cfg, text, from, to, contextLines.takeLast(4), purpose, terms) { partial ->
+                onPartial(Glossaries.enforce(finish(partial, to), terms))
             }
         } catch (e: CloudException) {
             throw TranslateException(e.message ?: "雲端翻譯失敗")
         }
-        return Translation(finish(raw, to), "雲端・${cfg.label}", local = false)
+        return Translation(Glossaries.enforce(finish(raw, to), terms), "雲端・${cfg.label}", local = false)
     }
 
     companion object {

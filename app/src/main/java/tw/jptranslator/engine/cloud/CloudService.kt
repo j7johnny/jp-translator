@@ -3,6 +3,7 @@ package tw.jptranslator.engine.cloud
 import tw.jptranslator.core.ApiStyle
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.Term
 import tw.jptranslator.engine.translate.Purpose
 
 /**
@@ -20,12 +21,13 @@ class CloudService(
         to: Lang,
         context: List<ContextLine>,
         purpose: Purpose,
+        terms: List<Term> = emptyList(),
         onText: (String) -> Unit,
     ): String {
         check(cfg)
         return when (cfg.provider.style) {
-            ApiStyle.ANTHROPIC -> claude.translate(cfg.apiKey, cfg.model, text, from, to, context, purpose, onText)
-            ApiStyle.OPENAI_COMPATIBLE -> compat.translate(cfg, text, from, to, context, purpose, onText)
+            ApiStyle.ANTHROPIC -> claude.translate(cfg.apiKey, cfg.model, text, from, to, context, purpose, terms, onText)
+            ApiStyle.OPENAI_COMPATIBLE -> compat.translate(cfg, text, from, to, context, purpose, terms, onText)
         }
     }
 

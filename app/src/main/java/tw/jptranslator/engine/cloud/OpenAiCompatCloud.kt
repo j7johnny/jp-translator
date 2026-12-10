@@ -24,6 +24,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.Term
 import tw.jptranslator.engine.translate.Prompts
 import tw.jptranslator.engine.translate.Purpose
 import java.io.IOException
@@ -49,13 +50,14 @@ class OpenAiCompatCloud(
         to: Lang,
         context: List<ContextLine>,
         purpose: Purpose,
+        terms: List<Term> = emptyList(),
         onText: (String) -> Unit,
     ): String {
         val body = buildJsonObject {
             put("model", cfg.model)
             putJsonArray("messages") {
                 addJsonObject { put("role", "system"); put("content", Prompts.CLOUD_SYSTEM) }
-                addJsonObject { put("role", "user"); put("content", Prompts.cloudUser(text, from, to, context, purpose)) }
+                addJsonObject { put("role", "user"); put("content", Prompts.cloudUser(text, from, to, context, purpose, terms)) }
             }
             put(cfg.provider.maxTokensField, 4000)
             put("stream", true)

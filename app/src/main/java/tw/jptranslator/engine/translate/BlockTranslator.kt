@@ -167,6 +167,13 @@ class BlockTranslator(
         wanted.update { Request(emptyList(), it.epoch + 1) }
     }
 
+    /** 名詞表改了：之前的譯文都重翻。 */
+    fun reset() {
+        failed.clear()
+        _translations.value = emptyMap()
+        wanted.update { Request(emptyList(), it.epoch + 1) }
+    }
+
     /** 失敗過的文字再試一次。 */
     fun retryFailed() {
         failed.clear()

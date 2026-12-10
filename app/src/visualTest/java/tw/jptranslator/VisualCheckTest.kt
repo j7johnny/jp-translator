@@ -702,6 +702,86 @@ class VisualCheckTest(private val dark: Boolean) {
         File(out, "9-translation-look.png").outputStream().use { outBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    /** 漫畫的直排對話框：左邊是原本的樣子，右邊是譯文也直排蓋上去（按住翻譯的樣子）。 */
+    @Test
+    fun mangaVerticalTranslation() {
+        if (dark) return
+        val ctx = rule.activity
+        val w = 1080
+        val h = 1300
+        val page = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(page)
+        // 網點背景、粗框的格子，像漫畫的一頁
+        c.drawColor(Color.rgb(250, 250, 250))
+        val dots = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(190, 190, 190) }
+        for (y in 0 until h step 14) for (x in (if (y / 14 % 2 == 0) 0 else 7) until w step 14) c.drawCircle(x.toFloat(), y.toFloat(), 2.2f, dots)
+        val frame = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 8f; color = Color.BLACK }
+        c.drawRect(20f, 20f, 1060f, 640f, frame)
+        c.drawRect(20f, 660f, 520f, 1280f, frame)
+        c.drawRect(540f, 660f, 1060f, 1280f, frame)
+        val bubbleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val bubbleLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.BLACK }
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(15, 15, 15); textAlign = Paint.Align.CENTER }
+        class Found(val box: Rect, val lines: List<Rect>, val translation: String)
+        val found = ArrayList<Found>()
+        /** 一個對話框：直排的欄由右往左寫。 */
+        fun bubble(cx: Float, cy: Float, rx: Float, ry: Float, columns: List<String>, size: Float, translation: String) {
+            c.drawOval(cx - rx, cy - ry, cx + rx, cy + ry, bubbleFill)
+            c.drawOval(cx - rx, cy - ry, cx + rx, cy + ry, bubbleLine)
+            text.textSize = size
+            val gap = size * 0.35f
+            val total = columns.size * size + (columns.size - 1) * gap
+            val longest = columns.maxOf { it.length }
+            val top = cy - longest * size * 1.05f / 2f
+            val lines = ArrayList<Rect>()
+            columns.forEachIndexed { i, col ->
+                val x = cx + total / 2f - size / 2f - i * (size + gap)
+                col.forEachIndexed { j, ch ->
+                    val y = top + j * size * 1.05f + size * 0.88f
+                    c.drawText(tw.jptranslator.engine.vision.VerticalText.vertical(ch.toString()), x, y, text)
+                }
+                // 文字辨識找到的一欄：比字大一點點
+                lines += Rect((x - size / 2f - 4).toInt(), (top - 4).toInt(), (x + size / 2f + 4).toInt(), (top + col.length * size * 1.05f + 4).toInt())
+            }
+            val all = Rect(lines[0]).apply { lines.forEach { union(it) } }
+            found += Found(all, lines, translation)
+        }
+        bubble(300f, 300f, 170f, 230f, listOf("明日の朝", "駅で待ち", "合わせね！"), 44f, "明天早上在車站碰面喔！")
+        bubble(800f, 260f, 150f, 190f, listOf("本当に？", "嘘でしょ…"), 48f, "真的嗎？騙人的吧…")
+        bubble(270f, 960f, 190f, 250f, listOf("この先は", "危ないから", "気をつけて", "行くんだぞ"), 40f, "前面很危險，要小心走喔。")
+        bubble(800f, 960f, 150f, 200f, listOf("９時に", "来てね"), 52f, "9點來喔")
+
+        fun Rect.toBox() = tw.jptranslator.engine.vision.Box(left, top, right, bottom)
+        val items = found.map { f ->
+            val box = f.box.toBox()
+            val region = box.inflate(6).clip(w, h)
+            val px = IntArray(region.width * region.height)
+            page.getPixels(px, 0, region.width, region.left, region.top, region.width, region.height)
+            val lines = f.lines.map { it.toBox() }
+            val ink = tw.jptranslator.engine.vision.TextInk.sample(
+                px, region.width,
+                tw.jptranslator.engine.vision.Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top),
+            )?.copy(
+                size = tw.jptranslator.engine.vision.TextInk.glyphSize(lines, box),
+                vertical = tw.jptranslator.engine.vision.VerticalText.isVertical(lines, box),
+            )
+            tw.jptranslator.service.OverlayItem(f.box, f.translation, ink)
+        }
+        val out = Bitmap.createBitmap(w * 2 + 30, h, Bitmap.Config.ARGB_8888)
+        val o = Canvas(out)
+        o.drawColor(Color.rgb(128, 128, 128))
+        o.drawBitmap(page, 0f, 0f, null)
+        val view = tw.jptranslator.service.ScreenOverlayView(ctx)
+        view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        view.layout(0, 0, w, h)
+        view.setContent(page, items)
+        o.save()
+        o.translate(w + 30f, 0f)
+        view.draw(o)
+        o.restore()
+        File(out.let { this.out }, "9b-manga-vertical.png").outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     companion object {
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "dark={0}")

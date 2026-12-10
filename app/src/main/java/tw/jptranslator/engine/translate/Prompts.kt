@@ -2,6 +2,7 @@ package tw.jptranslator.engine.translate
 
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.Term
 import tw.jptranslator.models.PromptStyle
 
 /** 翻譯的用途：影響提示裡的補充說明。 */
@@ -23,6 +24,8 @@ object Prompts {
         The text usually comes from speech recognition, so it may have misheard words, homophone mistakes or no punctuation. Translate the most plausible intended meaning. Even if the input is fragmentary or already in the target language, give your best translation; never refuse, never ask a question back.
 
         Earlier lines of the conversation may be included for context only. Do not translate them.
+
+        A glossary of names and terms may be included. When a listed term appears, always use the given translation.
     """.trimIndent()
 
     private fun purposeNote(purpose: Purpose): String = when (purpose) {
@@ -32,12 +35,17 @@ object Prompts {
         Purpose.SCREEN -> "This text was read from the traveler's phone screen (an app, a game, a web page or a comic). It is one block of on-screen text; translate it naturally and concisely.\n\n"
     }
 
-    fun cloudUser(text: String, from: Lang, to: Lang, context: List<ContextLine>, purpose: Purpose): String {
+    fun cloudUser(text: String, from: Lang, to: Lang, context: List<ContextLine>, purpose: Purpose, terms: List<Term> = emptyList()): String {
         val sb = StringBuilder()
         if (context.isNotEmpty()) {
             sb.append("<context>\n")
             for (c in context) sb.append("[${c.from.label}] ${c.source}\n→ ${c.translation}\n")
             sb.append("</context>\n\n")
+        }
+        if (terms.isNotEmpty()) {
+            sb.append("<glossary>\n")
+            for (t in terms) sb.append(t.source).append(" → ").append(t.target).append(if (t.note.isNotBlank()) " (${t.note})" else "").append('\n')
+            sb.append("</glossary>\n\n")
         }
         sb.append(purposeNote(purpose))
         sb.append("Translate from ${from.english} to ${to.english}:\n<text>\n$text\n</text>")
@@ -47,7 +55,7 @@ object Prompts {
     // ── 本地一般聊天模型（Qwen 等）────────────────────────────────
     // 實測（Qwen3.5 2B）：中文指示時小模型常把日文原文照抄回來；英文指示 + 使用者訊息只放原文，翻譯最穩定。
     // 上下文與用途說明放在系統提示裡，使用者訊息只有要翻的文字。
-    fun localChatSystem(from: Lang, to: Lang, context: List<ContextLine>, purpose: Purpose): String {
+    fun localChatSystem(from: Lang, to: Lang, context: List<ContextLine>, purpose: Purpose, terms: List<Term> = emptyList()): String {
         val sb = StringBuilder()
         if (to == Lang.ZH) {
             sb.append(
@@ -72,6 +80,10 @@ object Prompts {
             Purpose.SCREEN -> sb.append(" The text was read from a phone screen (app, game, web page or comic); translate it naturally and concisely.")
             Purpose.CONVERSATION -> {}
         }
+        if (terms.isNotEmpty()) {
+            sb.append("\n\nAlways translate these names and terms exactly as given:\n")
+            for (t in terms) sb.append(t.source).append(" → ").append(t.target).append(if (t.note.isNotBlank()) " (${t.note})" else "").append('\n')
+        }
         if (context.isNotEmpty()) {
             sb.append("\n\nEarlier in the conversation (for context only, do not translate):\n")
             for (c in context) sb.append("${c.source} → ${c.translation}\n")
@@ -79,10 +91,12 @@ object Prompts {
         return sb.toString().trimEnd()
     }
 
-    // ── 騰訊 HY-MT1.5 / Hy-MT3（官方提示格式）──────────────────────
-    fun hyMt(text: String, to: Lang, context: List<ContextLine>): String {
+    // ── 騰訊 HY-MT1.5 / Hy-MT3（官方提示格式；名詞表用官方的「術語干預」格式放在最前面）──────
+    fun hyMt(text: String, to: Lang, context: List<ContextLine>, terms: List<Term> = emptyList()): String {
         val target = if (to == Lang.ZH) "繁体中文" else "日语"
-        return if (context.isEmpty()) {
+        val glossary = if (terms.isEmpty()) "" else
+            "参考下面的翻译：\n" + terms.joinToString("\n") { "${it.source} 翻译成 ${it.target}" } + "\n\n"
+        return glossary + if (context.isEmpty()) {
             "将以下文本翻译为$target，注意只需要输出翻译后的结果，不要额外解释：\n\n$text"
         } else {
             val ctx = context.joinToString("\n") { it.source }
@@ -94,8 +108,8 @@ object Prompts {
      * Hy-MT3 的對話格式。它的 chat template 會被 llama.cpp 誤認成 HunyuanVL（順序相反），
      * 所以直接照官方 template 組出來；add_bos=false，BOS 寫在字串裡。
      */
-    fun hyMt3(text: String, to: Lang, context: List<ContextLine>): String =
-        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>${hyMt(text, to, context)}<｜hy_Assistant｜>"
+    fun hyMt3(text: String, to: Lang, context: List<ContextLine>, terms: List<Term> = emptyList()): String =
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>${hyMt(text, to, context, terms)}<｜hy_Assistant｜>"
 
     // ── PLaMo 3 Translate（PFML3 格式，照 GGUF 內建 template）──────────
     private fun plamoLang(l: Lang) = if (l == Lang.JA) "ja" else "zh-hant"
@@ -128,12 +142,14 @@ object Prompts {
         "你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，并联系上下文正确使用人称代词，" +
             "注意不要混淆使役态和被动态的主语和宾语，不要擅自添加原文中没有的特殊符号，也不要擅自增加或减少换行。"
 
-    /** 術語表留空；前幾句的譯文放在「历史翻译」讓它接著上下文翻。 */
-    fun galTranslUser(text: String, context: List<ContextLine>): String {
+    /** 名詞表放進它的「术语表」；前幾句的譯文放在「历史翻译」讓它接著上下文翻。 */
+    fun galTranslUser(text: String, context: List<ContextLine>, terms: List<Term> = emptyList()): String {
         val sb = StringBuilder()
         val history = context.filter { it.from == Lang.JA }.joinToString("\n") { it.translation }
         if (history.isNotEmpty()) sb.append("历史翻译：").append(history).append('\n')
-        sb.append("参考以下术语表（可为空，格式为src->dst #备注）：\n\n")
+        sb.append("参考以下术语表（可为空，格式为src->dst #备注）：\n")
+        for (t in terms) sb.append(t.source).append("->").append(t.target).append(if (t.note.isNotBlank()) " #${t.note}" else "").append('\n')
+        sb.append('\n')
         sb.append("根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文：\n").append(text)
         return sb.toString()
     }
@@ -149,18 +165,27 @@ object Prompts {
         to: Lang,
         context: List<ContextLine>,
         purpose: Purpose,
+        terms: List<Term> = emptyList(),
         template: (system: String?, user: String) -> String?,
     ): String = when (style) {
-        PromptStyle.HY_MT -> hyMt(text, to, context).let { template(null, it) ?: it }
-        PromptStyle.HY_MT3 -> hyMt3(text, to, context)
+        PromptStyle.HY_MT -> hyMt(text, to, context, terms).let { template(null, it) ?: it }
+        PromptStyle.HY_MT3 -> hyMt3(text, to, context, terms)
         PromptStyle.TRANSLATE_GEMMA -> translateGemma(text, from, to)
         PromptStyle.PLAMO -> plamo(text, from, to, context)
         PromptStyle.INDEX_TRANSLATE -> indexTranslate(text, to)
-        PromptStyle.GALTRANSL -> galTranslUser(text, context).let { template(GALTRANSL_SYSTEM, it) ?: chatMl(GALTRANSL_SYSTEM, it) }
+        PromptStyle.GALTRANSL -> galTranslUser(text, context, terms).let { template(GALTRANSL_SYSTEM, it) ?: chatMl(GALTRANSL_SYSTEM, it) }
         PromptStyle.CHAT -> {
-            val system = localChatSystem(from, to, context, purpose)
+            val system = localChatSystem(from, to, context, purpose, terms)
             template(system, text) ?: chatMl(system, text)
         }
+    }
+
+    /**
+     * 這種提示格式能不能直接帶名詞表。不能的（TranslateGemma、PLaMo、Index-Translate）改成先把原文裡的詞換成譯文再翻。
+     */
+    fun takesGlossary(style: PromptStyle): Boolean = when (style) {
+        PromptStyle.HY_MT, PromptStyle.HY_MT3, PromptStyle.GALTRANSL, PromptStyle.CHAT -> true
+        PromptStyle.TRANSLATE_GEMMA, PromptStyle.PLAMO, PromptStyle.INDEX_TRANSLATE -> false
     }
 
     /** 什麼時候算翻完：空一行之後多半是說明或下一段，提早停下來。 */

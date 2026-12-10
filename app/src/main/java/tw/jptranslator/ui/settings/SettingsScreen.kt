@@ -120,6 +120,8 @@ fun SettingsScreen() {
             }
         }
 
+        item { GlossarySection() }
+
         item {
             Section("語音") {
                 SwitchRow("自動念出日文譯文", s.autoSpeak, "說中文後，自動把日文翻譯念給對方聽") { v ->
