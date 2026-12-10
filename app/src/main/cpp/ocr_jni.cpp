@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -108,8 +109,7 @@ Java_tw_jptranslator_engine_ocr_OrtNative_nativeVersion(JNIEnv* env, jobject) {
 }
 
 // 載入模型。失敗丟 IllegalStateException。
-JNIEXPORT jlong JNICALL
-Java_tw_jptranslator_engine_ocr_OrtNative_nativeCreate(JNIEnv* env, jobject, jstring jpath, jint threads) {
+static jlong createImpl(JNIEnv* env, jstring jpath, jint threads) {
     if (!ensureApi(env)) return 0;
     const char* path = env->GetStringUTFChars(jpath, nullptr);
     if (path == nullptr) return 0;
@@ -147,9 +147,8 @@ Java_tw_jptranslator_engine_ocr_OrtNative_nativeClose(JNIEnv*, jobject, jlong ha
 // argmax = false：回傳整個輸出。
 // argmax = true ：對最後一維取最大值，回傳「位置、機率」兩兩一組（文字辨識的輸出有一萬多類，
 //                 整個搬回 Java 太大也太慢）；這時 outShape 是去掉最後一維之後的形狀。
-JNIEXPORT jfloatArray JNICALL
-Java_tw_jptranslator_engine_ocr_OrtNative_nativeRun(JNIEnv* env, jobject, jlong handle, jfloatArray jinput,
-                                                    jlongArray jshape, jlongArray joutShape, jboolean argmax) {
+static jfloatArray runImpl(JNIEnv* env, jlong handle, jfloatArray jinput, jlongArray jshape, jlongArray joutShape,
+                           jboolean argmax) {
     if (!ensureApi(env)) return nullptr;
     Session* s = reinterpret_cast<Session*>(handle);
     if (s == nullptr || s->session == nullptr) {
@@ -269,6 +268,33 @@ Java_tw_jptranslator_engine_ocr_OrtNative_nativeRun(JNIEnv* env, jobject, jlong 
     if (info != nullptr) g_api->ReleaseTensorTypeAndShapeInfo(info);
     g_api->ReleaseValue(out);
     return result;
+}
+
+// ── JNI 進入點：C++ 例外（例如配置不到記憶體）不能穿過 JNI，不然整個 App 會被關掉；這裡攔下來改丟 Java 例外 ──
+
+JNIEXPORT jlong JNICALL
+Java_tw_jptranslator_engine_ocr_OrtNative_nativeCreate(JNIEnv* env, jobject, jstring jpath, jint threads) {
+    try {
+        return createImpl(env, jpath, threads);
+    } catch (const std::exception& e) {
+        throwJava(env, std::string("native error: ") + e.what());
+    } catch (...) {
+        throwJava(env, "native error");
+    }
+    return 0;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_tw_jptranslator_engine_ocr_OrtNative_nativeRun(JNIEnv* env, jobject, jlong handle, jfloatArray jinput,
+                                                    jlongArray jshape, jlongArray joutShape, jboolean argmax) {
+    try {
+        return runImpl(env, handle, jinput, jshape, joutShape, argmax);
+    } catch (const std::exception& e) {
+        throwJava(env, std::string("native error: ") + e.what());
+    } catch (...) {
+        throwJava(env, "native error");
+    }
+    return nullptr;
 }
 
 }  // extern "C"

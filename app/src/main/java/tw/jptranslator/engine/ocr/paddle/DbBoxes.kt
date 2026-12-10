@@ -210,28 +210,54 @@ object DbBoxes {
         return if (count == 0) 0f else (sum / count).toFloat()
     }
 
-    /** 斜的矩形 → 四個角（左上、右上、右下、左下），換回原本影像的座標。 */
-    private fun toBox(r: Rect, scaleX: Float, scaleY: Float, imageWidth: Int, imageHeight: Int, score: Float): TextBox {
-        val hw = r.w / 2
-        val hh = r.h / 2
-        val vx = -r.uy
-        val vy = r.ux
-        val cx = floatArrayOf(
-            r.cx - hw * r.ux - hh * vx, r.cx + hw * r.ux - hh * vx,
-            r.cx + hw * r.ux + hh * vx, r.cx - hw * r.ux + hh * vx,
-        )
-        val cy = floatArrayOf(
-            r.cy - hw * r.uy - hh * vy, r.cy + hw * r.uy - hh * vy,
-            r.cy + hw * r.uy + hh * vy, r.cy - hw * r.uy + hh * vy,
-        )
-        // 和 PaddleOCR 一樣的排法：先照 x 排，左邊兩個點上面的是左上、下面的是左下；右邊兩個同理
-        val byX = (0..3).sortedBy { cx[it] }
-        val (tl, bl) = if (cy[byX[0]] <= cy[byX[1]]) byX[0] to byX[1] else byX[1] to byX[0]
-        val (tr, br) = if (cy[byX[2]] <= cy[byX[3]]) byX[2] to byX[3] else byX[3] to byX[2]
-        val idx = intArrayOf(tl, tr, br, bl)
+    /**
+     * 斜的矩形 → 四個角（左上、右上、右下、左下），換回原本影像的座標。
+     *
+     * 哪個角是「左上」看長邊的方向決定，不是單純照座標排：
+     * - 長邊比較橫：橫排的一行，從左端的上面那個角排起；
+     * - 長邊比較直：直排的一欄，從上端的左邊那個角排起。
+     * PaddleOCR 原本是照 x 座標排，直排的欄只要歪個幾度（手拿著拍），最左邊的兩個角就變成欄的「下端」，
+     * 整欄會被當成橫排、而且頭尾顛倒，讀出來是亂的。
+     */
+    internal fun toBox(r: Rect, scaleX: Float, scaleY: Float, imageWidth: Int, imageHeight: Int, score: Float): TextBox {
+        // (lx, ly) 是長邊的方向，len 是長邊、thick 是短邊
+        val alongIsLong = r.w >= r.h
+        var lx = if (alongIsLong) r.ux else -r.uy
+        var ly = if (alongIsLong) r.uy else r.ux
+        val len = max(r.w, r.h)
+        val thick = min(r.w, r.h)
+        val xs: FloatArray
+        val ys: FloatArray
+        if (abs(lx) >= abs(ly)) {
+            // 橫排：長邊朝右，短邊朝下
+            if (lx < 0) { lx = -lx; ly = -ly }
+            val sx = -ly
+            val sy = lx
+            xs = floatArrayOf(
+                r.cx - lx * len / 2 - sx * thick / 2, r.cx + lx * len / 2 - sx * thick / 2,
+                r.cx + lx * len / 2 + sx * thick / 2, r.cx - lx * len / 2 + sx * thick / 2,
+            )
+            ys = floatArrayOf(
+                r.cy - ly * len / 2 - sy * thick / 2, r.cy + ly * len / 2 - sy * thick / 2,
+                r.cy + ly * len / 2 + sy * thick / 2, r.cy - ly * len / 2 + sy * thick / 2,
+            )
+        } else {
+            // 直排：長邊朝下，短邊朝右
+            if (ly < 0) { lx = -lx; ly = -ly }
+            val sx = ly
+            val sy = -lx
+            xs = floatArrayOf(
+                r.cx - lx * len / 2 - sx * thick / 2, r.cx - lx * len / 2 + sx * thick / 2,
+                r.cx + lx * len / 2 + sx * thick / 2, r.cx + lx * len / 2 - sx * thick / 2,
+            )
+            ys = floatArrayOf(
+                r.cy - ly * len / 2 - sy * thick / 2, r.cy - ly * len / 2 + sy * thick / 2,
+                r.cy + ly * len / 2 + sy * thick / 2, r.cy + ly * len / 2 - sy * thick / 2,
+            )
+        }
         return TextBox(
-            FloatArray(4) { (cx[idx[it]] * scaleX).coerceIn(0f, imageWidth.toFloat()) },
-            FloatArray(4) { (cy[idx[it]] * scaleY).coerceIn(0f, imageHeight.toFloat()) },
+            FloatArray(4) { (xs[it] * scaleX).coerceIn(0f, imageWidth.toFloat()) },
+            FloatArray(4) { (ys[it] * scaleY).coerceIn(0f, imageHeight.toFloat()) },
             score,
         )
     }

@@ -233,6 +233,12 @@ class ScreenTranslateService : LifecycleService() {
         lifecycleScope.launch {
             g.settings.state.map { it.holdToTranslate }.distinctUntilChanged().collect { applyMode(it) }
         }
+        // PP-OCR 出了問題、改用內建的：說一聲（不然只有設定頁看得到）
+        lifecycleScope.launch {
+            g.ocr.paddleError.collect { reason ->
+                if (reason != null) Toast.makeText(this@ScreenTranslateService, "螢幕翻譯：PP-OCR 這次不能用，改用內建的 ML Kit（$reason）", Toast.LENGTH_LONG).show()
+            }
+        }
         lifecycleScope.launch {
             ScreenTranslateBus.source.collect { lang ->
                 if (lang != tr.source) {
@@ -494,7 +500,7 @@ class ScreenTranslateService : LifecycleService() {
             try {
                 val blocks = withContext(Dispatchers.Default) {
                     try {
-                        g.ocr.recognize(forOcr, source, g.settings.current.mergeVertical).also { forOcr.recycle() }
+                        g.ocr.recognize(forOcr, source, g.settings.current.mergeVertical, thorough = true).also { forOcr.recycle() }
                     } catch (e: CancellationException) {
                         // 辨識途中放開了按鈕：ML Kit 可能還在讀這張圖，不回收，交給 GC
                         throw e

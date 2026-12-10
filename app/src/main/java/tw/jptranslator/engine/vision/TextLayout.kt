@@ -3,8 +3,8 @@ package tw.jptranslator.engine.vision
 import kotlin.math.max
 import kotlin.math.min
 
-/** 辨識到的一行字（直排時是一欄）。 */
-data class TextLine(val text: String, val box: Box)
+/** 辨識到的一行字（直排時是一欄）。[id] 給呼叫端認回原本是哪一行用，整理的過程不看它。 */
+data class TextLine(val text: String, val box: Box, val id: Int = -1)
 
 /** 辨識到的一塊字：要一起翻譯的一個單位。 */
 data class TextGroup(val lines: List<TextLine>) {
@@ -27,6 +27,8 @@ data class LooseLine(
     val size: Int,
     val dirX: Float = 1f,
     val dirY: Float = 0f,
+    /** 給呼叫端認回原本是哪一行用，會原樣帶到整理後的 [TextLine.id]。 */
+    val id: Int = -1,
 ) {
     /** 沿著走向的長度（橫排才有意義）。 */
     val length: Float
@@ -103,10 +105,10 @@ object TextLayout {
      * - 橫排：上下緊鄰、字差不多大、左右對得上的幾行是同一段（一句話折成好幾行）；
      * - 直排：每一欄先各自一塊，由 [arrange] 把同一個對話框的欄合起來；
      * - 漢字旁邊標讀音的小字（振假名）丟掉，不然會被當成另一句話翻出一堆碎片。
-     * [merge] 關掉時每一行各自一塊，不合併。
+     * [mergeVertical] 只管直排的欄要不要合併成對話框（和 ML Kit 那條路的開關同一個意思）；
+     * 橫排的段落一律會合（ML Kit 自己本來就會分段，這裡是補上同樣的事）。
      */
-    fun arrangeLoose(lines: List<LooseLine>, merge: Boolean = true): List<TextGroup> {
-        if (!merge) return lines.map { TextGroup(listOf(TextLine(it.text, it.box))) }
+    fun arrangeLoose(lines: List<LooseLine>, mergeVertical: Boolean = true): List<TextGroup> {
         val kept = lines.filter { l -> lines.none { isRubyOf(l, it) } }
         val parent = IntArray(kept.size) { it }
         fun find(i: Int): Int {
@@ -126,9 +128,10 @@ object TextLayout {
         }
         val groups = kept.indices.filter { find(it) == it }.map { root ->
             val members = kept.indices.filter { find(it) == root }.map { kept[it] }
-            TextGroup(if (members.any { it.vertical }) members.map { TextLine(it.text, it.box) } else rowOrder(members))
+            // 直排（一欄加上接在下面的「！」）照直排的讀法排好；[arrange] 不合併時不會再排一次
+            TextGroup(if (members.any { it.vertical }) readingOrder(members.map { TextLine(it.text, it.box, it.id) }) else rowOrder(members))
         }
-        return arrange(groups, merge = true)
+        return arrange(groups, mergeVertical)
     }
 
     /** 橫排的讀法：由上到下；同一列（上下大部分重疊）的由左到右。 */
@@ -141,7 +144,7 @@ object TextLayout {
             }
             if (row != null) row += line else rows += mutableListOf(line)
         }
-        return rows.flatMap { row -> row.sortedBy { it.box.left } }.map { TextLine(it.text, it.box) }
+        return rows.flatMap { row -> row.sortedBy { it.box.left } }.map { TextLine(it.text, it.box, it.id) }
     }
 
     /**

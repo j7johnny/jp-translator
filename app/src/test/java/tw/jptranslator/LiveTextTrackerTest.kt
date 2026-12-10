@@ -87,6 +87,60 @@ class LiveTextTrackerTest {
     }
 
     @Test
+    fun neighbouringMenuRowsNeverShareATranslation() {
+        // 菜單上下兩行只差一個字和價錢。第一行有一張沒認到，第二行就在它下面一點點
+        val tracker = LiveTextTracker()
+        val beerM = ScreenText(Box(100, 300, 520, 340), "生ビール 中 550円")
+        val beerL = ScreenText(Box(100, 348, 520, 388), "生ビール 大 750円")
+        tracker.update(listOf(beerM))
+        tracker.update(listOf(beerM))
+        val translations = mapOf("生ビール 中 550円" to "生啤酒 中杯 550 日圓")
+        tracker.update(listOf(beerL)) // 這一張只認到第二行
+        tracker.update(listOf(beerM, beerL))
+        val items = tracker.items()
+        assertEquals(2, items.size)
+        val large = items.single { "生ビール 大 750円" in it.texts }
+        assertEquals(listOf("生ビール 大 750円"), large.texts)
+        assertNull("大杯那一行不能貼中杯的譯文", large.translation(translations))
+        assertEquals(listOf("生ビール 大 750円"), tracker.wanted(translations))
+        // 只有數字不同的兩行也一樣
+        assertEquals(0f, LiveTextTracker.similarity("のぞみ 東京行 3番線", "のぞみ 東京行 8番線"), 0f)
+        assertEquals(0f, LiveTextTracker.similarity("500円", "800円"), 0f)
+    }
+
+    @Test
+    fun blurryFirstReadingIsReplacedOnceTheClearOneKeepsComing() {
+        val tracker = LiveTextTracker()
+        fun at(text: String) = listOf(t(text, 450, 380, 140))
+        // 一開始兩張是糊的，少認了一個字，而且已經翻好了
+        tracker.update(at("各々が学生として自覚を持"))
+        tracker.update(at("各々が学生として自覚を持"))
+        val first = mapOf("各々が学生として自覚を持" to "各自作為學生持有自覺")
+        assertEquals(emptyList<String>(), tracker.wanted(first))
+        // 之後每一張都認成完整的句子
+        tracker.update(at("各々が学生として自覚を持ち"))
+        tracker.update(at("各々が学生として自覚を持ち"))
+        tracker.update(at("各々が学生として自覚を持ち"))
+        assertEquals("還不夠確定，先沿用原本的譯文", emptyList<String>(), tracker.wanted(first))
+        assertEquals("各自作為學生持有自覺", tracker.items().single().translation(first))
+        tracker.update(at("各々が学生として自覚を持ち"))
+        assertEquals("後來的寫法明顯比較常見：改翻它", listOf("各々が学生として自覚を持ち"), tracker.wanted(first))
+        val both = first + ("各々が学生として自覚を持ち" to "每個人都要有身為學生的自覺")
+        assertEquals("每個人都要有身為學生的自覺", tracker.items().single().translation(both))
+        assertEquals(emptyList<String>(), tracker.wanted(both))
+    }
+
+    @Test
+    fun jitterIsFollowedEvenWhenNoTextMatchesExactly() {
+        // 手晃了 60 個點，而且每一塊字都認得有一點不一樣：還是要對得起來（位移用「很像」的字來估）
+        val tracker = LiveTextTracker()
+        tracker.update(listOf(t("健全な精神を育み…", 930, 880, 90), ScreenText(Box(220, 925, 255, 1045), "真面目かよ！")))
+        tracker.update(listOf(t("健全な精神を育み", 990, 850, 90), ScreenText(Box(280, 895, 315, 1015), "真面日かよ！")))
+        assertEquals(2, tracker.items().size)
+        assertTrue(tracker.items().all { it.stable })
+    }
+
+    @Test
     fun sameTextInTwoPlacesStaysTwoBlocks() {
         val tracker = LiveTextTracker()
         val two = listOf(t("そうだね", 100, 100), t("そうだね", 600, 700))

@@ -89,6 +89,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             ScreenTranslateBus.source.collect { setSource(it) }
         }
+        // PP-OCR 出了問題、改用內建的：在畫面上說一聲（不然只有設定頁看得到）
+        viewModelScope.launch {
+            g.ocr.paddleError.collect { reason ->
+                if (reason != null) _ui.update { it.copy(message = "PP-OCR 這次不能用，改用內建的 ML Kit（$reason）。可以到「設定 → 文字辨識」再試一次") }
+            }
+        }
         // 「即時／按住」也可能是在螢幕翻譯的浮動按鈕上切換的，所以用觀察的，不只看這一頁的按鈕
         viewModelScope.launch {
             g.settings.state.map { it.holdToTranslate }.distinctUntilChanged().drop(1).collect { onHoldModeChanged() }
@@ -119,6 +125,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.frozen == null) blocks.want(emptyList())
         _ui.update { it.copy(liveItems = emptyList()) }
     }
+
+    /** 即時模式現在要不要新的一張畫面（上一張還在辨識、或畫面暫停中就不用，省得白抓一張）。 */
+    fun wantsLiveFrame(): Boolean = !liveBusy && _ui.value.frozen == null && !g.settings.current.holdToTranslate
 
     /** 即時模式：隔多久再取下一張畫面（辨識本身的時間另計）。 */
     fun liveIntervalMs(): Long = _ui.value.let { LiveTextTracker.nextIntervalMs(it.liveItems, it.translations) }
@@ -182,7 +191,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         analyzeJob?.cancel()
         analyzeJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                val found = g.ocr.recognize(bitmap, _ui.value.source, g.settings.current.mergeVertical)
+                val found = g.ocr.recognize(bitmap, _ui.value.source, g.settings.current.mergeVertical, thorough = true)
                 // 由上而下、由左而右排好，清單比較好讀
                 val sorted = found.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
                 _ui.update {

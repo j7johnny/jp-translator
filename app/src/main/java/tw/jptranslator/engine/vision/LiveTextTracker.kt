@@ -14,6 +14,10 @@ import kotlin.math.min
  * - 連續看到兩次就送去翻譯（不用一字不差）；
  * - 已經有譯文的，辨識結果稍微變了也繼續用原本的譯文，不重翻；
  * - 偶爾有一張沒看到（晃了一下），譯文多留一輪，不會閃一下不見。
+ *
+ * 要小心的是把「旁邊另一行很像的字」當成同一塊（菜單上只差價錢的兩行），那樣會貼錯譯文。所以：
+ * 位置要很接近（以字的高度為準，不是整行的長度）、數字不同就不算同一塊；
+ * 而且如果後來一直看到的是另一種寫法（一開始那張是糊的），會改翻後來的寫法。
  */
 class LiveTextTracker(
     /** 一次最多排幾塊去翻譯（大的先翻）。 */
@@ -36,6 +40,17 @@ class LiveTextTracker(
 
         val key: String get() = votes.maxByOrNull { it.value }!!.key
         val ordered: List<String> get() = votes.entries.sortedByDescending { it.value }.map { it.key }
+
+        /**
+         * 要不要送去翻譯：最常看到的寫法還沒有譯文，而且——
+         * 別的寫法也都沒有譯文，或者這個寫法已經明顯比有譯文的那個常見（一開始翻到的是糊掉的那張）。
+         */
+        fun needsTranslation(translations: Map<String, String>): Boolean {
+            val top = votes.maxByOrNull { it.value }!!
+            if (top.key in translations) return false
+            val translated = votes.filterKeys { it in translations }.maxOfOrNull { it.value } ?: return true
+            return top.value >= RETRANSLATE_MIN_VOTES && top.value >= translated * 2
+        }
     }
 
     private val tracks = ArrayList<Track>()
@@ -55,13 +70,15 @@ class LiveTextTracker(
         val pairs = ArrayList<Pair>()
         for ((bi, b) in blocks.withIndex()) {
             for ((ti, t) in live.withIndex()) {
-                val sim = t.votes.keys.maxOf { similarity(b.text, it) }
-                if (sim < MIN_SIMILARITY) continue
-                val reach = max(MIN_REACH, max(max(b.box.width, b.box.height), max(t.box.width, t.box.height))).toFloat()
+                // 先比位置（便宜）。基準是字的高度（兩塊裡比較短的那一邊），不是整行的長度：
+                // 用長度當基準的話，上下相鄰的兩行會被當成同一個位置
+                val reach = max(MIN_REACH, min(min(b.box.width, b.box.height), min(t.box.width, t.box.height))).toFloat()
                 val dx = centerX(b.box) - (centerX(t.box) + shiftX)
                 val dy = centerY(b.box) - (centerY(t.box) + shiftY)
                 val off = hypot(dx, dy) / reach
                 if (off > MAX_OFFSET) continue
+                val sim = t.votes.keys.maxOf { similarity(b.text, it) }
+                if (sim < MIN_SIMILARITY) continue
                 pairs += Pair(bi, ti, sim - 0.3f * off)
             }
         }
@@ -109,8 +126,7 @@ class LiveTextTracker(
     @Synchronized
     fun wanted(translations: Map<String, String>, skip: Set<String> = emptySet()): List<String> =
         tracks.asSequence()
-            .filter { it.seen >= 2 && it.missed == 0 }
-            .filter { t -> t.votes.keys.none { it in translations } }
+            .filter { it.seen >= 2 && it.missed == 0 && it.needsTranslation(translations) }
             .sortedByDescending { it.box.area }
             .map { it.key }
             .filter { it !in skip }
@@ -118,18 +134,25 @@ class LiveTextTracker(
             .take(maxWanted)
             .toList()
 
+    /**
+     * 整個畫面移動了多少（手在平移或晃動）：找出「文字很像、而且彼此都只有對方這一個像的」幾組，取位移的中間值。
+     * 找不到就當作沒有移動。
+     */
     private fun estimateShift(blocks: List<ScreenText>, live: List<Track>): kotlin.Pair<Float, Float> {
         if (blocks.isEmpty() || live.isEmpty()) return 0f to 0f
-        val blockCount = blocks.groupingBy { it.text }.eachCount()
-        val trackByText = HashMap<String, MutableList<Track>>()
-        for (t in live) for (text in t.votes.keys) trackByText.getOrPut(text) { ArrayList() } += t
+        // alike[b] = 和第 b 塊很像的 track
+        val alike = blocks.map { b ->
+            if (b.text.length < 2) emptyList() else live.indices.filter { ti -> live[ti].votes.keys.any { similarity(b.text, it) >= SHIFT_SIMILARITY } }
+        }
+        val trackHits = IntArray(live.size)
+        for (list in alike) for (ti in list) trackHits[ti]++
         val xs = ArrayList<Float>()
         val ys = ArrayList<Float>()
-        for (b in blocks) {
-            if (b.text.length < 2 || blockCount[b.text] != 1) continue
-            val t = trackByText[b.text]?.singleOrNull() ?: continue
-            xs += centerX(b.box) - centerX(t.box)
-            ys += centerY(b.box) - centerY(t.box)
+        for ((bi, list) in alike.withIndex()) {
+            val ti = list.singleOrNull() ?: continue
+            if (trackHits[ti] != 1) continue
+            xs += centerX(blocks[bi].box) - centerX(live[ti].box)
+            ys += centerY(blocks[bi].box) - centerY(live[ti].box)
         }
         if (xs.isEmpty()) return 0f to 0f
         xs.sort()
@@ -142,13 +165,21 @@ class LiveTextTracker(
 
     companion object {
         /** 文字至少要這麼像才算同一塊。 */
-        const val MIN_SIMILARITY = 0.6f
+        const val MIN_SIMILARITY = 0.65f
 
-        /** 位置最多可以差多遠（以這塊字比較長的那一邊為單位）。 */
+        /** 位置最多可以差多遠（以這塊字比較短的那一邊，也就是大約一個字的高度為單位；已經扣掉整個畫面的移動）。 */
         private const val MAX_OFFSET = 0.75f
 
         /** 很小的字塊位置比較的基準不要太小，不然稍微晃一下就對不上。 */
         private const val MIN_REACH = 48
+
+        /** 另一種寫法至少要看到幾次，才會取代已經翻好的那一種。 */
+        private const val RETRANSLATE_MIN_VOTES = 3
+
+        private val DIGITS = Regex("[0-9０-９]+")
+
+        /** 估計畫面位移時，文字要這麼像才拿來當參考。 */
+        private const val SHIFT_SIMILARITY = 0.8f
 
         /** 同一塊字最多記幾種寫法。 */
         private const val MAX_READINGS = 5
@@ -173,6 +204,8 @@ class LiveTextTracker(
             if (a == b) return 1f
             val longer = max(a.length, b.length)
             if (longer <= 3 || min(a.length, b.length) == 0) return 0f
+            // 數字不一樣就是不同的東西（550円 和 750円、3番線 和 8番線），就算其他字都相同
+            if (DIGITS.findAll(a).map { it.value }.toList() != DIGITS.findAll(b).map { it.value }.toList()) return 0f
             // 長度差太多不用算
             if (abs(a.length - b.length) > longer * (1 - MIN_SIMILARITY)) return 0f
             var prev = IntArray(b.length + 1) { it }

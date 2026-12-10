@@ -11,6 +11,7 @@ import tw.jptranslator.engine.ocr.paddle.ImageOps
 import tw.jptranslator.engine.ocr.paddle.OcrLine
 import tw.jptranslator.engine.ocr.paddle.OrtModel
 import tw.jptranslator.engine.ocr.paddle.PaddleKeys
+import tw.jptranslator.engine.ocr.paddle.PaddleLayout
 import tw.jptranslator.engine.ocr.paddle.PaddleOcr
 import tw.jptranslator.engine.ocr.paddle.Pixels
 import tw.jptranslator.engine.ocr.paddle.TextBox
@@ -75,6 +76,74 @@ class PaddleOcrTest {
         assertEquals(1, boxes.size)
         assertEquals(100f, boxes[0].width, 4f)
         assertEquals(16f, boxes[0].height, 4f)
+    }
+
+    /** 以 (cx, cy) 為中心、長 [len] 寬 [thick]、長邊和水平夾 [degrees] 度的長條。 */
+    private fun bar(w: Int, h: Int, cx: Float, cy: Float, len: Float, thick: Float, degrees: Double): FloatArray {
+        val a = Math.toRadians(degrees)
+        val ux = cos(a).toFloat()
+        val uy = sin(a).toFloat()
+        return map(w, h) { x, y ->
+            val dx = x - cx
+            val dy = y - cy
+            abs(dx * ux + dy * uy) <= len / 2 && abs(-dx * uy + dy * ux) <= thick / 2
+        }
+    }
+
+    @Test
+    fun tiltedColumnStillStartsAtItsTopEnd() {
+        // 直排的一欄（長 300、寬 40），手拿歪了往兩邊各倒 15 度、30 度。
+        // 以前角點是照 x 座標排的，歪超過 7.6 度就會把欄的下端當成「左邊」，整欄變成橫排而且頭尾顛倒。
+        for (tilt in listOf(-30.0, -15.0, -5.0, 0.0, 5.0, 15.0, 30.0)) {
+            val prob = bar(400, 400, 200f, 200f, 300f, 40f, 90.0 + tilt)
+            val b = DbBoxes.find(prob, 400, 400, 1f, 1f, 400, 400, unclip = 0f).single()
+            assertEquals("歪 $tilt 度：高", 300f, b.height, 6f)
+            assertEquals("歪 $tilt 度：寬", 40f, b.width, 6f)
+            // 前兩個角是上端（左上、右上），後兩個是下端
+            assertTrue("歪 $tilt 度：上端在上面", b.ys[0] < 120 && b.ys[1] < 120 && b.ys[2] > 280 && b.ys[3] > 280)
+            assertTrue("歪 $tilt 度：左上在右上的左邊", b.xs[0] < b.xs[1] && b.xs[3] < b.xs[2])
+        }
+        // 橫排的一行歪 20 度、-20 度：從左端排起
+        for (tilt in listOf(-20.0, 20.0)) {
+            val prob = bar(400, 400, 200f, 200f, 300f, 40f, tilt)
+            val b = DbBoxes.find(prob, 400, 400, 1f, 1f, 400, 400, unclip = 0f).single()
+            assertEquals(300f, b.width, 6f)
+            assertEquals(40f, b.height, 6f)
+            assertTrue("歪 $tilt 度：左端在左邊", b.xs[0] < 100 && b.xs[3] < 100 && b.xs[1] > 300 && b.xs[2] > 300)
+            assertTrue("歪 $tilt 度：上面的角在上面", b.ys[0] < b.ys[3] && b.ys[1] < b.ys[2])
+        }
+    }
+
+    @Test
+    fun tiltedColumnIsCroppedTopToLeft() {
+        // 一欄由上到下從紅變藍、歪了 15 度：裁下來轉正之後，左邊要是紅的、右邊是藍的（不能顛倒）
+        val size = 400
+        val a = Math.toRadians(90.0 + 15.0)
+        val ux = cos(a).toFloat()
+        val uy = sin(a).toFloat()
+        val img = Pixels(size, size, IntArray(size * size) { i ->
+            val dx = i % size + 0.5f - 200
+            val dy = i / size + 0.5f - 200
+            val along = dx * ux + dy * uy // 沿著欄的方向：-150（上端）～150（下端）
+            val across = -dx * uy + dy * ux
+            if (abs(along) <= 150 && abs(across) <= 20) {
+                val t = ((along + 150) / 300 * 255).toInt().coerceIn(0, 255)
+                (0xFF shl 24) or ((255 - t) shl 16) or t
+            } else {
+                0xFFFFFFFF.toInt()
+            }
+        })
+        val prob = bar(size, size, 200f, 200f, 300f, 40f, 90.0 + 15.0)
+        val box = DbBoxes.find(prob, size, size, 1f, 1f, size, size, unclip = 0f).single()
+        assertTrue(box.height >= box.width * 1.5f)
+        val outW = 240
+        val out = FloatArray(3 * 48 * outW)
+        ImageOps.cropNormalized(img, box, vertical = true, w = outW, h = 48, fullWidth = outW, out = out, offset = 0)
+        val plane = 48 * outW
+        fun blue(x: Int) = out[24 * outW + x]
+        fun red(x: Int) = out[2 * plane + 24 * outW + x]
+        assertTrue("左邊（欄的上端）是紅的", red(12) > 0.6f && blue(12) < -0.6f)
+        assertTrue("右邊（欄的下端）是藍的", blue(outW - 13) > 0.6f && red(outW - 13) < -0.6f)
     }
 
     @Test
@@ -204,8 +273,8 @@ class PaddleOcrTest {
         v("真面目かよ", 219, 926, 254, 1048),
     )
 
-    private fun texts(lines: List<LooseLine>, merge: Boolean = true) =
-        TextLayout.arrangeLoose(lines, merge).map { g -> OcrEngine.joinLines(g.lines.map { it.text }) }
+    private fun texts(lines: List<LooseLine>, mergeVertical: Boolean = true) =
+        TextLayout.arrangeLoose(lines, mergeVertical).map { g -> OcrEngine.joinLines(g.lines.map { it.text }) }
 
     @Test
     fun mangaColumnsBecomeOneSentencePerBubble() {
@@ -219,8 +288,11 @@ class PaddleOcrTest {
         // 標題折成兩行：合成一段
         assertTrue(out.toString(), out.any { it.startsWith("污污漫畫") && it.endsWith("NTR~[DL版]") })
         assertEquals(8, out.size)
-        // 關掉合併：一行一塊
-        assertEquals(mangaPage.size, texts(mangaPage, merge = false).size)
+        // 關掉「合併直排對話框」（或來源是中文）：直排的每一欄各自一塊，但橫排折成兩行的標題照樣合成一段
+        val unmerged = texts(mangaPage, mergeVertical = false)
+        assertEquals(mangaPage.size - 1, unmerged.size)
+        assertTrue(unmerged.toString(), "各々が" in unmerged && "学生として" in unmerged)
+        assertTrue(unmerged.toString(), unmerged.any { it.startsWith("污污漫畫") && it.endsWith("NTR~[DL版]") })
     }
 
     @Test
@@ -257,8 +329,13 @@ class PaddleOcrTest {
         val long = LooseLine("付き合った翌日、黒髪の生徒会長が教師に寝取られ", Box(86, 144, 947, 225), false, 36, cos(tilt).toFloat(), sin(tilt).toFloat())
         val second = LooseLine("NTR~[DL版]", Box(84, 184, 211, 226), false, 34, cos(tilt).toFloat(), sin(tilt).toFloat())
         assertEquals(1, texts(listOf(long, second)).size)
-        // 直排的句尾「！」被框成另一塊：接回那一欄
-        assertEquals(listOf("やめろ！"), texts(listOf(v("やめろ", 100, 100, 140, 220), h("！", 104, 224, 136, 256))))
+        // 直排的句尾「！」被框成另一塊：接回那一欄（不管有沒有開「合併直排對話框」，順序都要對）
+        val tail = listOf(h("！", 104, 224, 136, 256), v("やめろ", 100, 100, 140, 220))
+        assertEquals(listOf("やめろ！"), texts(tail))
+        assertEquals(listOf("やめろ！"), texts(tail, mergeVertical = false))
+        // 中文的告示（來源是中文時不合併直排，但段落要合）
+        val zh = listOf(h("前方道路施工中，", 40, 100, 330, 140), h("請改走替代道路。", 40, 142, 330, 182))
+        assertEquals(listOf("前方道路施工中，請改走替代道路。"), texts(zh, mergeVertical = false))
     }
 
     // ── 用真的模型跑（-PocrLab=資料夾）────────────────────────────
@@ -266,7 +343,9 @@ class PaddleOcrTest {
     private val lab: File? = System.getProperty("ocrLab")?.let(::File)?.takeIf { it.isDirectory }
 
     /** 讀 JPEG／PNG。測試編譯時用的是 Android 的類別庫（沒有 javax.imageio），所以繞過編譯期直接叫電腦上 JDK 的。 */
-    private fun loose(l: OcrLine) = with(OcrEngine) { l.toLoose(100000, 100000) }
+    /** 真的辨識結果 → 合併後每一塊的文字（和 App 走同一條路，含「先把歪的畫面轉正」）。 */
+    private fun blocks(lines: List<OcrLine>) =
+        PaddleLayout.arrange(lines).map { b -> OcrEngine.joinLines(b.lines.map { it.text }) }
 
     private fun loadImage(file: File): Pixels {
         val img = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, file)
@@ -310,7 +389,15 @@ class PaddleOcrTest {
                         println("  [%4d,%4d,%4d,%4d] %s %.2f %s".format(l.box.left.toInt(), l.box.top.toInt(), l.box.right.toInt(), l.box.bottom.toInt(), if (l.vertical) "V" else "H", l.confidence, l.text))
                     }
                     if (!file.name.startsWith("clean")) {
-                        println("   合併後：" + texts(lines.map(::loose)).joinToString("｜"))
+                        println("   合併後（歪 %.1f 度）：".format(Math.toDegrees(PaddleLayout.skewRadians(lines).toDouble())) + blocks(lines).joinToString("｜"))
+                    }
+                    if (file.name.startsWith("tilt")) {
+                        // 同一頁漫畫轉了 ±10、±15 度：每一欄要讀對，合併和順序也要對
+                        val merged = blocks(lines)
+                        for (want in listOf("各々が学生として自覚を持ち", "生徒会長話なげ～", "生徒諸君", "真面目かよ")) {
+                            assertTrue("${file.name} 合併後應該有「$want」：$merged", want in merged)
+                        }
+                        assertTrue(merged.toString(), merged.any { it.startsWith("勉学に励みながら") } && merged.any { it.startsWith("健全な精神を育み") })
                     }
                     if (file.name.startsWith("clean")) {
                         val texts = lines.map { it.text }
@@ -319,7 +406,7 @@ class PaddleOcrTest {
                         }
                         assertTrue("體育館", texts.any { "育館" in it })
                         assertTrue(lines.filter { it.text in setOf("各々が", "学生として", "自覚を持ち") }.all { it.vertical })
-                        val blocks = texts(lines.map(::loose))
+                        val blocks = blocks(lines)
                         println("   合併後：" + blocks.joinToString("｜"))
                         for (want in listOf("各々が学生として自覚を持ち", "生徒会長話なげ～", "生徒諸君", "真面目かよ")) {
                             assertTrue("${file.name} 合併後應該有「$want」：$blocks", want in blocks)

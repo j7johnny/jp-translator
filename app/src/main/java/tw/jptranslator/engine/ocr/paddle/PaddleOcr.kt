@@ -29,11 +29,12 @@ class PaddleOcr(
     var lastTiming: Timing? = null
         private set
 
-    fun recognize(image: Pixels, maxSide: Int = DEFAULT_MAX_SIDE): List<OcrLine> {
+    /** [maxLines]：最多讀幾行（大的優先），見 [MAX_LINES]。 */
+    fun recognize(image: Pixels, maxSide: Int = DEFAULT_MAX_SIDE, maxLines: Int = MAX_LINES): List<OcrLine> {
         val t0 = System.nanoTime()
         val boxes = detect(image, maxSide)
         val t1 = System.nanoTime()
-        val lines = read(image, boxes)
+        val lines = read(image, boxes, maxLines)
         lastTiming = Timing((t1 - t0) / 1_000_000, (System.nanoTime() - t1) / 1_000_000, boxes.size)
         return lines
     }
@@ -58,7 +59,7 @@ class PaddleOcr(
 
     // ── 辨識 ────────────────────────────────────────────────────
 
-    fun read(image: Pixels, boxes: List<TextBox>): List<OcrLine> {
+    fun read(image: Pixels, boxes: List<TextBox>, maxLines: Int = MAX_LINES): List<OcrLine> {
         class Item(val box: TextBox, val vertical: Boolean, val ratio: Float)
 
         val items = boxes.mapNotNull { b ->
@@ -71,7 +72,7 @@ class PaddleOcr(
         }
             // 整頁密密麻麻的字（報紙、說明書）會有幾百行，全部讀完要很久：只讀比較大的
             .sortedByDescending { it.box.width * it.box.height }
-            .take(MAX_LINES)
+            .take(maxLines)
             .sortedBy { it.ratio }
 
         val out = ArrayList<OcrLine>(items.size)
@@ -118,8 +119,11 @@ class PaddleOcr(
         private const val REC_BATCH = 8
         private const val REC_MIN_CONFIDENCE = 0.5f
 
-        /** 一張畫面最多讀幾行（大的優先）。 */
+        /** 即時模式一張畫面最多讀幾行（大的優先）：要快，太小的字先不管。 */
         const val MAX_LINES = 120
+
+        /** 拍下來的照片、暫停的畫面最多讀幾行：可以慢一點，盡量把小字也讀完。 */
+        const val MAX_LINES_THOROUGH = 500
         private const val VERTICAL_RATIO = 1.5f
 
         /**
@@ -172,9 +176,10 @@ object ImageOps {
         val kx = samples(sx)
         val ky = samples(sy)
         val rgb = FloatArray(3)
+        val tmp = FloatArray(3)
         for (y in 0 until h) {
             for (x in 0 until w) {
-                average(src, x * sx, y * sy, sx, sy, kx, ky, rgb)
+                average(src, x * sx, y * sy, sx, sy, kx, ky, rgb, tmp)
                 val i = y * w + x
                 out[i] = (rgb[2] / 255f - mean[0]) / std[0]
                 out[plane + i] = (rgb[1] / 255f - mean[1]) / std[1]
@@ -234,8 +239,8 @@ object ImageOps {
     /** 縮小 [step] 倍時一個方向取幾個點平均（最多 4）。 */
     private fun samples(step: Float): Int = ceil(step - 0.25f).toInt().coerceIn(1, 4)
 
-    /** 以 (x, y) 為左上角、大小 sx×sy 的範圍裡取 kx×ky 個點的平均。 */
-    private fun average(src: Pixels, x: Float, y: Float, sx: Float, sy: Float, kx: Int, ky: Int, out: FloatArray) {
+    /** 以 (x, y) 為左上角、大小 sx×sy 的範圍裡取 kx×ky 個點的平均。[tmp] 是借用的暫存空間（每個點都配置一個太浪費）。 */
+    private fun average(src: Pixels, x: Float, y: Float, sx: Float, sy: Float, kx: Int, ky: Int, out: FloatArray, tmp: FloatArray) {
         if (kx == 1 && ky == 1) {
             bilinear(src, x + sx / 2 - 0.5f, y + sy / 2 - 0.5f, out)
             return
@@ -243,7 +248,6 @@ object ImageOps {
         var r = 0f
         var g = 0f
         var b = 0f
-        val tmp = FloatArray(3)
         for (j in 0 until ky) {
             for (i in 0 until kx) {
                 bilinear(src, x + sx * (i + 0.5f) / kx - 0.5f, y + sy * (j + 0.5f) / ky - 0.5f, tmp)

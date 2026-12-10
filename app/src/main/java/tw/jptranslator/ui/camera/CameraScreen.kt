@@ -399,6 +399,8 @@ private fun LiveCamera(vm: CameraViewModel, ui: CameraUi, holdMode: Boolean) {
             while (true) {
                 // 沒有字或剛看到新的字時最密；正在翻、已經翻好時放慢，把 CPU 讓給翻譯
                 delay(vm.liveIntervalMs())
+                // 上一張還沒辨識完就不要抓：抓一張預覽畫面要在主執行緒複製整張圖
+                if (!vm.wantsLiveFrame()) continue
                 val frame = runCatching { previewView.bitmap }.getOrNull()
                 if (frame != null) vm.processLiveFrame(frame)
             }
