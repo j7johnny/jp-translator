@@ -57,6 +57,8 @@ import tw.jptranslator.ui.common.LocalAppNav
 import tw.jptranslator.ui.common.NoticeCard
 import tw.jptranslator.ui.common.OutlinedButton
 import tw.jptranslator.ui.common.SegmentedChoice
+import tw.jptranslator.ui.common.Foldout
+import tw.jptranslator.ui.common.TipCard
 import tw.jptranslator.ui.common.TextButton
 import tw.jptranslator.ui.theme.Seal
 import tw.jptranslator.ui.theme.forLang
@@ -79,6 +81,7 @@ fun ColumnScope.VideoSubtitlePage() {
 
     var mode by rememberSaveable { mutableStateOf(SrtMode.ZH_ONLY) }
     var autoLang by rememberSaveable { mutableStateOf(false) }
+    var optionsOpen by rememberSaveable { mutableStateOf(false) }
     val lang: Lang? = if (autoLang) null else Lang.JA
     val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang) || settings.cloudAsrEnabled }
     val canTranslate = remember(states, settings) { g.translator.localModel() != null || settings.cloudReady }
@@ -112,12 +115,14 @@ fun ColumnScope.VideoSubtitlePage() {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Text("影片轉字幕", style = MaterialTheme.typography.headlineSmall) }
-        item {
-            Text(
-                "選手機裡的影片，在背景慢慢辨識、翻譯，做成 .srt 字幕檔。可以一次排很多部，處理時手機照常使用。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (jobs.isEmpty()) {
+            item {
+                Text(
+                    "選手機裡的影片，在背景慢慢辨識、翻譯，做成 .srt 字幕檔。可以一次排很多部，處理時手機照常使用。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         if (!hasAsr) {
             item {
@@ -139,33 +144,46 @@ fun ColumnScope.VideoSubtitlePage() {
             }
         }
 
-        item { GroupLabel("字幕內容") }
-        item {
-            SegmentedChoice(
-                listOf(SrtMode.ZH_ONLY to "只有中文", SrtMode.BILINGUAL to "中日對照", SrtMode.TWO_FILES to "中、日各一檔"),
-                mode,
-                { mode = it },
-                Modifier.fillMaxWidth(),
-                fill = true,
-            )
-        }
-        item { GroupLabel("影片的語言") }
-        item {
-            SegmentedChoice(
-                listOf(false to "日文", true to "中日文自動判斷"),
-                autoLang,
-                { autoLang = it },
-                Modifier.fillMaxWidth(),
-                fill = true,
-            )
-        }
-
         if (jobs.isNotEmpty()) {
             item { GroupLabel("工作") }
-            // 新的排上面
-            items(jobs.asReversed(), key = { it.id }) { job -> JobCard(job) }
+            items(ordered(jobs), key = { it.id }) { job -> JobCard(job) }
+        } else {
+            item {
+                TipCard(
+                    "螢幕關掉、切到別的 App 都會繼續，進度在通知列看得到；做好的字幕會存成和影片同名的 .srt。",
+                    actionLabel = "",
+                    onAction = {},
+                    title = "可以放著慢慢跑",
+                )
+            }
         }
         item { Spacer(Modifier.height(4.dp)) }
+    }
+
+    // 下一批影片要用的設定：收在按鈕上面，平常只佔一行
+    Foldout(
+        "字幕設定",
+        optionsOpen,
+        { optionsOpen = !optionsOpen },
+        Modifier.padding(horizontal = 16.dp),
+        summary = modeLabel(mode) + "・" + if (autoLang) "中日文自動判斷" else "日文",
+    ) {
+        Text("字幕內容", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SegmentedChoice(
+            SrtMode.entries.map { it to modeLabel(it) },
+            mode,
+            { mode = it },
+            Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
+            fill = true,
+        )
+        Text("影片的語言", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SegmentedChoice(
+            listOf(false to "日文", true to "中日文自動判斷"),
+            autoLang,
+            { autoLang = it },
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            fill = true,
+        )
     }
 
     BigActionButton(
@@ -173,8 +191,22 @@ fun ColumnScope.VideoSubtitlePage() {
         icon = Icons.Outlined.VideoFile,
         running = false,
         onClick = { if (!hasAsr) nav.openSpeechModels() else picker.launch(arrayOf("video/*", "audio/*")) },
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
     )
+}
+
+private fun modeLabel(mode: SrtMode): String = when (mode) {
+    SrtMode.ZH_ONLY -> "只有中文"
+    SrtMode.BILINGUAL -> "中日對照"
+    SrtMode.TWO_FILES -> "中、日各一檔"
+}
+
+/** 顯示順序：正在處理的在最上面，再來是排隊的（先排的先做），最後是結束的（新的在上）。 */
+internal fun ordered(jobs: List<VideoJob>): List<VideoJob> {
+    val running = jobs.filter { it.phase.active && it.phase != VideoJobPhase.QUEUED }
+    val queued = jobs.filter { it.phase == VideoJobPhase.QUEUED }
+    val rest = jobs.filter { !it.phase.active }.asReversed()
+    return running + queued + rest
 }
 
 /** 一部影片的工作：狀態印、進度、最新幾句，以及這個狀態下能做的事。 */
@@ -213,6 +245,14 @@ private fun JobCard(job: VideoJob) {
             }
         }
 
+        if (job.phase == VideoJobPhase.QUEUED) {
+            // 排隊中的不用進度條，一行就夠
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(progressText(job), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                TextButton(onClick = { VideoSubtitleService.cancel(job.id) }) { Text("取消") }
+            }
+            return@Column
+        }
         if (job.phase.active) {
             ProgressLine(job.overallProgress)
             Text(progressText(job), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)

@@ -192,7 +192,9 @@ internal fun AppRoot(
         mutableStateOf(Tab.fromKey(requestedTab.value) ?: Tab.fromKey(g.settings.current.lastTab) ?: Tab.CAMERA)
     }
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.TRANSLATE_MODELS) }
-    var subtitlesPage by rememberSaveable { mutableStateOf(SubtitlesPage.LIVE) }
+    var subtitlesPage by rememberSaveable {
+        mutableStateOf(if (requestedTab.value == "video") SubtitlesPage.VIDEO else SubtitlesPage.LIVE)
+    }
     val requested by requestedTab.collectAsState()
     val start by requestedStart.collectAsState()
     val incomingText by incoming.collectAsState()

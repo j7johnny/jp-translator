@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import tw.jptranslator.ui.theme.paper
 import tw.jptranslator.App
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
@@ -118,7 +119,7 @@ internal fun EngineSheetContent(onDismiss: () -> Unit) {
             NoticeCard("還沒有下載翻譯模型", actionLabel = "去下載") { onDismiss(); nav.openModels() }
         } else {
             Column(
-                Modifier.clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.surfaceContainerLow),
+                Modifier.paper(color = MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
                 llms.forEach { spec ->
                     ModelRow(spec, selected = spec.id == currentLlm?.id) {

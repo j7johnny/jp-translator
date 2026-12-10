@@ -26,6 +26,21 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.ThemeMode
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
+import tw.jptranslator.engine.llm.LlmPerf
+import tw.jptranslator.engine.translate.BenchRow
+import tw.jptranslator.engine.translate.BenchState
+import tw.jptranslator.engine.video.PreviewLine
+import tw.jptranslator.engine.video.SavedSubtitle
+import tw.jptranslator.engine.video.SubtitleKind
+import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.engine.video.VideoJobPhase
+import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.ui.common.pageGround
+import tw.jptranslator.ui.settings.SpeedTestSection
 import tw.jptranslator.engine.asr.AsrStatus
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.engine.ocr.OcrBlock
@@ -113,8 +128,10 @@ class VisualCheckTest(private val dark: Boolean) {
 
     /** 整個 App（含下方分頁列），停在指定的分頁。 */
     private fun app(name: String, tab: String) {
-        g.settings.update { it.copy(lastTab = tab) }
-        shot(name) { AppRoot(MutableStateFlow(null), MutableStateFlow(null), MutableStateFlow(null)) }
+        // 「video」不是分頁，是字幕分頁裡的子頁：要像通知那樣用「指定分頁」打開
+        val requested = if (tab == "video") "video" else null
+        g.settings.update { it.copy(lastTab = if (tab == "video") "subtitles" else tab) }
+        shot(name) { AppRoot(MutableStateFlow(null), MutableStateFlow(requested), MutableStateFlow(null)) }
     }
 
     private fun signPhoto(): Bitmap {
@@ -202,6 +219,70 @@ class VisualCheckTest(private val dark: Boolean) {
         )
         SubtitleBus._partial.value = "次は、原宿"
         app("3-subtitles-running", "subtitles")
+    }
+
+    @Test
+    fun videoEmpty() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        app("3-video-empty", "video")
+    }
+
+    @Test
+    fun videoJobs() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val store = VideoSubtitleBus.store
+        store.jobs.value.forEach { store.remove(it.id) }
+        store.add(
+            VideoJob(
+                id = "a", uri = "content://x/1", displayName = "孤独のグルメ 第3話.mp4", phase = VideoJobPhase.DONE,
+                durationMs = 24 * 60_000L, recognitionProgress = 1f, translationProgress = 1f, recognizedCount = 312, totalCues = 318,
+                translatedCues = 318, failedCues = 2, elapsedMs = 9 * 60_000L, asrModelName = "SenseVoice",
+                outputs = listOf(SavedSubtitle(SubtitleKind.ZH, "孤独のグルメ 第3話.srt", "/x", "content://y", "內部儲存空間/Movies/孤独のグルメ 第3話.srt", true)),
+                createdAt = 1, finishedAt = 2,
+            ),
+        )
+        store.add(
+            VideoJob(
+                id = "b", uri = "content://x/2", displayName = "旅番組_京都の朝ごはん.mkv", phase = VideoJobPhase.TRANSLATING,
+                durationMs = 47 * 60_000L, recognitionProgress = 1f, translationProgress = 0.42f, recognizedCount = 590, totalCues = 604,
+                translatedCues = 254, elapsedMs = 11 * 60_000L, etaMs = 8 * 60_000L, asrModelName = "SenseVoice",
+                preview = listOf(
+                    PreviewLine(754_000, "こちらが名物のだし巻き卵です。", "這是招牌的高湯蛋捲。"),
+                    PreviewLine(758_500, "ふわふわで、出汁の香りがすごい。", "口感鬆軟，高湯的香氣很濃。"),
+                    PreviewLine(763_000, "朝からこんな贅沢していいんでしょうか。", ""),
+                ),
+                createdAt = 3,
+            ),
+        )
+        store.add(VideoJob(id = "c", uri = "content://x/3", displayName = "NHKニュース 12月10日.mp4", phase = VideoJobPhase.QUEUED, createdAt = 4))
+        VideoSubtitleBus._running.value = true
+        try {
+            app("3-video-jobs", "video")
+        } finally {
+            VideoSubtitleBus._running.value = false
+            store.jobs.value.forEach { store.remove(it.id) }
+        }
+    }
+
+    @Test
+    fun speedTest() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        fun perf(gen: Int, ms: Long) = LlmPerf(199, gen, ms - 80, ms, 60, 4, 8)
+        val rows = listOf(
+            BenchRow(4, 1, perf(300, 9100)), BenchRow(4, 4, perf(300, 4700)), BenchRow(4, 8, perf(300, 4100)),
+            BenchRow(6, 1, perf(300, 7800)), BenchRow(6, 4, perf(300, 3600)), BenchRow(6, 8, perf(300, 3300)),
+            BenchRow(8, 1, perf(300, 8900)), BenchRow(8, 4, perf(300, 4400)), BenchRow(8, 8, null, "記憶體不足"),
+        )
+        setField(g.benchmark, "_state", BenchState(false, "Hy-MT3 1.8B", rows, null, 9))
+        try {
+            shot("5-speed-test") {
+                androidx.compose.foundation.layout.Column(
+                    Modifier.pageGround().padding(16.dp).verticalScroll(rememberScrollState()),
+                ) { SpeedTestSection() }
+            }
+        } finally {
+            setField(g.benchmark, "_state", BenchState())
+        }
     }
 
     @Test
@@ -293,6 +374,12 @@ class VisualCheckTest(private val dark: Boolean) {
             d.setBounds(x.toInt(), 560, x.toInt() + 144, 704)
             d.draw(c)
             x += 170f
+        }
+        // App 圖示：背景和前景疊起來（實際上桌面還會再裁成圓形或圓角方形）
+        for (id in listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground)) {
+            val d = ctx.getDrawable(id)!!
+            d.setBounds(60, 300, 60 + 216, 300 + 216)
+            d.draw(c)
         }
         File(out, "8-bubble-icons.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }

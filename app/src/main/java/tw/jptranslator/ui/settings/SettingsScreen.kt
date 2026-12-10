@@ -1,8 +1,6 @@
 package tw.jptranslator.ui.settings
 
 import android.content.Intent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,9 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import tw.jptranslator.ui.common.TextButton
 import androidx.compose.runtime.Composable
@@ -33,9 +29,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -51,8 +45,10 @@ import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.ThemeMode
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.common.GroupLabel
+import tw.jptranslator.ui.common.OptionRow
 import tw.jptranslator.ui.common.Pill
 import tw.jptranslator.ui.common.SegmentedChoice
+import tw.jptranslator.ui.theme.paper
 
 @Composable
 fun SettingsScreen() {
@@ -86,16 +82,7 @@ fun SettingsScreen() {
         item {
             Section("翻譯模式") {
                 EngineMode.entries.forEach { mode ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { g.settings.update { it.copy(engineMode = mode) } }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = s.engineMode == mode, onClick = { g.settings.update { it.copy(engineMode = mode) } })
-                        Column {
-                            Text(mode.label, style = MaterialTheme.typography.titleSmall)
-                            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                    OptionRow(mode.label, s.engineMode == mode, { g.settings.update { it.copy(engineMode = mode) } }, body = mode.description)
                 }
             }
         }
@@ -134,7 +121,7 @@ fun SettingsScreen() {
         item {
             Section("效能") {
                 Text(
-                    "ROG Phone 9 建議：翻譯 6 執行緒、語音 4 執行緒。改了之後下次翻譯時會自動重新載入模型。",
+                    "ROG Phone 9 建議先用下面的「測速」實測一次，再套用最快的組合。改了之後下次翻譯時會自動生效。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -144,6 +131,19 @@ fun SettingsScreen() {
                     onValueChange = { v -> g.settings.update { it.copy(llmThreads = v.toInt()) } },
                     valueRange = 2f..8f,
                     steps = 5,
+                )
+                Text("畫面上有很多句時，同時翻幾句", style = MaterialTheme.typography.bodyMedium)
+                SegmentedChoice(
+                    listOf(1 to "1 句", 2 to "2 句", 4 to "4 句", 8 to "8 句"),
+                    s.llmParallel,
+                    { n -> g.settings.update { it.copy(llmParallel = n) } },
+                    Modifier.fillMaxWidth(),
+                    fill = true,
+                )
+                Text(
+                    "同時翻比較多句，整頁翻完比較快（漫畫、選單特別有感）；每一句各自會慢一點。對話和字幕一次只有一句，不受影響。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("語音辨識執行緒：${s.asrThreads}", style = MaterialTheme.typography.bodyMedium)
                 Slider(
@@ -160,6 +160,8 @@ fun SettingsScreen() {
                 }
             }
         }
+
+        item { SpeedTestSection() }
 
         item {
             Section("關於") {
@@ -226,8 +228,7 @@ internal fun Section(title: String, content: @Composable () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(MaterialTheme.shapes.large)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .paper(color = MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) { content() }
@@ -236,15 +237,7 @@ internal fun Section(title: String, content: @Composable () -> Unit) {
 
 @Composable
 internal fun SwitchRow(title: String, checked: Boolean, subtitle: String? = null, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Switch(checked, onChange)
-    }
+    tw.jptranslator.ui.common.SwitchRow(title, checked, onChange, body = subtitle)
 }
 
 @Composable

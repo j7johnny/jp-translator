@@ -46,17 +46,17 @@ class ScreenOverlayView(context: Context) : View(context) {
     private val boxRect = RectF()
     private val hintRect = RectF()
 
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(253, 250, 242) }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dpScale
-        color = Color.argb(160, 200, 16, 46)
+        color = Color.argb(170, 194, 59, 34)
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
+        color = Color.rgb(24, 20, 16)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 0, 0, 0) }
+    private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(225, 22, 35, 61) }
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 15f * dpScale

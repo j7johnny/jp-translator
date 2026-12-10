@@ -70,7 +70,7 @@ class SubtitleOverlay(
 
     private val root = FrameLayout(context).apply {
         background = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = dp(6).toFloat()
             setColor(Color.argb((settings.subtitleOpacity * 255).toInt().coerceIn(0, 255), 0, 0, 0))
         }
         addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

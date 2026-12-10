@@ -24,10 +24,10 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import tw.jptranslator.ui.common.OptionRow
 import tw.jptranslator.ui.common.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import tw.jptranslator.ui.common.TextButton
 import androidx.compose.runtime.Composable
@@ -100,20 +100,7 @@ internal fun CloudSection(s: Settings) {
         Text("模型", style = MaterialTheme.typography.labelLarge)
         val current = s.cloudModelId(p)
         p.models.forEach { m ->
-            Row(
-                Modifier.fillMaxWidth().clickable { setModel(m.id) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = current == m.id, onClick = { setModel(m.id) })
-                Column(Modifier.weight(1f)) {
-                    Text(m.label)
-                    Text(
-                        m.note + if (!m.vision) "・不支援照片" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                }
-            }
+            OptionRow(m.label, current == m.id, { setModel(m.id) }, body = m.note + if (!m.vision) "・不支援照片" else "")
         }
         val custom = if (p.option(current) == null) current else ""
         OutlinedTextField(

@@ -412,7 +412,7 @@ fun BigActionButton(
         when {
             !enabled -> scheme.onSurface.copy(alpha = 0.12f).compositeOver(scheme.surface)
             running -> sc.live
-            else -> w.band
+            else -> w.action
         },
         label = "action",
     )
@@ -456,14 +456,14 @@ fun DirectionSwitch(source: Lang, onToggle: () -> Unit, modifier: Modifier = Mod
             .background(w.chip)
             .clickable(role = Role.Button, onClick = onToggle)
             .semantics { contentDescription = "翻譯方向：${source.label}翻成${target.label}，點一下對調" }
-            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(source.short, color = langColor(source), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
-        Text(" → ", color = w.onChip.copy(alpha = 0.6f), style = MaterialTheme.typography.titleMedium.plain())
+        Text("→", Modifier.padding(horizontal = 3.dp), color = w.onChip.copy(alpha = 0.6f), style = MaterialTheme.typography.titleMedium.plain())
         Text(target.short, color = langColor(target), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
-        Spacer(Modifier.width(6.dp))
-        Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(20.dp).rotate(turn), tint = w.onChip.copy(alpha = 0.6f))
+        Spacer(Modifier.width(4.dp))
+        Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(18.dp).rotate(turn), tint = w.onChip.copy(alpha = 0.6f))
     }
 }
 
@@ -485,10 +485,10 @@ fun ScreenHeader(
                     .fillMaxWidth()
                     // 布條一路鋪到狀態列後面
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
+                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp)
                     .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TitlePlate(title)
                 // 狀態可以用到右邊按鈕以外的全部寬度（載入中的說明比較長）
@@ -558,7 +558,7 @@ fun TipCard(text: String, actionLabel: String, onAction: () -> Unit, modifier: M
             .fillMaxWidth()
             .paper()
             .drawBehind { drawRect(gold, size = Size(4.dp.toPx(), size.height)) }
-            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 16.dp, end = if (actionLabel.isBlank()) 14.dp else 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Outlined.TipsAndUpdates, null, Modifier.size(22.dp), tint = gold)
@@ -567,7 +567,8 @@ fun TipCard(text: String, actionLabel: String, onAction: () -> Unit, modifier: M
             if (title != null) Text(title, style = MaterialTheme.typography.titleSmall)
             Text(text, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
-        TextButton(onClick = onAction) { Text(actionLabel, fontWeight = FontWeight.Bold) }
+        // 沒有動作的提示就只有說明文字
+        if (actionLabel.isNotBlank()) TextButton(onClick = onAction) { Text(actionLabel, fontWeight = FontWeight.Bold) }
     }
 }
 

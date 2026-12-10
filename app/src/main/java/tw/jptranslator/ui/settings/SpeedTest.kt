@@ -1,0 +1,181 @@
+package tw.jptranslator.ui.settings
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import tw.jptranslator.App
+import tw.jptranslator.engine.translate.BenchState
+import tw.jptranslator.ui.common.Button
+import tw.jptranslator.ui.common.OutlinedButton
+import tw.jptranslator.ui.common.TextButton
+import tw.jptranslator.ui.theme.InkRule
+import tw.jptranslator.ui.theme.Seal
+import tw.jptranslator.ui.theme.plain
+
+/** 設定裡的「測速」：在這支手機上實測幾種組合，找出本地翻譯模型最快的設定。 */
+@Composable
+internal fun SpeedTestSection() {
+    val g = App.graph
+    val context = LocalContext.current
+    val bench by g.benchmark.state.collectAsState()
+    val s by g.settings.state.collectAsState()
+    val scheme = MaterialTheme.colorScheme
+
+    Section("測速") {
+        Text(
+            "在這支手機上實測本地翻譯模型：試幾種「執行緒 × 同時翻幾句」的組合，找出最快的。" +
+                "大約 1～3 分鐘，測的時候手機會變熱，其他翻譯會排在後面等。",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+
+        if (bench.running) {
+            val done = bench.rows.size
+            val cur = bench.current
+            Text(
+                "第 ${(done + 1).coerceAtMost(bench.total)}／${bench.total} 組" +
+                    (cur?.let { "：執行緒 ${it.threads}・同時 ${it.parallel} 句" } ?: ""),
+                style = MaterialTheme.typography.bodyMedium.plain(),
+            )
+            LinearProgressIndicator(
+                progress = { if (bench.total == 0) 0f else done.toFloat() / bench.total },
+                modifier = Modifier.fillMaxWidth(),
+                strokeCap = StrokeCap.Butt,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
+            )
+        }
+
+        bench.error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.error) }
+
+        if (bench.rows.isNotEmpty()) {
+            if (bench.model.isNotBlank()) {
+                Text("模型：${bench.model}", style = MaterialTheme.typography.labelMedium.plain(), color = scheme.onSurfaceVariant)
+            }
+            SpeedTable(bench)
+            if (!bench.running) SpeedSummary(bench, s.llmThreads, s.llmParallel)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (bench.running) {
+                OutlinedButton(onClick = { g.benchmark.cancel() }) { Text("停止") }
+            } else {
+                Button(onClick = { g.benchmark.start() }) { Text(if (bench.rows.isEmpty()) "開始測速" else "再測一次") }
+                if (bench.rows.isNotEmpty()) {
+                    TextButton(onClick = { copy(context, bench.report()) }) { Text("複製結果") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeedTable(bench: BenchState) {
+    val scheme = MaterialTheme.colorScheme
+    val best = bench.best
+    val top = best?.speed?.takeIf { it > 0 } ?: 1.0
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        bench.rows.forEach { row ->
+            val isBest = !bench.running && row == best
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "執行緒 ${row.threads}・同時 ${row.parallel} 句",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium.plain(),
+                        fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    if (isBest) {
+                        Seal("最快", style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        if (row.perf != null) "${"%.1f".format(row.speed)} tok/s" else "失敗",
+                        style = MaterialTheme.typography.bodyMedium.plain(),
+                        fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (row.perf == null) scheme.error else scheme.onSurface,
+                    )
+                }
+                // 一條墨色的橫條，長度是相對最快那組的比例
+                Row(
+                    Modifier
+                        .padding(top = 3.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(scheme.surfaceContainerHighest),
+                ) {
+                    Spacer(
+                        Modifier
+                            .fillMaxWidth((row.speed / top).toFloat().coerceIn(0f, 1f))
+                            .background(if (isBest) scheme.tertiary else scheme.primary)
+                            .padding(vertical = 2.dp),
+                    )
+                }
+                if (row.perf == null && !row.error.isNullOrBlank()) {
+                    Text(row.error, style = MaterialTheme.typography.labelSmall.plain(), color = scheme.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeedSummary(bench: BenchState, threads: Int, parallel: Int) {
+    val g = App.graph
+    val scheme = MaterialTheme.colorScheme
+    val best = bench.best ?: return
+    InkRule()
+    val single = bench.bestSingle
+    val gain = if (single != null && single.speed > 0) best.speed / single.speed else 0.0
+    Text(
+        buildString {
+            append("最快的組合：執行緒 ${best.threads}・同時 ${best.parallel} 句")
+            if (best.parallel > 1 && gain >= 1.05) append("，整頁翻完大約是一句一句翻的 ${"%.1f".format(gain)} 倍快")
+            append("。")
+        },
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    val applied = best.threads == threads && best.parallel == parallel
+    if (applied) {
+        Text("目前就是用這個組合。", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "目前設定：執行緒 $threads・同時 $parallel 句",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall.plain(),
+                color = scheme.onSurfaceVariant,
+            )
+            Button(onClick = { g.benchmark.applyBest() }) { Text("套用最快的組合") }
+        }
+    }
+}
+
+private fun copy(context: Context, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("測速結果", text))
+    Toast.makeText(context, "已複製，可以貼給開發者看", Toast.LENGTH_SHORT).show()
+}

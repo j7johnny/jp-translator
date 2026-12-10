@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
+import androidx.core.content.res.ResourcesCompat
+import tw.jptranslator.R
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -52,15 +54,17 @@ class ScreenBubble(
     private val mainBg = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(COLOR_IDLE)
-        setStroke(dp(2), Color.WHITE)
+        setStroke(dp(2), COLOR_PAPER)
     }
 
     private val mainView = TextView(context).apply {
         text = "譯"
         gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(COLOR_PAPER)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+        // 像一顆朱印：明體的字。字型載不到就用系統的粗體
+        typeface = runCatching { ResourcesCompat.getFont(context, R.font.noto_serif_tc_black) }.getOrNull() ?: Typeface.DEFAULT_BOLD
+        includeFontPadding = false
         background = mainBg
     }
 
@@ -74,8 +78,9 @@ class ScreenBubble(
         minHeight = dp(26)
         setPadding(dp(8), dp(2), dp(8), dp(3))
         background = GradientDrawable().apply {
-            cornerRadius = dp(13).toFloat()
-            setColor(Color.argb(205, 20, 20, 22))
+            cornerRadius = dp(4).toFloat()
+            setColor(Color.argb(225, 22, 35, 61))
+            setStroke(dp(1), Color.argb(120, 233, 184, 91))
         }
         setOnClickListener { onSwitchMode() }
     }
@@ -247,7 +252,8 @@ class ScreenBubble(
     companion object {
         private const val ALPHA_IDLE = 0.82f
         // 和 App 裡「進行中」的朱色一致
-        private val COLOR_IDLE = Color.rgb(200, 54, 31)
+        private val COLOR_IDLE = Color.rgb(194, 59, 34)
+        private val COLOR_PAPER = Color.rgb(255, 248, 238)
         private val COLOR_PRESSED = Color.rgb(122, 31, 16)
         private val COLOR_PAUSED = Color.rgb(104, 102, 98)
     }

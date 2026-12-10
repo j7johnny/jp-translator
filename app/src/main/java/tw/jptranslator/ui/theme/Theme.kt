@@ -113,6 +113,8 @@ data class WafuColors(
     val band: Color,
     /** 布上的字。 */
     val onBand: Color,
+    /** 主要按鈕的布：淺色主題和布條同色，深色主題要亮一階才看得出是按鈕。 */
+    val action: Color,
     /** 布上紋樣的線。 */
     val bandLine: Color,
     /** 布上的紙片（狀態、方向切換等小元件的底）。 */
@@ -132,6 +134,7 @@ data class WafuColors(
 private val LightWafu = WafuColors(
     band = Color(0xFF1B3358),
     onBand = Color(0xFFF4EDDD),
+    action = Color(0xFF1B3358),
     bandLine = Color(0x24F4EDDD),
     chip = Color(0xFFFCF8EE),
     onChip = Color(0xFF1E1A16),
@@ -145,6 +148,7 @@ private val LightWafu = WafuColors(
 private val DarkWafu = WafuColors(
     band = Color(0xFF16233D),
     onBand = Color(0xFFEDE4D0),
+    action = Color(0xFF2C4C80),
     bandLine = Color(0x1FA9C3E6),
     chip = Color(0xFF273654),
     onChip = Color(0xFFEDE4D0),
