@@ -175,13 +175,16 @@ class VideoSubtitleService : LifecycleService() {
                         it
                     }
                 }
-                if (claimed?.phase == VideoJobPhase.RECOGNIZING) {
-                    work.start()
-                    work.join()
-                } else {
-                    work.cancel() // 剛好在這之前被取消或刪除了
+                try {
+                    if (claimed?.phase == VideoJobPhase.RECOGNIZING) {
+                        work.start()
+                        work.join()
+                    } else {
+                        work.cancel() // 剛好在這之前被取消或刪除了
+                    }
+                } finally {
+                    VideoSubtitleBus.activeWork.remove(id, work)
                 }
-                VideoSubtitleBus.activeWork.remove(id, work)
                 // 協程還沒開始跑就被取消的話，沒有人會更新狀態
                 markStopped(id, VideoJobPhase.CANCELLED, VideoSubtitleRunner.CANCELLED_MESSAGE)
                 store.get(id)?.let { notifyFinished(it) }
@@ -233,6 +236,9 @@ class VideoSubtitleService : LifecycleService() {
         // 被系統或使用者停掉：取消進行中的工作（會被標成「已取消」，進度有存檔，可以繼續）
         worker?.cancel()
         worker = null
+        for (job in store.jobs.value) {
+            if (job.phase.running) markStopped(job.id, VideoJobPhase.CANCELLED, VideoSubtitleRunner.CANCELLED_MESSAGE)
+        }
         VideoSubtitleBus._running.value = false
         releaseWakeLock()
         store.persist()

@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.video.AsrTextFilter
+import tw.jptranslator.engine.video.AudioTracks
 import tw.jptranslator.engine.video.CueBuilder
 import tw.jptranslator.engine.video.CueConfig
 import tw.jptranslator.engine.video.Downmix
@@ -391,6 +392,18 @@ class VideoSubtitleTest {
 
         assertEquals(PcmEncoding.FLOAT, PcmEncoding.fromAndroid(4))
         assertEquals(PcmEncoding.PCM_16, PcmEncoding.fromAndroid(0))
+    }
+
+    @Test
+    fun audioTrackMatchingTheSpokenLanguageIsTriedFirst() {
+        // 英文配音在前、日文原音在後的影片：日文的工作先試日文那一條
+        assertEquals(listOf(1, 0, 2), AudioTracks.order(listOf("eng", "jpn", null), Lang.JA))
+        assertEquals(listOf(2, 0, 1), AudioTracks.order(listOf("jpn", "eng", "zh-TW"), Lang.ZH))
+        // 沒有標示語言、或自動判斷：維持檔案裡的順序
+        assertEquals(listOf(0, 1), AudioTracks.order(listOf(null, "und"), Lang.JA))
+        assertEquals(listOf(0, 1), AudioTracks.order(listOf("eng", "jpn"), null))
+        assertTrue(AudioTracks.matches("ja-JP", Lang.JA))
+        assertFalse(AudioTracks.matches("jav", Lang.JA))
     }
 
     // ── 檔名與路徑 ──────────────────────────────────────────────

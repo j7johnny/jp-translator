@@ -70,6 +70,9 @@ object VideoAudioDecoder {
     /** 解碼器這麼久完全沒有動靜就放棄。 */
     private const val STALL_MS = 20_000L
 
+    /** 檔案已經讀完，解碼器卻一直沒有回報結束：等這麼久就當作結束（有些解碼器不會送出結束記號）。 */
+    private const val EOS_WAIT_MS = 3_000L
+
     private class Track(val index: Int, val format: MediaFormat, val mime: String, val language: String?)
 
     /** 只讀取音軌資料（長度等），不解碼。 */
@@ -391,6 +394,9 @@ object VideoAudioDecoder {
             val now = SystemClock.elapsedRealtime()
             if (active) {
                 lastActivity = now
+            } else if (inputDone && now - lastActivity > EOS_WAIT_MS) {
+                // 聲音都解完了，只是沒等到結束記號：不要讓整個工作在最後一刻失敗
+                break
             } else if (now - lastActivity > STALL_MS) {
                 throw VideoAudioException("解碼器沒有回應，無法繼續解碼這個檔案")
             }
