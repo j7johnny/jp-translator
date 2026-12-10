@@ -58,7 +58,16 @@ import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.service.ScreenTranslateService
 import tw.jptranslator.service.SubtitleBus
 import tw.jptranslator.ui.camera.CameraViewModel
+import android.content.ClipData
+import android.content.ClipboardManager
 import tw.jptranslator.ui.common.BigActionButton
+import tw.jptranslator.ui.common.Foldout
+import tw.jptranslator.ui.common.SegmentedChoice
+import tw.jptranslator.ui.common.SwitchRow
+import tw.jptranslator.ui.common.TextButton
+import tw.jptranslator.ui.theme.InkRule
+import tw.jptranslator.ui.theme.paper
+import androidx.compose.foundation.layout.width
 import tw.jptranslator.ui.common.ChoiceCard
 import tw.jptranslator.ui.common.DirectionSwitch
 import tw.jptranslator.ui.common.GroupLabel
@@ -86,6 +95,7 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
     val subtitlesRunning by SubtitleBus.running.collectAsState()
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var showNotes by rememberSaveable { mutableStateOf(false) }
+    var showSpeed by rememberSaveable { mutableStateOf(false) }
     // 從捷徑、快速設定方塊開始的：開始之後自動退到背景，回到原本在看的 App
     var leaveAfterStart by remember { mutableStateOf(false) }
 
@@ -224,31 +234,25 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 )
             }
 
+            // 漫畫的對話框：直排的欄合併成一句再翻，句子才通順、也翻得快
+            Column(Modifier.fillMaxWidth().paper().padding(horizontal = 14.dp, vertical = 6.dp)) {
+                SwitchRow(
+                    "合併直排對話框",
+                    settings.mergeVertical,
+                    { on -> App.graph.settings.update { it.copy(mergeVertical = on) } },
+                    body = "看漫畫時把同一個對話框的每一欄接成一句再翻。合併錯了可以關掉。",
+                )
+            }
+
+            SpeedPanel(showSpeed, { showSpeed = !showSpeed }, running)
+
             // 注意事項平常收起來，畫面乾淨一點
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.large)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .clickable { showNotes = !showNotes }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("使用須知", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                    Icon(
-                        if (showNotes) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        if (showNotes) "收起" else "展開",
-                        Modifier.size(22.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                AnimatedVisibility(showNotes) {
-                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NOTES.forEach { note ->
-                            Row {
-                                Text("・", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+            Foldout("使用須知", showNotes, { showNotes = !showNotes }) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NOTES.forEach { note ->
+                        Row {
+                            Text("・", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -265,6 +269,78 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
         )
     }
 }
+
+/**
+ * 「速度」：最近一次各階段花的時間，以及同時翻幾句的設定。
+ * 覺得慢的時候看這裡就知道是慢在辨識還是翻譯，也可以整段複製回報。
+ */
+@Composable
+private fun SpeedPanel(open: Boolean, onToggle: () -> Unit, running: Boolean) {
+    val context = LocalContext.current
+    val g = App.graph
+    val settings by g.settings.state.collectAsState()
+    val timing by ScreenTranslateBus.timing.collectAsState()
+    val perf by g.llm.perf.collectAsState()
+    val lines = buildList {
+        if (timing.ocrMs > 0) {
+            add("看一次畫面" to "${timing.lookMs} 毫秒")
+            add("文字辨識" to "${timing.ocrMs} 毫秒（${timing.blocks} 塊文字）")
+        }
+        if (timing.translated > 0) {
+            add("翻譯" to "第一句 ${seconds(timing.firstMs)}，${timing.translated} 句共 ${seconds(timing.totalMs)}")
+        }
+        perf?.let { p ->
+            add("本地模型" to "每秒 ${"%.1f".format(p.genPerSec)} 個 token（同時最多 ${p.maxActive} 句）")
+        }
+    }
+    val summary = when {
+        timing.translated > 0 -> "${timing.translated} 句 ${seconds(timing.totalMs)}"
+        running -> "還沒有資料"
+        else -> "同時翻 ${settings.llmParallel} 句"
+    }
+    Foldout("速度", open, onToggle, summary = summary) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("同時翻幾句", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SegmentedChoice(
+                listOf(1 to "1", 2 to "2", 4 to "4", 8 to "8"),
+                settings.llmParallel,
+                { n -> g.settings.update { it.copy(llmParallel = n) } },
+                Modifier.fillMaxWidth(),
+                fill = true,
+            )
+            Text(
+                "本地模型幾句一起算，總速度比一句一句算快；字多的畫面（漫畫、文章）差別最明顯。" +
+                    "哪個數字最快每支手機不同，可以到「設定 → 一般設定 → 測速」實測。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (lines.isEmpty()) {
+                Text(
+                    "開始螢幕翻譯之後，這裡會顯示辨識和翻譯各花了多少時間。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                InkRule()
+                for ((label, value) in lines) {
+                    Row {
+                        Text(label, Modifier.width(88.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(value, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                TextButton(onClick = {
+                    val text = "旅日翻譯 螢幕翻譯速度\n" + lines.joinToString("\n") { "${it.first}：${it.second}" } +
+                        "\n同時翻 ${settings.llmParallel} 句・執行緒 ${settings.llmThreads}"
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText("螢幕翻譯速度", text))
+                    Toast.makeText(context, "已複製", Toast.LENGTH_SHORT).show()
+                }) { Text("複製這些數字") }
+            }
+        }
+    }
+}
+
+private fun seconds(ms: Long): String = "%.1f 秒".format(ms / 1000.0)
 
 private val NOTES = listOf(
     "開始時系統會問是否允許擷取螢幕，請選「整個螢幕」。",

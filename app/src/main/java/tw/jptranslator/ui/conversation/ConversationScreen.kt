@@ -44,7 +44,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.automirrored.outlined.TextSnippet
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.common.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -56,7 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.common.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -83,6 +83,28 @@ import tw.jptranslator.ui.common.Pill
 import tw.jptranslator.ui.common.ScreenHeader
 import tw.jptranslator.ui.common.StateKind
 import tw.jptranslator.ui.common.StatePill
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ripple
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import tw.jptranslator.ui.common.BandIconButton
+import tw.jptranslator.ui.theme.InkRule
+import tw.jptranslator.ui.theme.paper
+import tw.jptranslator.ui.theme.plain
+import tw.jptranslator.ui.theme.pressScale
+import tw.jptranslator.ui.theme.seigaiha
+import tw.jptranslator.ui.theme.wafu
 import tw.jptranslator.ui.theme.forLang
 import tw.jptranslator.ui.theme.langColor
 import tw.jptranslator.ui.theme.stateColors
@@ -140,20 +162,17 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
     Column(Modifier.fillMaxSize().imePadding()) {
         ScreenHeader("對話") {
             // 說中文後要不要自動把日文念出來：常用，放在最上面一眼看得到
-            FilledTonalIconToggleButton(
+            BandToggle(
+                if (settings.autoSpeak) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                if (settings.autoSpeak) "自動朗讀：開" else "自動朗讀：關",
                 checked = settings.autoSpeak,
-                onCheckedChange = { v ->
+                onChange = { v ->
                     g.settings.update { it.copy(autoSpeak = v) }
                     if (!v) g.speaker.stop()
                     Toast.makeText(context, if (v) "說中文後會自動念出日文" else "已關閉自動朗讀", Toast.LENGTH_SHORT).show()
                 },
-            ) {
-                Icon(
-                    if (settings.autoSpeak) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
-                    if (settings.autoSpeak) "自動朗讀：開" else "自動朗讀：關",
-                )
-            }
-            FilledTonalIconButton(onClick = { showPhrases = true }) { Icon(Icons.AutoMirrored.Outlined.TextSnippet, "常用句") }
+            )
+            BandIconButton(Icons.AutoMirrored.Outlined.TextSnippet, "常用句", { showPhrases = true })
         }
 
         LazyColumn(
@@ -197,15 +216,14 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .clip(MaterialTheme.shapes.large)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .paper()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 StatePill(if (recognizing) StateKind.BUSY else StateKind.LIVE, listen.status ?: "聆聽中…")
                 if (listen.partial.isNotBlank()) {
                     Text(
                         listen.partial,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.plain(),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -223,14 +241,24 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                 modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 placeholder = { Text("輸入中文或日文") },
                 maxLines = 4,
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(6.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
                     vm.submitTyped(input, null); input = ""
                 }),
             )
             Spacer(Modifier.width(6.dp))
-            FilledIconButton(onClick = { vm.submitTyped(input, null); input = "" }, enabled = input.isNotBlank()) {
+            FilledIconButton(
+                onClick = { vm.submitTyped(input, null); input = "" },
+                enabled = input.isNotBlank(),
+                modifier = Modifier.size(48.dp),
+                shape = RoundedCornerShape(6.dp),
+            ) {
                 Icon(Icons.AutoMirrored.Outlined.Send, "翻譯")
             }
         }
@@ -249,10 +277,17 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                 modifier = Modifier.weight(1f),
                 onClick = { listen(ListenMode.ZH) },
             )
+            // 中間的圓：自動對話。開著時蓋成朱色
             FilledTonalIconToggleButton(
                 checked = listen.mode == ListenMode.AUTO,
                 onCheckedChange = { listen(ListenMode.AUTO) },
-                modifier = Modifier.size(56.dp),
+                modifier = Modifier.size(56.dp).border(1.5.dp, wafu.gold.copy(alpha = 0.7f), CircleShape),
+                colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    checkedContainerColor = stateColors.live,
+                    checkedContentColor = stateColors.onLive,
+                ),
             ) {
                 Icon(Icons.Outlined.AutoMode, "自動對話")
             }
@@ -286,6 +321,7 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
 private fun EmptyHint(autoSpeak: Boolean) {
     Column(Modifier.fillMaxWidth().padding(top = 16.dp, start = 4.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("面對面翻譯", style = MaterialTheme.typography.headlineSmall)
+        InkRule()
         HintRow(Lang.ZH, "說中文", "按一下開始說，說完自動翻成日文" + if (autoSpeak) "並念給對方聽。" else "。（自動朗讀已關閉）")
         HintRow(Lang.JA, "日本語", "請對方按這顆說日文，翻成中文給你看。")
         HintRow(null, "自動對話", "中間的按鈕：雙方輪流說，自動判斷語言。")
@@ -304,7 +340,7 @@ private fun HintRow(lang: Lang?, title: String, body: String) {
         Box(
             Modifier
                 .size(36.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(4.dp))
                 .background(if (lang == null) MaterialTheme.colorScheme.surfaceContainerHighest else langColor(lang)),
             contentAlignment = Alignment.Center,
         ) {
@@ -314,41 +350,69 @@ private fun HintRow(lang: Lang?, title: String, body: String) {
                 Text(
                     lang.short,
                     color = if (lang == Lang.JA) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Black,
                 )
             }
         }
         Column(Modifier.padding(start = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall.forLang(lang ?: Lang.ZH))
+            Text(title, style = MaterialTheme.typography.titleSmall)
             Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
+/** 收音的大按鈕：一塊染成語言代表色的布（中文藍、日文朱）。 */
 @Composable
 private fun TalkButton(label: String, sub: String, active: Boolean, lang: Lang, modifier: Modifier, onClick: () -> Unit) {
     val color = langColor(lang)
-    Button(
-        onClick = onClick,
-        modifier = modifier.height(64.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = color,
-            contentColor = if (lang == Lang.JA) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
-        ),
-        shape = RoundedCornerShape(20.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp),
+    val content = if (lang == Lang.JA) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary
+    val source = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        modifier
+            .height(64.dp)
+            .pressScale(source)
+            .clip(shape)
+            .seigaiha(line = content.copy(alpha = 0.10f), ground = color, radius = 18.dp)
+            .then(if (active) Modifier.border(2.dp, wafu.gold, shape) else Modifier)
+            .clickable(interactionSource = source, indication = ripple(color = content), role = Role.Button) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(if (active) Icons.Outlined.Stop else Icons.Outlined.Mic, null)
-        Column(Modifier.padding(start = 6.dp)) {
+        Icon(if (active) Icons.Outlined.Stop else Icons.Outlined.Mic, null, tint = content)
+        Column(Modifier.padding(start = 8.dp)) {
             Text(
                 if (active) (if (lang == Lang.JA) "完了" else "說完了") else label,
-                style = MaterialTheme.typography.titleMedium.forLang(lang),
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Black,
+                color = content,
                 maxLines = 1,
             )
-            Text(sub, style = MaterialTheme.typography.labelSmall.forLang(lang), maxLines = 1)
+            Text(sub, style = MaterialTheme.typography.labelSmall.forLang(lang), color = content.copy(alpha = 0.85f), maxLines = 1)
         }
+    }
+}
+
+/** 布條上的開關按鈕：開著時是一張紙片，關著時只有框。 */
+@Composable
+private fun BandToggle(icon: ImageVector, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val w = wafu
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(shape)
+            .then(if (checked) Modifier.background(w.chip) else Modifier.border(1.dp, w.onBand.copy(alpha = 0.45f), shape))
+            .toggleable(checked, role = Role.Switch, onValueChange = onChange),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, description, Modifier.size(22.dp), tint = if (checked) w.onChip else w.onBand.copy(alpha = 0.8f))
     }
 }
 
@@ -362,24 +426,30 @@ private fun MessageBubble(
     onRetry: () -> Unit,
 ) {
     val mine = m.from == Lang.ZH
-    val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer
-    val fg = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer
-    // 泡泡靠自己那一側的下角是尖的，看得出是誰說的
-    val shape = if (mine) RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp)
+    val scheme = MaterialTheme.colorScheme
+    val fg = scheme.onSurface
+    val accent = langColor(m.from)
+    // 一張紙籤：靠說話的人那一側有一條代表色（中文藍、日文朱），那一側的下角是方的
+    val shape = if (mine) RoundedCornerShape(8.dp, 8.dp, 0.dp, 8.dp) else RoundedCornerShape(8.dp, 8.dp, 8.dp, 0.dp)
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(
             Modifier
                 .widthIn(max = 320.dp)
                 .clip(shape)
-                .background(bg)
+                .background(scheme.surfaceContainerLowest)
+                .border(1.dp, scheme.outlineVariant, shape)
+                .drawBehind {
+                    val bar = 4.dp.toPx()
+                    drawRect(accent, Offset(if (mine) size.width - bar else 0f, 0f), Size(bar, size.height))
+                }
                 .combinedClickable(onClick = onBig, onLongClick = onCopy)
-                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
+                .padding(start = if (mine) 14.dp else 18.dp, end = if (mine) 10.dp else 6.dp, top = 10.dp, bottom = 4.dp),
         ) {
             Text(m.source, style = MaterialTheme.typography.bodyMedium.forLang(m.from), color = fg.copy(alpha = 0.75f))
             Spacer(Modifier.height(4.dp))
             when {
-                m.error != null -> Text("⚠ ${m.error}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                m.translation.isEmpty() -> Text("翻譯中…", style = MaterialTheme.typography.titleMedium, color = fg.copy(alpha = 0.6f))
+                m.error != null -> Text("⚠ ${m.error}", style = MaterialTheme.typography.bodyMedium, color = scheme.error)
+                m.translation.isEmpty() -> Text("翻譯中…", style = MaterialTheme.typography.titleMedium.plain(), color = fg.copy(alpha = 0.6f))
                 else -> Text(
                     m.translation,
                     style = MaterialTheme.typography.titleLarge.forLang(m.to),

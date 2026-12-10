@@ -55,39 +55,6 @@ class BlockTranslator(
     /** 正在翻的文字：每一塊只會有一個工作在翻。 */
     private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    init {
-        repeat(MAX_PARALLEL) {
-            scope.launch {
-                while (true) {
-                    val next = claim() ?: run {
-                        roundIdle()
-                        wanted.first { request -> hasRoom() && request.texts.any(::available) }
-                        null
-                    } ?: continue
-                    val src = this@BlockTranslator.source
-                    var ok = false
-                    roundBegin()
-                    try {
-                        val text = translate(next, src)
-                        // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了
-                        if (src == this@BlockTranslator.source) {
-                            _translations.update { old -> trim(old) + (next to text) }
-                            ok = true
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        failed += next
-                        e.message?.let(onError)
-                    } finally {
-                        inFlight -= next
-                        roundEnd(ok)
-                    }
-                }
-            }
-        }
-    }
-
     // ── 計時：一輪 = 從開始有東西要翻，到全部翻完 ──
     private val roundLock = Any()
     private var roundActive = 0
@@ -154,6 +121,40 @@ class BlockTranslator(
     fun retryFailed() {
         failed.clear()
         wanted.update { it.copy(epoch = it.epoch + 1) }
+    }
+
+    // 放在所有屬性的後面：viewModelScope 會馬上開始執行這些工作，那時上面的屬性都要已經初始化好
+    init {
+        repeat(MAX_PARALLEL) {
+            scope.launch {
+                while (true) {
+                    val next = claim() ?: run {
+                        roundIdle()
+                        wanted.first { request -> hasRoom() && request.texts.any(::available) }
+                        null
+                    } ?: continue
+                    val src = this@BlockTranslator.source
+                    var ok = false
+                    roundBegin()
+                    try {
+                        val text = translate(next, src)
+                        // 翻到一半換了方向（日→中 改成 中→日）：這筆結果不要了
+                        if (src == this@BlockTranslator.source) {
+                            _translations.update { old -> trim(old) + (next to text) }
+                            ok = true
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        failed += next
+                        e.message?.let(onError)
+                    } finally {
+                        inFlight -= next
+                        roundEnd(ok)
+                    }
+                }
+            }
+        }
     }
 
     companion object {

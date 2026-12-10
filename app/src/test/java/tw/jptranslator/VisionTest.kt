@@ -316,6 +316,20 @@ class VisionTest {
         }
     }
 
+    @Test
+    fun blockTranslatorCanStartOnAnImmediateDispatcher() = runBlocking {
+        // viewModelScope 用的是「馬上執行」的 dispatcher：建構到一半工作就開始跑了，那時所有屬性都要已經初始化好
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val tr = BlockTranslator(scope, Lang.JA, parallel = { 2 }) { text, _ -> text.uppercase() }
+        try {
+            tr.want(listOf("a", "b"))
+            withTimeout(5000) { tr.translations.first { it.size == 2 } }
+            assertEquals(2, withTimeout(5000) { tr.lastRound.first { it != null } }!!.count)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     // ── 直排文字（漫畫對話框）──────────────────────────────────────
 
     private fun column(text: String, left: Int, top: Int, width: Int = 30) =

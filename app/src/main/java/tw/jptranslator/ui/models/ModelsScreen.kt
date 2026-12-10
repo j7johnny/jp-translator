@@ -29,15 +29,15 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import tw.jptranslator.ui.common.Button
+import tw.jptranslator.ui.common.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.common.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.common.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,6 +63,8 @@ import tw.jptranslator.models.ModelManager.Companion.formatBytes
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
 import tw.jptranslator.ui.common.Pill
+import tw.jptranslator.ui.theme.Seal
+import tw.jptranslator.ui.theme.paper
 
 /** 模型管理。[kind]：這一頁列出翻譯模型還是語音辨識模型。 */
 @Composable
@@ -156,8 +158,7 @@ fun ModelsScreen(kind: ModelKind) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.large)
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .paper(color = MaterialTheme.colorScheme.surfaceContainerLow)
                         .padding(16.dp),
                 ) {
                     Text("匯入自己的 GGUF 模型", style = MaterialTheme.typography.titleMedium)
@@ -236,11 +237,7 @@ fun ModelsScreen(kind: ModelKind) {
 
 @Composable
 private fun SelectedBadge(text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(text, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-    }
+    Seal(text, Modifier.padding(vertical = 4.dp), filled = true, color = MaterialTheme.colorScheme.primary, onColor = MaterialTheme.colorScheme.onPrimary)
 }
 
 @Composable
@@ -254,28 +251,20 @@ private fun ModelCard(
     onDelete: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.large
+    val shape = RoundedCornerShape(6.dp)
     val using = inUse && state == InstallState.Installed
     Column(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (using) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainerLow)
+            .background(if (using) scheme.surfaceContainerLowest else scheme.surfaceContainerLow)
             .border(BorderStroke(if (using) 2.dp else 1.dp, if (using) scheme.primary else scheme.outlineVariant), shape)
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(spec.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            if (spec.recommended) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(scheme.tertiaryContainer).padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Star, null, tint = scheme.onTertiaryContainer, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("推薦", style = MaterialTheme.typography.labelMedium, color = scheme.onTertiaryContainer)
-                }
-            }
+            // 推薦的蓋一個朱印
+            if (spec.recommended) Seal("推薦", tilt = -5f, style = MaterialTheme.typography.labelMedium)
         }
         Text(
             "${formatBytes(spec.totalBytes)}・" + spec.languages.joinToString("、") { it.label },

@@ -40,7 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.common.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -66,7 +66,10 @@ import tw.jptranslator.service.SubtitleBus
 import tw.jptranslator.service.SubtitleLine
 import tw.jptranslator.service.SubtitleService
 import tw.jptranslator.service.SubtitleSource
+import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.common.BigActionButton
+import tw.jptranslator.ui.common.Foldout
+import tw.jptranslator.ui.common.SwitchRow
 import tw.jptranslator.ui.common.ChoiceCard
 import tw.jptranslator.ui.common.GroupLabel
 import tw.jptranslator.ui.common.LocalAppNav
@@ -80,11 +83,25 @@ import tw.jptranslator.ui.common.findActivity
 import tw.jptranslator.ui.theme.forLang
 import tw.jptranslator.ui.theme.langColor
 
+/** 「字幕」分頁裡的兩個子頁。 */
+enum class SubtitlesPage(val label: String) {
+    /** 邊播邊翻：浮在畫面上的即時字幕 */
+    LIVE("即時字幕"),
+
+    /** 手機裡的影片慢慢轉成 .srt 字幕檔 */
+    VIDEO("影片轉字幕"),
+}
+
 /**
  * 「字幕」分頁。[autoStart]：從捷徑或快速設定方塊進來時，打開這一頁就直接開始。
  */
 @Composable
-fun SubtitlesScreen(autoStart: Boolean = false, onAutoStartConsumed: () -> Unit = {}) {
+fun SubtitlesScreen(
+    autoStart: Boolean = false,
+    onAutoStartConsumed: () -> Unit = {},
+    page: SubtitlesPage = SubtitlesPage.LIVE,
+    onPage: (SubtitlesPage) -> Unit = {},
+) {
     val context = LocalContext.current
     val g = App.graph
     val nav = LocalAppNav.current
@@ -205,8 +222,20 @@ fun SubtitlesScreen(autoStart: Boolean = false, onAutoStartConsumed: () -> Unit 
         if (running && follow && count > 0) listState.animateScrollToItem(count - 1)
     }
 
+    val videoRunning by VideoSubtitleBus.running.collectAsState()
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("字幕")
+        SegmentedChoice(
+            SubtitlesPage.entries.map { it to if (it == SubtitlesPage.VIDEO && videoRunning) "${it.label}・處理中" else it.label },
+            page,
+            onPage,
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+            fill = true,
+        )
+        if (page == SubtitlesPage.VIDEO) {
+            VideoSubtitlePage()
+            return@Column
+        }
 
         LazyColumn(
             state = listState,
@@ -301,48 +330,30 @@ fun SubtitlesScreen(autoStart: Boolean = false, onAutoStartConsumed: () -> Unit 
 
             // 字幕外觀：平常收起來；執行中也可以調整，馬上看得到效果
             item {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.large)
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                Foldout(
+                    "字幕外觀",
+                    showLook,
+                    { showLook = !showLook },
+                    summary = "${settings.subtitleFontSp} sp・" + if (settings.subtitleShowOriginal) "含原文" else "只有中文",
                 ) {
-                    Row(Modifier.fillMaxWidth().clickable { showLook = !showLook }, verticalAlignment = Alignment.CenterVertically) {
-                        Text("字幕外觀", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "${settings.subtitleFontSp} sp・" + if (settings.subtitleShowOriginal) "含原文" else "只有中文",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Icon(
-                            if (showLook) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            if (showLook) "收起" else "展開",
-                            Modifier.padding(start = 4.dp).size(22.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    AnimatedVisibility(showLook) {
-                        Column(Modifier.padding(top = 8.dp)) {
-                            Text("字幕大小：${settings.subtitleFontSp} sp", style = MaterialTheme.typography.bodyMedium)
-                            Slider(
-                                value = settings.subtitleFontSp.toFloat(),
-                                onValueChange = { v -> g.settings.update { it.copy(subtitleFontSp = v.toInt()) } },
-                                valueRange = 14f..40f,
-                                steps = 25,
-                            )
-                            Text("背景不透明度：${(settings.subtitleOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
-                            Slider(
-                                value = settings.subtitleOpacity,
-                                onValueChange = { v -> g.settings.update { it.copy(subtitleOpacity = v) } },
-                                valueRange = 0.2f..1f,
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("同時顯示日文原文", Modifier.weight(1f))
-                                Switch(settings.subtitleShowOriginal, { v -> g.settings.update { it.copy(subtitleShowOriginal = v) } })
-                            }
-                        }
-                    }
+                    Text("字幕大小：${settings.subtitleFontSp} sp", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = settings.subtitleFontSp.toFloat(),
+                        onValueChange = { v -> g.settings.update { it.copy(subtitleFontSp = v.toInt()) } },
+                        valueRange = 14f..40f,
+                        steps = 25,
+                    )
+                    Text("背景不透明度：${(settings.subtitleOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = settings.subtitleOpacity,
+                        onValueChange = { v -> g.settings.update { it.copy(subtitleOpacity = v) } },
+                        valueRange = 0.2f..1f,
+                    )
+                    SwitchRow(
+                        "同時顯示日文原文",
+                        settings.subtitleShowOriginal,
+                        { v -> g.settings.update { it.copy(subtitleShowOriginal = v) } },
+                    )
                 }
             }
 

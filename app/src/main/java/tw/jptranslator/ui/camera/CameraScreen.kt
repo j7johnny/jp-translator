@@ -48,9 +48,9 @@ import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.common.Button
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
+import tw.jptranslator.ui.common.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -98,6 +98,8 @@ import tw.jptranslator.ui.common.SegmentedChoice
 import tw.jptranslator.ui.common.StateKind
 import tw.jptranslator.ui.common.StatePill
 import tw.jptranslator.ui.theme.forLang
+import tw.jptranslator.ui.theme.plain
+import tw.jptranslator.ui.theme.wafu
 import tw.jptranslator.ui.theme.stateColors
 
 /** 畫在影像上的一塊譯文。座標是影像像素。 */
@@ -175,9 +177,11 @@ private fun ColumnScope.CameraBody(vm: CameraViewModel, ui: CameraUi, holdMode: 
         Modifier
             .weight(1f)
             .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color.Black),
+            .padding(start = 10.dp, end = 10.dp, top = 10.dp)
+            // 像裱起來的畫：細細的金邊
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black)
+            .border(1.dp, wafu.gold.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
     ) {
         // 「按住翻譯」暫停畫面時相機不關，放開按鈕馬上就能回到即時畫面
         if (hasPermission && (frozen == null || ui.holding)) {
@@ -239,13 +243,22 @@ private fun ColumnScope.CameraBody(vm: CameraViewModel, ui: CameraUi, holdMode: 
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             FilledTonalIconButton(
                 onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(52.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)),
+                shape = RoundedCornerShape(6.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
             ) { Icon(Icons.Outlined.PhotoLibrary, "從相簿選照片") }
         }
 
-        // 中間的主按鈕外面有一圈，像相機的快門
+        // 中間的主按鈕外面有兩圈（金、墨），像家紋的外框
         Box(
-            Modifier.size(84.dp).border(3.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            Modifier
+                .size(84.dp)
+                .border(1.5.dp, wafu.gold.copy(alpha = 0.8f), CircleShape)
+                .padding(4.dp)
+                .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -439,15 +452,16 @@ private fun OverlayLayer(overlays: List<Overlay>, scale: Float, offsetX: Float, 
                 Modifier
                     .offset { IntOffset(left.toInt(), top.toInt()) }
                     .size(wDp, hDp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.88f))
-                    .border(BorderStroke(1.dp, Color(0xFFC8361F).copy(alpha = 0.6f)), RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(3.dp))
+                    // 生成色的紙片、朱色的細框
+                    .background(Color(0xFFFCF8EE).copy(alpha = 0.92f))
+                    .border(BorderStroke(1.dp, Color(0xFFC23B22).copy(alpha = 0.65f)), RoundedCornerShape(3.dp))
                     .padding(horizontal = 2.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 BasicText(
                     text = if (o.number != null) "${o.number}. ${o.text}" else o.text,
-                    style = TextStyle(color = Color.Black, fontWeight = FontWeight.Medium),
+                    style = TextStyle(color = Color(0xFF1E1A16), fontWeight = FontWeight.Medium),
                     autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = 30.sp, stepSize = 1.sp),
                 )
             }
@@ -458,13 +472,13 @@ private fun OverlayLayer(overlays: List<Overlay>, scale: Float, offsetX: Float, 
 @Composable
 private fun ResultList(ui: CameraUi, onClick: (String, String) -> Unit, onRetry: () -> Unit) {
     val cloud = ui.cloud
-    Surface(color = MaterialTheme.colorScheme.surface) {
-        LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(0.38f), contentPadding = PaddingValues(12.dp)) {
+    Surface(color = Color.Transparent) {
+        LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(0.38f), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
             if (cloud != null) {
                 item {
                     Column(Modifier.padding(bottom = 8.dp)) {
                         if (cloud.result.scene.isNotBlank()) {
-                            Text(cloud.result.scene, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(cloud.result.scene, style = MaterialTheme.typography.titleMedium.plain(), fontWeight = FontWeight.Bold)
                         }
                         if (cloud.result.summary.isNotBlank()) {
                             Text(cloud.result.summary, style = MaterialTheme.typography.bodyMedium)

@@ -1,0 +1,327 @@
+package tw.jptranslator.ui.subtitles
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
+import tw.jptranslator.App
+import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.video.SrtMode
+import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.engine.video.VideoJobOptions
+import tw.jptranslator.engine.video.VideoJobPhase
+import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.service.VideoSubtitleService
+import tw.jptranslator.ui.common.BigActionButton
+import tw.jptranslator.ui.common.GroupLabel
+import tw.jptranslator.ui.common.LocalAppNav
+import tw.jptranslator.ui.common.NoticeCard
+import tw.jptranslator.ui.common.OutlinedButton
+import tw.jptranslator.ui.common.SegmentedChoice
+import tw.jptranslator.ui.common.TextButton
+import tw.jptranslator.ui.theme.Seal
+import tw.jptranslator.ui.theme.forLang
+import tw.jptranslator.ui.theme.paper
+import tw.jptranslator.ui.theme.plain
+import tw.jptranslator.ui.theme.stateColors
+
+/**
+ * 「字幕 → 影片轉字幕」：選手機裡的影片，在背景慢慢辨識、翻譯，做成 .srt 字幕檔。
+ * 這一頁只負責選影片、看進度、拿結果；真正的工作在 [VideoSubtitleService]。
+ */
+@Composable
+fun ColumnScope.VideoSubtitlePage() {
+    val context = LocalContext.current
+    val g = App.graph
+    val nav = LocalAppNav.current
+    val jobs by VideoSubtitleBus.jobs.collectAsState()
+    val settings by g.settings.state.collectAsState()
+    val states by g.models.states.collectAsState()
+
+    var mode by rememberSaveable { mutableStateOf(SrtMode.ZH_ONLY) }
+    var autoLang by rememberSaveable { mutableStateOf(false) }
+    val lang: Lang? = if (autoLang) null else Lang.JA
+    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang) || settings.cloudAsrEnabled }
+    val canTranslate = remember(states, settings) { g.translator.localModel() != null || settings.cloudReady }
+
+    var pending by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    fun enqueue(uris: List<android.net.Uri>) {
+        for (uri in uris) VideoSubtitleService.enqueue(context, uri, VideoJobOptions(sourceLang = lang, outputMode = mode))
+        if (uris.isNotEmpty()) {
+            Toast.makeText(context, "已加入 ${uris.size} 部影片，會在背景處理", Toast.LENGTH_SHORT).show()
+        }
+    }
+    // 進度顯示在通知列；沒給通知權限也照樣處理，只是看不到通知
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        enqueue(pending)
+        pending = emptyList()
+    }
+    // 用「開啟文件」選影片：App 被關掉後還讀得到，工作才能接著做
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            pending = uris
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            enqueue(uris)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { Text("影片轉字幕", style = MaterialTheme.typography.headlineSmall) }
+        item {
+            Text(
+                "選手機裡的影片，在背景慢慢辨識、翻譯，做成 .srt 字幕檔。可以一次排很多部，處理時手機照常使用。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!hasAsr) {
+            item {
+                NoticeCard(
+                    "建議下載 SenseVoice（239 MB），或日文更準的 Parakeet 日文。",
+                    title = "還沒有語音辨識模型",
+                    actionLabel = "去下載",
+                    onAction = nav.openSpeechModels,
+                )
+            }
+        } else if (!canTranslate) {
+            item {
+                NoticeCard(
+                    "先下載一個翻譯模型，或設定雲端 AI。",
+                    title = "還不能翻譯",
+                    actionLabel = "去下載",
+                    onAction = nav.openModels,
+                )
+            }
+        }
+
+        item { GroupLabel("字幕內容") }
+        item {
+            SegmentedChoice(
+                listOf(SrtMode.ZH_ONLY to "只有中文", SrtMode.BILINGUAL to "中日對照", SrtMode.TWO_FILES to "中、日各一檔"),
+                mode,
+                { mode = it },
+                Modifier.fillMaxWidth(),
+                fill = true,
+            )
+        }
+        item { GroupLabel("影片的語言") }
+        item {
+            SegmentedChoice(
+                listOf(false to "日文", true to "中日文自動判斷"),
+                autoLang,
+                { autoLang = it },
+                Modifier.fillMaxWidth(),
+                fill = true,
+            )
+        }
+
+        if (jobs.isNotEmpty()) {
+            item { GroupLabel("工作") }
+            // 新的排上面
+            items(jobs.asReversed(), key = { it.id }) { job -> JobCard(job) }
+        }
+        item { Spacer(Modifier.height(4.dp)) }
+    }
+
+    BigActionButton(
+        text = if (!hasAsr) "先下載語音辨識模型" else "選擇影片",
+        icon = Icons.Outlined.VideoFile,
+        running = false,
+        onClick = { if (!hasAsr) nav.openSpeechModels() else picker.launch(arrayOf("video/*", "audio/*")) },
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+    )
+}
+
+/** 一部影片的工作：狀態印、進度、最新幾句，以及這個狀態下能做的事。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun JobCard(job: VideoJob) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
+    val sc = stateColors
+    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = VideoSubtitleService.saveCopyTo(context, job.id, uri)
+                Toast.makeText(context, if (ok) "已另存字幕檔" else "另存失敗", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().paper().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                job.displayName,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall.plain(),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(10.dp))
+            when (job.phase) {
+                VideoJobPhase.DONE -> Seal("完成", color = sc.ok, tilt = -4f)
+                VideoJobPhase.FAILED -> Seal("失敗", color = scheme.error, tilt = -4f)
+                VideoJobPhase.CANCELLED -> Seal("已取消", color = scheme.outline)
+                VideoJobPhase.QUEUED -> Seal("排隊中", color = scheme.outline)
+                else -> Seal(job.phase.label, filled = true)
+            }
+        }
+
+        if (job.phase.active) {
+            ProgressLine(job.overallProgress)
+            Text(progressText(job), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        } else if (job.phase == VideoJobPhase.DONE) {
+            val where = job.outputs.mapNotNull { it.exportedPath }.distinct()
+            Text(
+                buildString {
+                    append("${job.totalCues} 句・花了 ${duration(job.elapsedMs)}")
+                    if (job.failedCues > 0) append("・${job.failedCues} 句沒翻成功（保留原文）")
+                    if (where.isNotEmpty()) append("\n存在：${where.joinToString("、")}")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        job.error?.takeIf { job.phase == VideoJobPhase.FAILED }?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+        }
+        job.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
+
+        // 最新的兩句：看得到它真的在動，也能順便確認辨識和翻譯的品質
+        if (job.phase.active && job.preview.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(scheme.surfaceContainer).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (line in job.preview.takeLast(2)) {
+                    Column {
+                        Text(
+                            "${clock(line.startMs)}　${line.source}",
+                            style = MaterialTheme.typography.bodySmall.forLang(Lang.JA),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (line.translation.isNotBlank()) {
+                            Text(line.translation, style = MaterialTheme.typography.bodyMedium.forLang(Lang.ZH), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                job.phase.active -> TextButton(onClick = { VideoSubtitleService.cancel(job.id) }) { Text("取消") }
+                else -> {
+                    if (job.phase == VideoJobPhase.DONE) {
+                        OutlinedButton(onClick = { open(context, VideoSubtitleService.openVideoIntent(context, job.id), "找不到可以播放這部影片的 App") }) {
+                            Text("看影片")
+                        }
+                        OutlinedButton(onClick = { open(context, VideoSubtitleService.shareIntent(context, job.id), "沒有可以分享的 App") }) {
+                            Text("分享字幕")
+                        }
+                        OutlinedButton(onClick = { saveAs.launch(job.outputs.firstOrNull()?.fileName ?: "字幕.srt") }) { Text("另存") }
+                    }
+                    if (job.canResume) {
+                        OutlinedButton(onClick = { VideoSubtitleService.resume(context, job.id) }) {
+                            Text(if (job.phase == VideoJobPhase.DONE) "重翻失敗的句子" else "繼續")
+                        }
+                    }
+                    TextButton(onClick = { VideoSubtitleService.remove(context, job.id) }) { Text("移除") }
+                }
+            }
+        }
+    }
+}
+
+/** 進度條：方正的，像一條染到一半的布。 */
+@Composable
+private fun ProgressLine(progress: Float) {
+    val scheme = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth().height(6.dp).clip(MaterialTheme.shapes.extraSmall).background(scheme.surfaceContainerHighest)) {
+        Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(6.dp).background(scheme.primary))
+    }
+}
+
+private fun progressText(job: VideoJob): String = buildString {
+    when (job.phase) {
+        VideoJobPhase.QUEUED -> append("等前面的影片處理完")
+        VideoJobPhase.RECOGNIZING -> {
+            append("辨識語音 ${(job.recognitionProgress * 100).toInt()}%")
+            if (job.recognizedCount > 0) append("・已辨識 ${job.recognizedCount} 句")
+        }
+        VideoJobPhase.TRANSLATING -> append("翻譯 ${job.translatedCues}／${job.totalCues} 句")
+        else -> append(job.phase.label)
+    }
+    job.asrModelName?.takeIf { job.phase == VideoJobPhase.RECOGNIZING }?.let { append("・$it") }
+    if (job.elapsedMs > 0) append("・已花 ${duration(job.elapsedMs)}")
+    job.etaMs?.takeIf { it > 0 }?.let { append("・大約還要 ${duration(it)}") }
+}
+
+private fun open(context: Context, intent: Intent?, failure: String) {
+    val ok = intent != null && runCatching { context.startActivity(intent) }.isSuccess
+    if (!ok) Toast.makeText(context, failure, Toast.LENGTH_SHORT).show()
+}
+
+/** 65000 → 「1 分 5 秒」 */
+private fun duration(ms: Long): String {
+    val s = ms / 1000
+    return when {
+        s >= 3600 -> "${s / 3600} 小時 ${s % 3600 / 60} 分"
+        s >= 60 -> "${s / 60} 分 ${s % 60} 秒"
+        else -> "$s 秒"
+    }
+}
+
+/** 字幕的時間：83000 → 「1:23」 */
+private fun clock(ms: Long): String {
+    val s = ms / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}

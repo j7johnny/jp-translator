@@ -30,7 +30,7 @@ fun SettingsTab(page: SettingsPage, onPage: (SettingsPage) -> Unit) {
             SettingsPage.entries.map { it to it.label },
             page,
             onPage,
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
             fill = true,
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {

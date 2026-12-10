@@ -361,7 +361,7 @@ class VideoSubtitleService : LifecycleService() {
         const val EXTRA_JOB_ID = "jobId"
 
         /** 點通知時打開主畫面的哪個分頁（[MainActivity.EXTRA_TAB]）；影片字幕的畫面放在別的分頁時改這裡。 */
-        const val NOTIFICATION_TAB = "subtitles"
+        const val NOTIFICATION_TAB = "video"
 
         private const val CHANNEL_PROGRESS = "video_subtitles"
         private const val CHANNEL_DONE = "video_subtitles_done"

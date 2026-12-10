@@ -16,15 +16,36 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Icon
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -58,23 +79,30 @@ import tw.jptranslator.ui.conversation.ConversationScreen
 import tw.jptranslator.ui.screen.ScreenTranslateScreen
 import tw.jptranslator.ui.settings.SettingsPage
 import tw.jptranslator.ui.settings.SettingsTab
+import tw.jptranslator.ui.subtitles.SubtitlesPage
 import tw.jptranslator.ui.subtitles.SubtitlesScreen
+import tw.jptranslator.ui.common.pageGround
+import tw.jptranslator.ui.theme.Band
+import tw.jptranslator.ui.theme.Hem
 import tw.jptranslator.ui.theme.JpTranslatorTheme
-import tw.jptranslator.ui.theme.isAppDark
+import tw.jptranslator.ui.theme.Kamon
+import tw.jptranslator.ui.theme.pressScale
 import tw.jptranslator.ui.theme.stateColors
+import tw.jptranslator.ui.theme.wafu
 
 /** 下方的分頁。順序照使用頻率排：相機、螢幕、字幕最常用，對話其次，設定最後。 */
-enum class Tab(val key: String, val label: String, val icon: ImageVector) {
-    CAMERA("camera", "相機", Icons.Outlined.CameraAlt),
-    SCREEN("screen", "螢幕", Icons.AutoMirrored.Outlined.ScreenShare),
-    SUBTITLES("subtitles", "字幕", Icons.Outlined.ClosedCaption),
-    CONVERSATION("conversation", "對話", Icons.Outlined.Forum),
-    SETTINGS("settings", "設定", Icons.Outlined.Tune);
+enum class Tab(val key: String, val label: String, val icon: ImageVector, /** 分頁列上家紋裡的那個字 */ val mark: String) {
+    CAMERA("camera", "相機", Icons.Outlined.CameraAlt, "攝"),
+    SCREEN("screen", "螢幕", Icons.AutoMirrored.Outlined.ScreenShare, "螢"),
+    SUBTITLES("subtitles", "字幕", Icons.Outlined.ClosedCaption, "幕"),
+    CONVERSATION("conversation", "對話", Icons.Outlined.Forum, "話"),
+    SETTINGS("settings", "設定", Icons.Outlined.Tune, "設");
 
     companion object {
         /** 「models」是舊版的模型分頁，現在併在設定裡。 */
         fun fromKey(key: String?): Tab? = when (key) {
             "models" -> SETTINGS
+            "video" -> SUBTITLES
             else -> entries.firstOrNull { it.key == key }
         }
     }
@@ -99,14 +127,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by App.graph.settings.state.collectAsState()
             JpTranslatorTheme(settings.themeMode) {
-                // 狀態列、導覽列上的圖示顏色要跟著 App 的深淺色（不一定和系統相同）
-                val dark = isAppDark
-                DisposableEffect(dark) {
-                    val style = if (dark) {
-                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                    }
+                // 最上面、最下面都是藍染的布條（深淺色主題都是深色的），狀態列、導覽列的圖示一律用淺色
+                DisposableEffect(Unit) {
+                    val style = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                     onDispose { }
                 }
@@ -169,6 +192,7 @@ internal fun AppRoot(
         mutableStateOf(Tab.fromKey(requestedTab.value) ?: Tab.fromKey(g.settings.current.lastTab) ?: Tab.CAMERA)
     }
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.TRANSLATE_MODELS) }
+    var subtitlesPage by rememberSaveable { mutableStateOf(SubtitlesPage.LIVE) }
     val requested by requestedTab.collectAsState()
     val start by requestedStart.collectAsState()
     val incomingText by incoming.collectAsState()
@@ -181,6 +205,9 @@ internal fun AppRoot(
     LaunchedEffect(requested) {
         requested?.let { key ->
             if (key == "models") settingsPage = SettingsPage.TRANSLATE_MODELS
+            // 「video」是影片轉字幕的通知：打開字幕分頁的那個子頁
+            if (key == "video") subtitlesPage = SubtitlesPage.VIDEO
+            if (key == Tab.SUBTITLES.key) subtitlesPage = SubtitlesPage.LIVE
             Tab.fromKey(key)?.let { go(it) }
             requestedTab.value = null
         }
@@ -216,37 +243,19 @@ internal fun AppRoot(
 
     CompositionLocalProvider(LocalAppNav provides nav) {
         Scaffold(
+            // 每一頁最上面的布條自己會鋪到狀態列後面
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                    Tab.entries.forEach { t ->
-                        val running = (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && subtitlesRunning)
-                        NavigationBarItem(
-                            selected = tab == t,
-                            onClick = { go(t) },
-                            icon = {
-                                // 螢幕翻譯、字幕正在執行時，分頁上有一個朱色的點
-                                BadgedBox(badge = {
-                                    if (running) {
-                                        Badge(
-                                            Modifier.semantics { contentDescription = "執行中" },
-                                            containerColor = stateColors.live,
-                                        )
-                                    }
-                                }) { Icon(t.icon, null) }
-                            },
-                            label = { Text(t.label) },
-                            colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                            ),
-                        )
-                    }
-                }
+                TabBar(tab, ::go) { t -> (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && subtitlesRunning) }
             },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                when (tab) {
+            AnimatedContent(
+                targetState = tab,
+                modifier = Modifier.fillMaxSize().padding(padding).pageGround(),
+                transitionSpec = { fadeIn(tween(200, delayMillis = 60)) togetherWith fadeOut(tween(90)) },
+                label = "tab",
+            ) { current ->
+                when (current) {
                     Tab.CAMERA -> CameraScreen(cameraVm)
                     Tab.SCREEN -> ScreenTranslateScreen(
                         cameraVm,
@@ -256,9 +265,64 @@ internal fun AppRoot(
                     Tab.SUBTITLES -> SubtitlesScreen(
                         autoStart = start == Tab.SUBTITLES.key,
                         onAutoStartConsumed = { requestedStart.value = null },
+                        page = subtitlesPage,
+                        onPage = { subtitlesPage = it },
                     )
                     Tab.CONVERSATION -> ConversationScreen(conversationVm, incomingText) { incoming.value = null }
                     Tab.SETTINGS -> SettingsTab(settingsPage) { settingsPage = it }
+                }
+            }
+        }
+    }
+}
+
+/** 最下面的分頁列：一條藍染的布，每個分頁是一個家紋；正在執行的分頁右上角有一顆朱色的點。 */
+@Composable
+private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, running: (Tab) -> Boolean) {
+    val w = wafu
+    val live = stateColors.live
+    Band(Modifier.fillMaxWidth(), hem = Hem.TOP) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .height(70.dp)
+                .selectableGroup(),
+        ) {
+            Tab.entries.forEach { t ->
+                val on = t == selected
+                val source = remember { MutableInteractionSource() }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .selectable(on, source, ripple(bounded = false, radius = 36.dp, color = w.onBand), role = Role.Tab) { onSelect(t) }
+                        .pressScale(source, 0.92f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box {
+                        Kamon(t.mark, on)
+                        if (running(t)) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 3.dp, y = (-2).dp)
+                                    .size(11.dp)
+                                    .background(w.band, CircleShape)
+                                    .padding(1.5.dp)
+                                    .background(live, CircleShape)
+                                    .semantics { contentDescription = "執行中" },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        t.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                        color = w.onBand.copy(alpha = if (on) 1f else 0.72f),
+                    )
                 }
             }
         }
