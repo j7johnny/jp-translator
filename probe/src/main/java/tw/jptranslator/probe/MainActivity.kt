@@ -154,9 +154,16 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         stop = Button(this).apply {
             text = "停止"
+            // 0.9.2：先確認（和「縮到背景」在同一排，容易誤按）
             setOnClickListener {
-                runner?.stop()
-                status.text = "停止中：等目前這一項結束後寫出結果檔…"
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setMessage("確定要停止全部測試嗎？已經跑完的項目會寫進結果檔。")
+                    .setPositiveButton("停止") { _, _ ->
+                        runner?.stop()
+                        status.text = "停止中：等目前這一項結束後寫出結果檔…"
+                    }
+                    .setNegativeButton("繼續測試", null)
+                    .show()
             }
         }
         bgButton = Button(this).apply {
@@ -498,6 +505,16 @@ class MainActivity : Activity() {
     override fun onStop() {
         visible = false
         super.onStop()
+    }
+
+    // 0.9.2：測試中按返回不要關掉主畫面（關掉會停止測試）；測試畫面沒在跑時回到設定
+    @Deprecated("Activity.onBackPressed")
+    override fun onBackPressed() {
+        when {
+            runner != null -> Toast.makeText(this, "測試進行中：要停止請按「停止」；要用手機做別的事請按「縮到背景」", Toast.LENGTH_LONG).show()
+            runView.visibility == View.VISIBLE -> showRun(false)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
     }
 
     override fun onDestroy() {

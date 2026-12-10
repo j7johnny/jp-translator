@@ -95,9 +95,15 @@ class WorkerActivity : Activity() {
         val stop = android.widget.Button(this).apply {
             text = "停止全部測試"
             setOnClickListener {
-                // 主畫面被蓋住按不到：留個檔案給主行程看，然後結束這個子行程（這一項記為「使用者停止」）
-                runCatching { java.io.File(filesDir, STOP_FILE).writeText("stop") }
-                android.os.Process.killProcess(android.os.Process.myPid())
+                android.app.AlertDialog.Builder(this@WorkerActivity)
+                    .setMessage("確定要停止全部測試嗎？已經跑完的項目會寫進結果檔。")
+                    .setPositiveButton("停止") { _, _ ->
+                        // 主畫面被蓋住按不到：留個檔案給主行程看，然後結束這個子行程（這一項記為「使用者停止」）
+                        runCatching { java.io.File(filesDir, STOP_FILE).writeText("stop") }
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }
+                    .setNegativeButton("繼續測試", null)
+                    .show()
             }
         }
         setContentView(LinearLayout(this).apply {
@@ -160,6 +166,6 @@ class WorkerActivity : Activity() {
 
     @Deprecated("Activity.onBackPressed")
     override fun onBackPressed() {
-        Toast.makeText(this, "測試進行中，要停止請回主畫面按「停止」", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "測試進行中：要停止請按「停止全部測試」；要用手機做別的事請按「縮到背景」（可以在背景跑的項目才有）", Toast.LENGTH_LONG).show()
     }
 }
