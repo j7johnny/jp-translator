@@ -39,6 +39,13 @@ object Models {
     // 同一個模型的 fp32 版（900 MB）：QNN 的 NPU／GPU 不能跑 int8 動態量化的模型，要用這個（在 NPU 上以 fp16 計算）
     val senseVoiceFp32 = hf(SENSE_VOICE, "model.onnx", 937_617_178, "977016bd9c79f9eb343430b5cc305e07ab64d5212dff41b0dcfa1694bee9a8cb")
 
+    // v0.7：修正 LayerNorm 在 fp16 溢位的兩種版本（repo 的 probe-models/ 腳本產生，CI 發佈在 probe-models Release）
+    private const val PROBE_MODELS = "https://github.com/j7johnny/jp-translator/releases/download/probe-models"
+    val senseVoiceLn = ModelFile("sensevoice-ln.onnx", "$PROBE_MODELS/sensevoice-ln.onnx", 937_411_926,
+        "f7685c6e77702d29cf0f03d918520e5b6b4d9c786340573fe31550b0e3d33c0f")
+    val senseVoiceScaled = ModelFile("sensevoice-scaled.onnx", "$PROBE_MODELS/sensevoice-scaled.onnx", 937_653_054,
+        "d6f4adc7432258b9e2b0575c39edd250b934147d0230b829b5a443b99f286044")
+
     fun dir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, "models").apply { mkdirs() }
 

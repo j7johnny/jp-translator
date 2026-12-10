@@ -40,6 +40,8 @@ data class Options(
     val geniexHub: Boolean = true,
     val asr: Boolean = true,
     val qnn: Boolean = true,
+    /** v0.7：SenseVoice 修正 LayerNorm 的兩種版本（各 900 MB）在 QNN NPU 上跑。 */
+    val asrFix: Boolean = true,
     val sustained: Boolean = true,
     val top: Boolean = true,
     /** v5：快速模式＝每組 1 次、掃描的設定變少、連續測試變短。 */
@@ -121,6 +123,8 @@ class Runner(
     @Volatile private var skipCurrent = false
     @Volatile private var skipRest = false
     @Volatile var plan: Remote.Plan? = null
+    /** v0.7：使用者寫的測試環境（例如拆殼、外接風扇、接電源）：寫進結果檔、貼到 GitHub。 */
+    @Volatile var envNote: String = ""
     private var planErr: String? = null
     private val extraSkip: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** 要插隊跑的項目：代號＋額外參數（/probe rerun、/probe try）。 */
@@ -189,6 +193,7 @@ class Runner(
                 .joinToString("\n") { "${it.id}｜${it.title}｜約 ${fmtDur(it.est)}" }
             onLine("▶ 開始：${p.text}")
             Remote.important("開始測試（${BuildConfig.VERSION_NAME}）：${p.text}\n參數：$o" +
+                (if (envNote.isNotBlank()) "\n測試環境：$envNote" else "") +
                 (plan?.let { "\nGitHub 測試計畫：${it.describe()}" } ?: ""))
             Remote.routine("項目清單（代號｜項目｜預估）：\n```\n$list\n```")
             body(o, models)
@@ -241,6 +246,7 @@ class Runner(
         val ggufErr = mutableMapOf<String, String>()
         var asrErr: String? = null
         var fp32Err: String? = null
+        val fixErr = mutableMapOf<String, String>()
         var bigErr: String? = null
         val needBig = o.big && (o.kleidi || o.geniex)
         if (needGguf || o.asr || needBig) {
@@ -248,6 +254,7 @@ class Runner(
                 if (needGguf) Models.QUANTS.forEach { add(Models.gguf.getValue(it)) }
                 if (needBig) add(Models.gguf4b)
                 if (o.asr) { addAll(Models.senseVoice); if (BuildConfig.WITH_ORT_QNN) add(Models.senseVoiceFp32) }
+                if (o.asr && o.asrFix && BuildConfig.WITH_ORT_QNN) { add(Models.senseVoiceLn); add(Models.senseVoiceScaled) }
             }
             if (planning) {
                 val missing = wanted.filterNot { Models.ready(context, it) }.sumOf { it.size }
@@ -270,6 +277,7 @@ class Runner(
                         when {
                             m === Models.gguf4b -> bigErr = err
                             m === Models.senseVoiceFp32 -> fp32Err = err
+                            m === Models.senseVoiceLn || m === Models.senseVoiceScaled -> if (err != null) fixErr[m.name] = err
                             m in Models.senseVoice -> if (err != null) asrErr = "${m.name}：$err"
                             else -> Models.QUANTS.firstOrNull { Models.gguf.getValue(it) === m }?.let { q -> if (err != null) ggufErr[q] = err }
                         }
@@ -446,6 +454,20 @@ class Runner(
                             putBoolean("fp16", fp16)
                         }
                         run(Job(id, "5", title, "ort-asr", args, 20, top = useTop))
+                    }
+                    // v0.7：v5 查到 NPU 輸出空白的原因＝LayerNorm 拆成 Pow 等小運算，142 處有 137 處平方後超過 fp16 上限。
+                    // 兩種修正版：ln＝融合成 LayerNormalization；scaled＝Pow 前先除以 2 的次方。CPU 先對答案，再上 NPU、GPU。
+                    if (o.asrFix) for ((tag, m) in listOf("ln" to Models.senseVoiceLn, "scaled" to Models.senseVoiceScaled)) {
+                        for (p in listOf("cpu", "qnn-htp", "qnn-gpu")) {
+                            if (p == "qnn-gpu" && o.quick) continue
+                            val id = "asr-$tag-${p.removePrefix("qnn-")}"
+                            val title = "ONNX Runtime SenseVoice 修正版（${if (tag == "ln") "融合 LayerNorm" else "Pow 前縮放"}，固定形狀）：$p"
+                            fixErr[m.name]?.let { skip(id, "5", title, "模型下載失敗：$it") } ?: run(Job(id, "5", title, "ort-asr", Bundle().apply {
+                                putString("provider", p); putString("model", Models.file(context, m).path)
+                                putString("tokens", tokens); putString("wav", wav); putInt("threads", 4); putBoolean("freeze", true)
+                                putBoolean("fp16", true)
+                            }, 20, top = useTop))
+                        }
                     }
                 }
             }
@@ -1026,6 +1048,7 @@ class Runner(
         sb.appendLine("裝置：${Build.MANUFACTURER} ${Build.MODEL}，Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}），${Build.DISPLAY}")
         sb.appendLine("開始：${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(started))}，共 ${(System.currentTimeMillis() - started) / 1000} 秒")
         sb.appendLine("參數：$o")
+        if (envNote.isNotBlank()) sb.appendLine("測試環境備註：$envNote")
         plan?.let { sb.appendLine("GitHub 測試計畫：${it.describe()}") }
         if (extraSkip.isNotEmpty()) sb.appendLine("遠端指令略過：${extraSkip.joinToString()}")
         if (cancelled) sb.appendLine("※ 使用者中途停止了測試")

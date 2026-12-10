@@ -14,7 +14,7 @@
 }
 ```
 
-- `options`：覆寫畫面上的設定，欄位名稱同 `Options`（`Runner.kt`）：`sys diag gpuInfo cpuBench kleidi gpuBench geniex big geniexHub asr qnn sustained top quick`
+- `options`：覆寫畫面上的設定，欄位名稱同 `Options`（`Runner.kt`）：`sys diag gpuInfo cpuBench kleidi gpuBench geniex big geniexHub asr asrFix qnn sustained top quick`
   （true/false）、`pp tg reps cooldown maxThreads minutes npuMinutes rest`（整數）。只在開始時套用。
 - `only`／`skip`：項目代號，可以用 `*` 結尾當萬用字元。`only` 空的＝全部。
 - `params`：個別項目送給子行程的參數（整數、小數、布林、字串、整數陣列），例如 llama-bench 的
@@ -35,6 +35,7 @@
 | `npu-Q4_0` `npu-Q4_0-svc` `npu-Q4_K_M` `npu-4b` | GenieX llama.cpp NPU（`-svc`＝不是 top-app 的對照） |
 | `hub-pull-Qwen3-1.7B` `hub-Qwen3-1.7B` `hub-pull-Qwen3-4B` `hub-Qwen3-4B` | AI Hub 預編譯模型（QAIRT） |
 | `asr-sherpa` `ort-info` `asr-int8-cpu` `asr-fp32-cpu` `asr-htp-fp16` `asr-htp-fp32` `asr-gpu` | SenseVoice |
+| `asr-ln-cpu` `asr-ln-htp` `asr-ln-gpu` `asr-scaled-cpu` `asr-scaled-htp` `asr-scaled-gpu` | SenseVoice 修正版（0.7.0） |
 | `qnn` | QNN HTP 後端載入 |
 | `s-cpu` `s-cpu-adpf` `s-kleidi` `s-kleidi-adpf` `s-sus` `s-npu` `s-qairt` | 連續測試 |
 

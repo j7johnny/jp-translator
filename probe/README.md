@@ -7,6 +7,18 @@
 - 是獨立的 Gradle 專案：不修改 `app/`，也不影響正式版的建置、版本號和 CI 發佈流程。
 - 不需要 root，不會更動手機的系統設定。
 
+## 0.7.0：SenseVoice 在 NPU 上輸出空白的修正版
+
+v5 查到原因：SenseVoice 匯出的 LayerNorm 拆成 ReduceMean／Sub／Pow／Sqrt／Div，142 處有 137 處的 Pow 輸出超過 fp16 上限
+（最大 1.9×10⁹ ＞ 65504），QNN HTP 用 fp16 算就整個溢位，輸出變空白（「fp32 精度」選項在 HTP 上沒有效果，兩次結果完全相同）。
+`../probe-models/sensevoice_fix.py` 產生兩種修正版（CI 發佈在 `probe-models` Release，App 自動下載，各約 900 MB）：
+
+- `-ln`：每一處融合成 `LayerNormalization`（opset 17），交給 QNN 自己的 LayerNorm 實作。
+- `-scaled`：Pow 之前先除以每一層的 2 的次方 k（用五段測試錄音校正，縮到 |x| ≤ 4），eps 也除以 k²，數學上等價。
+
+兩者在電腦 CPU 上和原模型每一幀選到的字都相同（124/124）。新項目：`asr-ln-cpu／htp／gpu`、`asr-scaled-cpu／htp／gpu`。
+另外設定頁新增「測試環境備註」（拆殼、風扇、接電源等），寫進結果檔、貼到 GitHub。
+
 ## 0.6.0：遠端試跑與查詢（接近接著 adb 的用法）
 
 - `/probe try <代號> 參數=值 …`：用指定參數跑一次某一項（例如 `cfgThreads=5,6 cfgPin=1,1`）；測試中會在下一項之前插隊，

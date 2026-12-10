@@ -39,6 +39,7 @@ class MainActivity : Activity() {
     private lateinit var share: Button
     private lateinit var save: Button
     private lateinit var bgButton: Button
+    private lateinit var envNote: EditText
     private lateinit var lastButton: Button
     private lateinit var runTitle: TextView
     private lateinit var doneRow: LinearLayout
@@ -95,6 +96,7 @@ class MainActivity : Activity() {
         check("big", "E. 大一號模型 Qwen3 4B Q4_0（NPU 與 KleidiAI CPU；下載 2.2 GB）", d.big)
         check("geniexHub", "E2. AI Hub 預編譯模型（QAIRT NPU）：Qwen3-1.7B、Qwen3-4B" + missing(BuildConfig.WITH_GENIEX), d.geniexHub)
         check("asr", "5. SenseVoice：sherpa cpu、ONNX Runtime cpu、固定形狀模型的 QNN NPU／GPU（fp32 900 MB）", d.asr)
+        check("asrFix", "5b. SenseVoice 修正版（LayerNorm 改寫，讓 NPU 的 fp16 不溢位）：cpu／NPU／GPU（下載 2 × 900 MB）", d.asrFix)
         check("qnn", "6. Qualcomm QNN HTP（NPU）後端能不能載入", d.qnn)
         check("sustained", "S. 連續測試：CPU 一般版／KleidiAI 版（各有無 ADPF）、NPU（排在最後）", d.sustained)
 
@@ -118,6 +120,12 @@ class MainActivity : Activity() {
         field("minutes", "連續測試每一種（分鐘）", d.minutes)
         field("npuMinutes", "NPU 連續測試（分鐘）", d.npuMinutes)
         field("rest", "連續測試之間休息（秒）", d.rest)
+        envNote = EditText(this).apply {
+            hint = "測試環境備註（例如：拆殼、外接風扇、接電源）"
+            setText(getSharedPreferences("ui", MODE_PRIVATE).getString("envNote", ""))
+        }
+        root.addView(TextView(this).apply { text = "測試環境備註（寫進結果檔、貼到 GitHub；不要寫個人資料）" })
+        root.addView(envNote)
 
         start = Button(this).apply { text = "開始測試"; setOnClickListener { startRun() } }
         root.addView(start)
@@ -218,6 +226,7 @@ class MainActivity : Activity() {
             geniexHub = checks["geniexHub"]!!.isChecked,
             asr = checks["asr"]!!.isChecked,
             qnn = checks["qnn"]!!.isChecked,
+            asrFix = checks["asrFix"]!!.isChecked,
             sustained = checks["sustained"]!!.isChecked,
             top = checks["top"]!!.isChecked,
             quick = checks["quick"]!!.isChecked,
@@ -241,6 +250,8 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
         val r = Runner(applicationContext, { appendLog(it) }) { p -> runOnUiThread { showProgress(p) } }
+        r.envNote = envNote.text.toString().trim()
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putString("envNote", r.envNote).apply()
         runner = r
         start.isEnabled = false
         stop.isEnabled = true

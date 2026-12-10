@@ -302,7 +302,7 @@ object Remote {
             sys = b("sys", o.sys), diag = b("diag", o.diag), gpuInfo = b("gpuInfo", o.gpuInfo),
             cpuBench = b("cpuBench", o.cpuBench), kleidi = b("kleidi", o.kleidi), gpuBench = b("gpuBench", o.gpuBench),
             geniex = b("geniex", o.geniex), big = b("big", o.big), geniexHub = b("geniexHub", o.geniexHub),
-            asr = b("asr", o.asr), qnn = b("qnn", o.qnn), sustained = b("sustained", o.sustained), top = b("top", o.top),
+            asr = b("asr", o.asr), asrFix = b("asrFix", o.asrFix), qnn = b("qnn", o.qnn), sustained = b("sustained", o.sustained), top = b("top", o.top),
             quick = b("quick", o.quick),
             pp = i("pp", o.pp), tg = i("tg", o.tg), reps = i("reps", o.reps), cooldown = i("cooldown", o.cooldown),
             maxThreads = i("maxThreads", o.maxThreads), minutes = i("minutes", o.minutes),
