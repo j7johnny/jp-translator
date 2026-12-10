@@ -328,7 +328,7 @@ class ScreenTranslateService : LifecycleService() {
     }
 
     private fun bubbleStyle(s: tw.jptranslator.core.Settings) =
-        BubbleStyle(sealDp = s.bubbleSize.sealDp, tuck = s.bubbleTuck, holder = s.bubbleHolder)
+        BubbleStyle(sealDp = s.bubbleSize.sealDp, tuck = s.bubbleTuck, holder = s.bubbleHolder, pullDp = s.bubblePull.dp)
 
     /** 前幾次開始時說一下浮動按鈕怎麼用（換方式、結束都收在選單裡）。 */
     private fun showBubbleHint() {

@@ -41,6 +41,13 @@ enum class BubbleSize(val label: String, val sealDp: Float) {
     LARGE("大", 70f),
 }
 
+/** 從邊上把浮動按鈕往內拉多遠，放開才打開選單。 */
+enum class BubblePull(val label: String, val dp: Float) {
+    SHORT("短", 40f),
+    MEDIUM("中", 56f),
+    LONG("長", 80f),
+}
+
 /** 浮動按鈕靠邊時，圓圈吃進螢幕邊多少。 */
 enum class BubbleTuck(val label: String) {
     NONE("整顆露出"),
@@ -127,6 +134,7 @@ data class Settings(
     val bubbleSize: BubbleSize = BubbleSize.MEDIUM,
     val bubbleTuck: BubbleTuck = BubbleTuck.SOME,
     val bubbleHolder: Boolean = false,
+    val bubblePull: BubblePull = BubblePull.MEDIUM,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
 
@@ -245,6 +253,8 @@ class SettingsStore(context: Context) {
             bubbleTuck = prefs.getString("bubbleTuck", null)
                 ?.let { runCatching { BubbleTuck.valueOf(it) }.getOrNull() } ?: d.bubbleTuck,
             bubbleHolder = prefs.getBoolean("bubbleHolder", d.bubbleHolder),
+            bubblePull = prefs.getString("bubblePull", null)
+                ?.let { runCatching { BubblePull.valueOf(it) }.getOrNull() } ?: d.bubblePull,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
@@ -323,6 +333,7 @@ class SettingsStore(context: Context) {
             .putString("bubbleSize", s.bubbleSize.name)
             .putString("bubbleTuck", s.bubbleTuck.name)
             .putBoolean("bubbleHolder", s.bubbleHolder)
+            .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
             .putString("style", s.style.name)

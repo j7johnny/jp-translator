@@ -57,9 +57,14 @@ data class BubbleProgress(val ocr: Boolean = false, val done: Int = 0, val total
 
 /**
  * 浮動按鈕的樣子（設定裡可以調）：圓圈的直徑 [sealDp]（含外圈的進度）、靠邊時吃進螢幕邊多少 [tuck]、
- * 靠邊時要不要畫底座 [holder]。
+ * 靠邊時要不要畫底座 [holder]、從邊上往內拉多遠放開才打開選單 [pullDp]。
  */
-data class BubbleStyle(val sealDp: Float = 60f, val tuck: BubbleTuck = BubbleTuck.SOME, val holder: Boolean = false) {
+data class BubbleStyle(
+    val sealDp: Float = 60f,
+    val tuck: BubbleTuck = BubbleTuck.SOME,
+    val holder: Boolean = false,
+    val pullDp: Float = 56f,
+) {
     val radiusDp: Float get() = sealDp / 2f
 
     /** 圓圈外面留的空間：有底座時底座比圓圈大一圈。 */
@@ -381,7 +386,7 @@ class ScreenBubble(
                 // 拉過畫面中間：放開會吸到另一邊，不是要開選單
                 right != onRight -> Pull.NONE
                 // 大致是橫著往內拉（斜的不超過 45 度）
-                inward > dp(PULL_START_DP) && sideways <= inward -> if (inward >= dp(PULL_DP)) Pull.ARMED else Pull.PULLING
+                inward > dp(PULL_START_DP) && sideways <= inward -> if (inward >= dp(style.pullDp)) Pull.ARMED else Pull.PULLING
                 else -> Pull.NONE
             }
             if ((next == Pull.ARMED && pull != Pull.ARMED) || right != towardRight) {
@@ -1063,9 +1068,8 @@ class ScreenBubble(
         private const val LONG_PRESS_MS = 450L
         private const val HOLD_DELAY_MS = 220L
 
-        /** 往內拉多遠開始顯示拉長的底座、拉多遠放開就打開選單。 */
+        /** 往內拉多遠開始顯示拉長的底座（拉多遠放開就打開選單在 [BubbleStyle.pullDp]）。 */
         private const val PULL_START_DP = 12f
-        private const val PULL_DP = 56f
 
         /** 提示收起來之後，等這麼久才相信擷取到的畫面上已經沒有它們。 */
         private const val QUIET_AFTER_MS = 300L

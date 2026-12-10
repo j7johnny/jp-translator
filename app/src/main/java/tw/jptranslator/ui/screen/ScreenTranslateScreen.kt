@@ -55,6 +55,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import tw.jptranslator.App
+import tw.jptranslator.core.BubblePull
 import tw.jptranslator.core.BubbleSize
 import tw.jptranslator.core.BubbleTuck
 import tw.jptranslator.core.ScreenMode
@@ -318,6 +319,14 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                     BubbleTuck.entries.map { it to it.label },
                     settings.bubbleTuck,
                     { v -> App.graph.settings.update { it.copy(bubbleTuck = v) } },
+                    Modifier.fillMaxWidth(),
+                    fill = true,
+                )
+                Text("拉多遠打開選單", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SegmentedChoice(
+                    BubblePull.entries.map { it to it.label },
+                    settings.bubblePull,
+                    { v -> App.graph.settings.update { it.copy(bubblePull = v) } },
                     Modifier.fillMaxWidth(),
                     fill = true,
                 )
