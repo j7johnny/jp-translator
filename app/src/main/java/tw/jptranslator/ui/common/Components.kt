@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
@@ -89,14 +88,14 @@ import tw.jptranslator.ui.theme.Band
 import tw.jptranslator.ui.theme.Seal
 import tw.jptranslator.ui.theme.SectionTitle
 import tw.jptranslator.ui.theme.TitlePlate
-import tw.jptranslator.ui.theme.asanoha
+import tw.jptranslator.ui.theme.clothGround
 import tw.jptranslator.ui.theme.paper
 import tw.jptranslator.ui.theme.plain
 import tw.jptranslator.ui.theme.pressScale
-import tw.jptranslator.ui.theme.seigaiha
+import tw.jptranslator.ui.theme.pageGround
 import tw.jptranslator.ui.theme.stampIn
-import tw.jptranslator.ui.theme.wafu
-import tw.jptranslator.ui.theme.washi
+import tw.jptranslator.ui.theme.deco
+import tw.jptranslator.ui.theme.styleShape
 import tw.jptranslator.ui.theme.forLang
 import tw.jptranslator.ui.theme.langColor
 import tw.jptranslator.ui.theme.stateColors
@@ -138,7 +137,7 @@ fun BigTextDialog(
     val angle by animateFloatAsState(if (flipped) 180f else 0f, label = "flip")
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().washi().asanoha(wafu.paperLine, 56.dp).padding(20.dp)) {
+            Column(Modifier.fillMaxSize().pageGround(pattern = true).padding(20.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "關閉") }
                     Row {
@@ -186,7 +185,7 @@ fun LevelMeter(level: Float, modifier: Modifier = Modifier, color: Color = Mater
     Box(
         modifier
             .height(5.dp)
-            .clip(RoundedCornerShape(1.dp))
+            .clip(styleShape(1.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
     ) {
         Box(Modifier.fillMaxWidth(v).height(5.dp).background(color))
@@ -197,7 +196,7 @@ fun LevelMeter(level: Float, modifier: Modifier = Modifier, color: Color = Mater
 @Composable
 fun Pill(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(4.dp)
+    val shape = styleShape(4.dp)
     val bg by animateColorAsState(if (selected) scheme.primary else scheme.surfaceContainerLowest, label = "pill")
     Text(
         text,
@@ -263,7 +262,7 @@ fun StatePill(kind: StateKind, text: String, modifier: Modifier = Modifier, onIm
         kind == StateKind.DONE -> sc.onOkContainer
         else -> scheme.onErrorContainer
     }
-    val shape = RoundedCornerShape(4.dp)
+    val shape = styleShape(4.dp)
     Row(
         modifier
             // 變成「進行中」時像蓋章一樣落下來
@@ -317,8 +316,8 @@ fun <T> SegmentedChoice(
     fill: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val outer = RoundedCornerShape(6.dp)
-    val inner = RoundedCornerShape(4.dp)
+    val outer = styleShape(6.dp)
+    val inner = styleShape(4.dp)
     Row(
         modifier
             .clip(outer)
@@ -359,7 +358,7 @@ fun ChoiceCard(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(6.dp)
+    val shape = styleShape(6.dp)
     Column(
         modifier
             .clip(shape)
@@ -404,7 +403,7 @@ fun BigActionButton(
     enabled: Boolean = true,
 ) {
     val sc = stateColors
-    val w = wafu
+    val w = deco
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val source = remember { MutableInteractionSource() }
@@ -419,17 +418,17 @@ fun BigActionButton(
     val content = when {
         !enabled -> scheme.onSurface.copy(alpha = 0.38f)
         running -> sc.onLive
-        else -> w.onBand
+        else -> w.onAction
     }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = styleShape(8.dp)
     Row(
         modifier
             .fillMaxWidth()
             .height(60.dp)
             .pressScale(source)
             .clip(shape)
-            .seigaiha(line = if (enabled) w.onBand.copy(alpha = 0.10f) else Color.Transparent, ground = ground, radius = 18.dp)
-            .border(1.dp, w.gold.copy(alpha = if (enabled && !running) 0.55f else 0f), shape)
+            .clothGround(ground, if (enabled) content else Color.Transparent)
+            .border(1.dp, if (enabled && !running) w.actionEdge else Color.Transparent, shape)
             .clickable(interactionSource = source, indication = ripple(color = content), enabled = enabled, role = Role.Button) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onClick()
@@ -447,13 +446,14 @@ fun BigActionButton(
 @Composable
 fun DirectionSwitch(source: Lang, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val target = source.other
-    val w = wafu
-    val shape = RoundedCornerShape(4.dp)
+    val w = deco
+    val shape = styleShape(4.dp)
     val turn by animateFloatAsState(if (source == Lang.JA) 0f else 180f, label = "swap")
     Row(
         modifier
             .clip(shape)
             .background(w.chip)
+            .border(1.dp, w.chipEdge, shape)
             .clickable(role = Role.Button, onClick = onToggle)
             .semantics { contentDescription = "翻譯方向：${source.label}翻成${target.label}，點一下對調" }
             .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -504,7 +504,7 @@ fun ScreenHeader(
 @Composable
 fun BandIconButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     IconButton(onClick = onClick, modifier = modifier.size(40.dp)) {
-        Icon(icon, description, tint = wafu.onBand)
+        Icon(icon, description, tint = deco.onBand)
     }
 }
 
@@ -518,7 +518,7 @@ fun NoticeCard(
     onAction: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(6.dp)
+    val shape = styleShape(6.dp)
     Row(
         modifier
             .fillMaxWidth()
@@ -552,7 +552,7 @@ fun NoticeCard(
 @Composable
 fun TipCard(text: String, actionLabel: String, onAction: () -> Unit, modifier: Modifier = Modifier, title: String? = null) {
     val scheme = MaterialTheme.colorScheme
-    val gold = wafu.gold
+    val gold = deco.accent
     Row(
         modifier
             .fillMaxWidth()
@@ -577,7 +577,3 @@ fun TipCard(text: String, actionLabel: String, onAction: () -> Unit, modifier: M
 fun GroupLabel(text: String, modifier: Modifier = Modifier) {
     SectionTitle(text, modifier.padding(start = 2.dp))
 }
-
-/** 頁面的底：生成色的和紙，帶一點纖維。 */
-@Composable
-fun Modifier.pageGround(): Modifier = background(MaterialTheme.colorScheme.background).washi()

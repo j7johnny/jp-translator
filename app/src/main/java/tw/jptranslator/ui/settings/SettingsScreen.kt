@@ -1,5 +1,22 @@
 package tw.jptranslator.ui.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import tw.jptranslator.core.AppStyle
+import tw.jptranslator.ui.theme.Seal
+import tw.jptranslator.ui.theme.StylePreview
+import tw.jptranslator.ui.theme.styleShape
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -69,6 +86,8 @@ fun SettingsScreen() {
     ) {
         item {
             Section("外觀") {
+                StylePicker(s.style) { picked -> g.settings.update { it.copy(style = picked) } }
+                Spacer(Modifier.height(12.dp))
                 SegmentedChoice(
                     ThemeMode.entries.map { it to it.label },
                     s.themeMode,
@@ -257,4 +276,56 @@ internal fun SecretField(label: String, value: String, onChange: (String) -> Uni
         },
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+/** 選介面風格：兩排各兩張縮圖，每張用那個風格自己的顏色和形狀畫；選到的那張有粗框和標籤。點了馬上換。 */
+@Composable
+private fun StylePicker(selected: AppStyle, onPick: (AppStyle) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (row in AppStyle.entries.chunked(2)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (style in row) {
+                    val on = style == selected
+                    val shape = styleShape(6.dp)
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(scheme.surfaceContainerLowest)
+                            .border(BorderStroke(if (on) 2.dp else 1.dp, if (on) scheme.primary else scheme.outlineVariant), shape)
+                            .selectable(on, role = Role.RadioButton) { onPick(style) },
+                    ) {
+                        StylePreview(style, Modifier.fillMaxWidth())
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(scheme.outlineVariant))
+                        Column(Modifier.padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    style.label,
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                if (on) {
+                                    Seal(
+                                        "選",
+                                        Modifier.semantics { contentDescription = "使用中" },
+                                        filled = true,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                            Text(
+                                style.blurb,
+                                Modifier.padding(top = 3.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

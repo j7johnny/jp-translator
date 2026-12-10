@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -42,7 +43,8 @@ import tw.jptranslator.engine.video.SubtitleKind
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobPhase
 import tw.jptranslator.service.VideoSubtitleBus
-import tw.jptranslator.ui.common.pageGround
+import tw.jptranslator.ui.theme.pageGround
+import tw.jptranslator.core.AppStyle
 import tw.jptranslator.ui.settings.SpeedTestSection
 import tw.jptranslator.ui.screen.SpeedPanel
 import tw.jptranslator.engine.asr.AsrStatus
@@ -64,11 +66,12 @@ import tw.jptranslator.ui.conversation.Message
 import tw.jptranslator.ui.settings.SettingsPage
 import tw.jptranslator.ui.settings.SettingsTab
 import tw.jptranslator.ui.theme.JpTranslatorTheme
+import tw.jptranslator.ui.theme.LocalPageIndex
 import java.io.File
 import java.io.RandomAccessFile
 
 /**
- * 把各個畫面畫成 PNG（淺色、深色各一份），開發介面時用眼睛檢查。
+ * 把各個畫面畫成 PNG（淺色、深色各一份；風格用 -PvisualStyle 指定），開發介面時用眼睛檢查。
  * 不是自動化測試：沒有比對，只負責產生圖片。
  *
  *   ./gradlew :app:testDebugUnitTest -PvisualCheck --tests '*VisualCheck*'
@@ -81,7 +84,9 @@ class VisualCheckTest(private val dark: Boolean) {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private val out = File("build/visual").apply { mkdirs() }
+    /** 要畫哪一種風格：-PvisualStyle=STATION（沒指定就是和風）。每種風格的圖放在自己的資料夾。 */
+    private val style = AppStyle.valueOf(System.getProperty("visualStyle") ?: "WAFU")
+    private val out = File(if (style == AppStyle.WAFU) "build/visual" else "build/visual-${style.name.lowercase()}").apply { mkdirs() }
     private val g get() = App.graph
 
     @After
@@ -123,9 +128,14 @@ class VisualCheckTest(private val dark: Boolean) {
 
     private fun shot(name: String, before: () -> Unit = {}, content: @Composable () -> Unit) {
         val mode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
-        g.settings.update { it.copy(themeMode = mode) }
+        g.settings.update { it.copy(themeMode = mode, style = style) }
         rule.mainClock.autoAdvance = false
-        rule.setContent { JpTranslatorTheme(mode) { Surface(Modifier.fillMaxSize()) { content() } } }
+        rule.setContent {
+            JpTranslatorTheme(mode, style) {
+                // 單獨畫的頁面（不是整個 App）大多是設定分頁裡的，分頁的編號給設定那一頁的
+                CompositionLocalProvider(LocalPageIndex provides 4) { Surface(Modifier.fillMaxSize()) { content() } }
+            }
+        }
         rule.mainClock.advanceTimeBy(600)
         before()
         rule.mainClock.advanceTimeBy(600)

@@ -22,6 +22,14 @@ enum class ThemeMode(val label: String) {
     DARK("深色"),
 }
 
+/** 介面的風格：配色、字體、形狀、裝飾整套一起換。每一種都有淺色和深色。 */
+enum class AppStyle(val label: String, val blurb: String) {
+    WAFU("和風・藍染", "藍染布條、和紙、朱印，明體標題"),
+    STATION("車站看板", "案內看板、路線色、站號牌、黃色出口牌"),
+    HUD("電競 HUD", "純黑底、霓虹紅與青、斜切角面板"),
+    MAGAZINE("極簡雜誌", "大量留白、明體大標、黑白加一點朱"),
+}
+
 data class Settings(
     val engineMode: EngineMode = EngineMode.LOCAL_FIRST,
     /** 本地翻譯模型（模型清單的 id） */
@@ -78,6 +86,7 @@ data class Settings(
     val mergeVertical: Boolean = true,
 
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val style: AppStyle = AppStyle.WAFU,
     /** 上次停留的分頁，下次打開 App 直接回到這裡 */
     val lastTab: String = "camera",
 ) {
@@ -176,6 +185,8 @@ class SettingsStore(context: Context) {
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
+            style = prefs.getString("style", null)
+                ?.let { runCatching { AppStyle.valueOf(it) }.getOrNull() } ?: d.style,
             lastTab = prefs.getString("lastTab", d.lastTab)!!,
         )
     }
@@ -216,6 +227,7 @@ class SettingsStore(context: Context) {
             .putBoolean("holdToTranslate", s.holdToTranslate)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
+            .putString("style", s.style.name)
             .putString("lastTab", s.lastTab)
             .apply()
     }

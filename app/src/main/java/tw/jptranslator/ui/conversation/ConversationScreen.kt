@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -67,6 +66,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -103,8 +103,10 @@ import tw.jptranslator.ui.theme.InkRule
 import tw.jptranslator.ui.theme.paper
 import tw.jptranslator.ui.theme.plain
 import tw.jptranslator.ui.theme.pressScale
-import tw.jptranslator.ui.theme.seigaiha
-import tw.jptranslator.ui.theme.wafu
+import tw.jptranslator.ui.theme.bubbleShape
+import tw.jptranslator.ui.theme.clothGround
+import tw.jptranslator.ui.theme.styleShape
+import tw.jptranslator.ui.theme.deco
 import tw.jptranslator.ui.theme.forLang
 import tw.jptranslator.ui.theme.langColor
 import tw.jptranslator.ui.theme.stateColors
@@ -241,7 +243,7 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                 modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 placeholder = { Text("輸入中文或日文") },
                 maxLines = 4,
-                shape = RoundedCornerShape(6.dp),
+                shape = styleShape(6.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -257,7 +259,7 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
                 onClick = { vm.submitTyped(input, null); input = "" },
                 enabled = input.isNotBlank(),
                 modifier = Modifier.size(48.dp),
-                shape = RoundedCornerShape(6.dp),
+                shape = styleShape(6.dp),
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Send, "翻譯")
             }
@@ -281,7 +283,7 @@ fun ConversationScreen(vm: ConversationViewModel, incomingText: String?, onIncom
             FilledTonalIconToggleButton(
                 checked = listen.mode == ListenMode.AUTO,
                 onCheckedChange = { listen(ListenMode.AUTO) },
-                modifier = Modifier.size(56.dp).border(1.5.dp, wafu.gold.copy(alpha = 0.7f), CircleShape),
+                modifier = Modifier.size(56.dp).border(1.5.dp, deco.accent.copy(alpha = 0.7f), CircleShape),
                 colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -340,7 +342,7 @@ private fun HintRow(lang: Lang?, title: String, body: String) {
         Box(
             Modifier
                 .size(36.dp)
-                .clip(RoundedCornerShape(4.dp))
+                .clip(styleShape(4.dp))
                 .background(if (lang == null) MaterialTheme.colorScheme.surfaceContainerHighest else langColor(lang)),
             contentAlignment = Alignment.Center,
         ) {
@@ -362,21 +364,21 @@ private fun HintRow(lang: Lang?, title: String, body: String) {
     }
 }
 
-/** 收音的大按鈕：一塊染成語言代表色的布（中文藍、日文朱）。 */
+/** 收音的大按鈕：整塊是那個語言的代表色。 */
 @Composable
 private fun TalkButton(label: String, sub: String, active: Boolean, lang: Lang, modifier: Modifier, onClick: () -> Unit) {
     val color = langColor(lang)
     val content = if (lang == Lang.JA) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary
     val source = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = styleShape(8.dp)
     Row(
         modifier
             .height(64.dp)
             .pressScale(source)
             .clip(shape)
-            .seigaiha(line = content.copy(alpha = 0.10f), ground = color, radius = 18.dp)
-            .then(if (active) Modifier.border(2.dp, wafu.gold, shape) else Modifier)
+            .clothGround(color, content)
+            .then(if (active) Modifier.border(2.dp, deco.accent, shape) else Modifier)
             .clickable(interactionSource = source, indication = ripple(color = content), role = Role.Button) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onClick()
@@ -402,8 +404,8 @@ private fun TalkButton(label: String, sub: String, active: Boolean, lang: Lang, 
 /** 布條上的開關按鈕：開著時是一張紙片，關著時只有框。 */
 @Composable
 private fun BandToggle(icon: ImageVector, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val w = wafu
-    val shape = RoundedCornerShape(4.dp)
+    val w = deco
+    val shape = styleShape(4.dp)
     Box(
         Modifier
             .size(40.dp)
@@ -429,8 +431,8 @@ private fun MessageBubble(
     val scheme = MaterialTheme.colorScheme
     val fg = scheme.onSurface
     val accent = langColor(m.from)
-    // 一張紙籤：靠說話的人那一側有一條代表色（中文藍、日文朱），那一側的下角是方的
-    val shape = if (mine) RoundedCornerShape(8.dp, 8.dp, 0.dp, 8.dp) else RoundedCornerShape(8.dp, 8.dp, 8.dp, 0.dp)
+    // 靠說話的人那一側有一條那個語言的代表色，那一側的下角是方的（形狀依風格）
+    val shape = bubbleShape(mine)
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(
             Modifier
@@ -494,7 +496,7 @@ private fun PhraseSheet(onPick: (Phrase) -> Unit) {
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
             items(items) { p ->
-                TextButton(onClick = { onPick(p) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(0.dp)) {
+                TextButton(onClick = { onPick(p) }, modifier = Modifier.fillMaxWidth(), shape = RectangleShape) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
                         Text(p.zh, style = MaterialTheme.typography.bodyMedium.forLang(Lang.ZH), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(p.ja, style = MaterialTheme.typography.titleMedium.forLang(Lang.JA), color = MaterialTheme.colorScheme.onSurface)

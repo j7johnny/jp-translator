@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.ButtonColors
@@ -39,21 +38,20 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.ui.theme.paper
-import tw.jptranslator.ui.theme.wafu
+import tw.jptranslator.ui.theme.deco
+import tw.jptranslator.ui.theme.styleShape
 
 /*
- * 和 Material 同名的按鈕，只是形狀改成方正的（紙片、木牌的感覺）。
+ * 和 Material 同名的按鈕，只是形狀跟著目前的風格走（和風是方正的紙片、木牌，車站是大圓角，HUD 是斜切角，雜誌是直角）。
  * 畫面裡 import 這裡的，就不用每個按鈕都自己指定形狀。
  */
-
-private val ButtonShape = RoundedCornerShape(6.dp)
 
 @Composable
 fun Button(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = ButtonShape,
+    shape: Shape = styleShape(6.dp),
     colors: ButtonColors = ButtonDefaults.buttonColors(),
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit,
@@ -67,7 +65,7 @@ fun FilledTonalButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = ButtonShape,
+    shape: Shape = styleShape(6.dp),
     colors: ButtonColors = ButtonDefaults.filledTonalButtonColors(
         containerColor = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -84,13 +82,13 @@ fun OutlinedButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = ButtonShape,
+    shape: Shape = styleShape(6.dp),
     colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit,
 ) = androidx.compose.material3.OutlinedButton(
     onClick = onClick, modifier = modifier, enabled = enabled, shape = shape, colors = colors,
-    border = BorderStroke(1.dp, if (enabled) wafu.ink.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant),
+    border = BorderStroke(1.dp, if (enabled) deco.ink.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant),
     contentPadding = contentPadding, content = content,
 )
 
@@ -99,7 +97,7 @@ fun TextButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = ButtonShape,
+    shape: Shape = styleShape(6.dp),
     colors: ButtonColors = ButtonDefaults.textButtonColors(),
     contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
     content: @Composable RowScope.() -> Unit,
@@ -182,7 +180,7 @@ fun SwitchRow(
     }
 }
 
-/** 單選的一列：左邊一格方印（選中的蓋上藍色），右邊標題和說明；整列都可以點。 */
+/** 單選的一列：左邊一格方印（選中的填上主色），右邊標題和說明；整列都可以點。 */
 @Composable
 fun OptionRow(
     title: String,
@@ -202,9 +200,9 @@ fun OptionRow(
         Box(
             Modifier
                 .size(22.dp)
-                .border(BorderStroke(1.5.dp, if (selected) scheme.primary else scheme.outline), RoundedCornerShape(3.dp))
+                .border(BorderStroke(1.5.dp, if (selected) scheme.primary else scheme.outline), styleShape(3.dp))
                 .padding(4.dp)
-                .background(if (selected) scheme.primary else Color.Transparent, RoundedCornerShape(1.dp)),
+                .background(if (selected) scheme.primary else Color.Transparent, styleShape(1.dp)),
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {

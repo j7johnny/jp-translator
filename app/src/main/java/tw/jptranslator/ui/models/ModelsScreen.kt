@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -63,6 +62,7 @@ import tw.jptranslator.models.ModelManager.Companion.formatBytes
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
 import tw.jptranslator.ui.common.Pill
+import tw.jptranslator.ui.theme.styleShape
 import tw.jptranslator.ui.theme.Seal
 import tw.jptranslator.ui.theme.paper
 
@@ -253,7 +253,7 @@ private fun ModelCard(
     onDelete: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(6.dp)
+    val shape = styleShape(6.dp)
     val using = inUse && state == InstallState.Installed
     Column(
         Modifier

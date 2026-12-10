@@ -8,7 +8,7 @@ plugins {
 }
 
 // 畫面截圖檢查（選用，開發介面時用）：
-//   ./gradlew :app:testDebugUnitTest -PvisualCheck --tests '*VisualCheck*'
+//   ./gradlew :app:testDebugUnitTest -PvisualCheck [-PvisualStyle=STATION] --tests '*VisualCheck*'
 // 會把各個畫面畫成 PNG 放在 app/build/visual/。平常建置與 CI 不會用到這些相依套件。
 val visualCheck = providers.gradleProperty("visualCheck").isPresent
 
@@ -131,7 +131,11 @@ kotlin {
 tasks.withType<Test>().configureEach {
     inputs.files(fileTree("src/main/jniLibs"), rootProject.file("scripts/fetch-native-deps.sh"))
         .withPropertyName("nativeLibs")
-    if (visualCheck) systemProperty("roborazzi.test.record", "true")
+    if (visualCheck) {
+        systemProperty("roborazzi.test.record", "true")
+        // 要畫哪一種介面風格（WAFU、STATION、HUD、MAGAZINE），沒指定就是和風
+        providers.gradleProperty("visualStyle").orNull?.let { systemProperty("visualStyle", it) }
+    }
 }
 
 dependencies {

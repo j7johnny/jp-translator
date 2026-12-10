@@ -97,9 +97,10 @@ import tw.jptranslator.ui.common.ScreenHeader
 import tw.jptranslator.ui.common.SegmentedChoice
 import tw.jptranslator.ui.common.StateKind
 import tw.jptranslator.ui.common.StatePill
+import tw.jptranslator.ui.theme.styleShape
 import tw.jptranslator.ui.theme.forLang
 import tw.jptranslator.ui.theme.plain
-import tw.jptranslator.ui.theme.wafu
+import tw.jptranslator.ui.theme.deco
 import tw.jptranslator.ui.theme.stateColors
 
 /** 畫在影像上的一塊譯文。座標是影像像素。 */
@@ -172,16 +173,17 @@ private fun ColumnScope.CameraBody(vm: CameraViewModel, ui: CameraUi, holdMode: 
 
     val frozen = ui.frozen
     val showingPhoto = frozen != null && !ui.holding
+    val frame = styleShape(8.dp)
 
     Box(
         Modifier
             .weight(1f)
             .fillMaxWidth()
             .padding(start = 10.dp, end = 10.dp, top = 10.dp)
-            // 像裱起來的畫：細細的金邊
-            .clip(RoundedCornerShape(8.dp))
+            // 像裱起來的畫：細細的一圈點綴色的邊
+            .clip(frame)
             .background(Color.Black)
-            .border(1.dp, wafu.gold.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+            .border(1.dp, deco.accent.copy(alpha = 0.55f), frame),
     ) {
         // 「按住翻譯」暫停畫面時相機不關，放開按鈕馬上就能回到即時畫面
         if (hasPermission && (frozen == null || ui.holding)) {
@@ -243,8 +245,8 @@ private fun ColumnScope.CameraBody(vm: CameraViewModel, ui: CameraUi, holdMode: 
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             FilledTonalIconButton(
                 onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.size(52.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)),
-                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.size(52.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, styleShape(6.dp)),
+                shape = styleShape(6.dp),
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -256,7 +258,7 @@ private fun ColumnScope.CameraBody(vm: CameraViewModel, ui: CameraUi, holdMode: 
         Box(
             Modifier
                 .size(84.dp)
-                .border(1.5.dp, wafu.gold.copy(alpha = 0.8f), CircleShape)
+                .border(1.5.dp, deco.accent.copy(alpha = 0.8f), CircleShape)
                 .padding(4.dp)
                 .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape),
             contentAlignment = Alignment.Center,
@@ -453,7 +455,7 @@ private fun OverlayLayer(overlays: List<Overlay>, scale: Float, offsetX: Float, 
                     .offset { IntOffset(left.toInt(), top.toInt()) }
                     .size(wDp, hDp)
                     .clip(RoundedCornerShape(3.dp))
-                    // 生成色的紙片、朱色的細框
+                    // 生成色的紙片、朱色的細框（貼在照片上的，不跟介面的風格走）
                     .background(Color(0xFFFCF8EE).copy(alpha = 0.92f))
                     .border(BorderStroke(1.dp, Color(0xFFC23B22).copy(alpha = 0.65f)), RoundedCornerShape(3.dp))
                     .padding(horizontal = 2.dp),

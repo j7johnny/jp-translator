@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -31,6 +30,7 @@ import tw.jptranslator.engine.translate.BenchState
 import tw.jptranslator.ui.common.Button
 import tw.jptranslator.ui.common.OutlinedButton
 import tw.jptranslator.ui.common.TextButton
+import tw.jptranslator.ui.theme.styleShape
 import tw.jptranslator.ui.theme.InkRule
 import tw.jptranslator.ui.theme.Seal
 import tw.jptranslator.ui.theme.plain
@@ -124,7 +124,7 @@ private fun SpeedTable(bench: BenchState) {
                     Modifier
                         .padding(top = 3.dp)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(1.dp))
+                        .clip(styleShape(1.dp))
                         .background(scheme.surfaceContainerHighest),
                 ) {
                     Spacer(

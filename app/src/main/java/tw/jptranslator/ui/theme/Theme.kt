@@ -1,175 +1,88 @@
 package tw.jptranslator.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import tw.jptranslator.R
+import tw.jptranslator.core.AppStyle
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.ThemeMode
 
 /*
- * 風格：濃和風——藍染的布、生成色的和紙、浮世繪的朱色題箋。
- * - 底是生成色的和紙（深色主題是藍染的夜色，不是純黑）。
- * - 每一頁最上面、最下面各有一條藍染的布（[WafuColors.band]），上面是青海波的紋樣。
- * - 朱色只留給「正在進行」的東西和日文，像蓋上去的朱印一樣醒目；
- *   出錯用臙脂色，和朱色分得開。
- * - 「忙碌中」用山吹色，「完成」用松葉色。
- * - 標題用明體（Noto Serif TC），內文和譯文用黑體，小字也清楚。
+ * 介面有四種風格可以換（設定 → 一般設定 → 外觀），每一種都有淺色和深色：
+ * - 和風・藍染（預設）：藍染的布、生成色的和紙、朱印，標題用明體。
+ * - 車站看板：日本車站的案內看板——深色看板、每個分頁一條路線色、站號牌、黃色出口牌。
+ * - 電競 HUD：純黑底、霓虹的紅與青、斜切角的面板。
+ * - 極簡雜誌：大量留白、明體大標題、黑白加一點朱色。
+ *
+ * 各個畫面不直接管風格：它們用 Deco.kt 裡的零件（每頁頂端的橫條、頁名牌、標籤、卡片…），
+ * 零件自己依目前的風格決定長相。每種風格的配色、字體和它獨有的畫法在 Style*.kt。
+ *
+ * 共通的規則（每種風格都一樣）：
+ * - 「正在進行」的東西和日文用同一個醒目的顏色（tertiary／live），出錯用另一個分得開的顏色。
+ * - 「忙碌中」偏黃，「完成」偏綠。
+ * - 原文、譯文一律用系統的黑體，小字也清楚。
  */
 
-private val Light = lightColorScheme(
-    primary = Color(0xFF1B3358),
-    onPrimary = Color(0xFFF8F2E4),
-    primaryContainer = Color(0xFFCBD8E6),
-    onPrimaryContainer = Color(0xFF0E1F3A),
-    secondary = Color(0xFF4A5A70),
-    onSecondary = Color(0xFFF8F2E4),
-    secondaryContainer = Color(0xFFD9DED8),
-    onSecondaryContainer = Color(0xFF1A2536),
-    tertiary = Color(0xFFC23B22),
-    onTertiary = Color(0xFFFFF8EE),
-    tertiaryContainer = Color(0xFFF6D5C8),
-    onTertiaryContainer = Color(0xFF4A1206),
-    error = Color(0xFF8E2433),
-    onError = Color(0xFFFFF8EE),
-    errorContainer = Color(0xFFF1D3D2),
-    onErrorContainer = Color(0xFF3D0A12),
-    background = Color(0xFFF4EDDD),
-    onBackground = Color(0xFF1E1A16),
-    surface = Color(0xFFF4EDDD),
-    onSurface = Color(0xFF1E1A16),
-    surfaceVariant = Color(0xFFE6DCC5),
-    onSurfaceVariant = Color(0xFF554C3E),
-    outline = Color(0xFF8A7E69),
-    outlineVariant = Color(0xFFCFC3A8),
-    surfaceContainerLowest = Color(0xFFFCF8EE),
-    surfaceContainerLow = Color(0xFFF8F2E4),
-    surfaceContainer = Color(0xFFEFE7D4),
-    surfaceContainerHigh = Color(0xFFE8DFC9),
-    surfaceContainerHighest = Color(0xFFE0D6BE),
-    inverseSurface = Color(0xFF1B2A44),
-    inverseOnSurface = Color(0xFFF4EDDD),
-    inversePrimary = Color(0xFFA9C3E6),
-    scrim = Color(0xFF0A101C),
-)
-
-private val Dark = darkColorScheme(
-    primary = Color(0xFFA9C3E6),
-    onPrimary = Color(0xFF0D2242),
-    primaryContainer = Color(0xFF26406B),
-    onPrimaryContainer = Color(0xFFD7E3F5),
-    secondary = Color(0xFFB5C0D2),
-    onSecondary = Color(0xFF1F2B40),
-    secondaryContainer = Color(0xFF334260),
-    onSecondaryContainer = Color(0xFFD5DEEE),
-    tertiary = Color(0xFFF27B63),
-    onTertiary = Color(0xFF4A0E04),
-    tertiaryContainer = Color(0xFF6A2A1D),
-    onTertiaryContainer = Color(0xFFFFD9CF),
-    error = Color(0xFFF2A7AE),
-    onError = Color(0xFF4F0F1A),
-    errorContainer = Color(0xFF5A1F29),
-    onErrorContainer = Color(0xFFFFD9DC),
-    background = Color(0xFF0E1524),
-    onBackground = Color(0xFFEDE4D0),
-    surface = Color(0xFF0E1524),
-    onSurface = Color(0xFFEDE4D0),
-    surfaceVariant = Color(0xFF2A3650),
-    onSurfaceVariant = Color(0xFFB9B09B),
-    outline = Color(0xFF7F8798),
-    outlineVariant = Color(0xFF33405A),
-    surfaceContainerLowest = Color(0xFF0A101C),
-    surfaceContainerLow = Color(0xFF131C2E),
-    surfaceContainer = Color(0xFF172238),
-    surfaceContainerHigh = Color(0xFF1E2B45),
-    surfaceContainerHighest = Color(0xFF273654),
-    inverseSurface = Color(0xFFEDE4D0),
-    inverseOnSurface = Color(0xFF1B2A44),
-    inversePrimary = Color(0xFF1B3358),
-    scrim = Color(0xFF05080F),
-)
-
-/** 和風元件用的顏色：藍染的布條、紙片、朱印、金。 */
+/** 裝飾零件用的顏色。名字描述的是「用在哪裡」，各風格填自己的顏色。 */
 @Immutable
-data class WafuColors(
-    /** 藍染的布（每頁最上面的橫條、最下面的分頁列）。 */
+data class DecoColors(
+    /** 每頁最上面的橫條、最下面的分頁列。 */
     val band: Color,
-    /** 布上的字。 */
+    /** 橫條上的字和圖示。 */
     val onBand: Color,
-    /** 主要按鈕的布：淺色主題和布條同色，深色主題要亮一階才看得出是按鈕。 */
-    val action: Color,
-    /** 布上紋樣的線。 */
+    /** 橫條上紋樣的線（和風的青海波、HUD 的掃描線）。 */
     val bandLine: Color,
-    /** 布上的紙片（狀態、方向切換等小元件的底）。 */
+    /** 每頁最主要的那顆大按鈕。 */
+    val action: Color,
+    val onAction: Color,
+    /** 大按鈕的框線（不需要就透明）。 */
+    val actionEdge: Color,
+    /** 橫條上的小元件（引擎狀態、方向切換）的底。 */
     val chip: Color,
     val onChip: Color,
-    /** 紙上紋樣的線（很淡）。 */
+    /** 小元件的框線（不需要就透明）。 */
+    val chipEdge: Color,
+    /** 頁面底上很淡的紋樣線。 */
     val paperLine: Color,
-    /** 朱印、題箋。 */
+    /** 標籤（和風的朱印、車站的黃色出口牌…）。 */
     val seal: Color,
     val onSeal: Color,
-    /** 金（山吹色）的點綴。 */
-    val gold: Color,
-    /** 紙卡片的框線。 */
+    /** 頁名牌的底和字。 */
+    val title: Color,
+    val onTitle: Color,
+    /** 點綴色（和風的金、車站的綠、HUD 的青…）。 */
+    val accent: Color,
+    /** 框線按鈕的線。 */
     val ink: Color,
 )
 
-private val LightWafu = WafuColors(
-    band = Color(0xFF1B3358),
-    onBand = Color(0xFFF4EDDD),
-    action = Color(0xFF1B3358),
-    bandLine = Color(0x24F4EDDD),
-    chip = Color(0xFFFCF8EE),
-    onChip = Color(0xFF1E1A16),
-    paperLine = Color(0x121B3358),
-    seal = Color(0xFFC23B22),
-    onSeal = Color(0xFFFFF8EE),
-    gold = Color(0xFFB8860B),
-    ink = Color(0xFF3A332A),
-)
-
-private val DarkWafu = WafuColors(
-    band = Color(0xFF16233D),
-    onBand = Color(0xFFEDE4D0),
-    action = Color(0xFF2C4C80),
-    bandLine = Color(0x1FA9C3E6),
-    chip = Color(0xFF273654),
-    onChip = Color(0xFFEDE4D0),
-    paperLine = Color(0x14A9C3E6),
-    seal = Color(0xFFE0553B),
-    onSeal = Color(0xFFFFF8EE),
-    gold = Color(0xFFE9B85B),
-    ink = Color(0xFF8E9AB2),
-)
-
-private val LocalWafu = staticCompositionLocalOf { LightWafu }
-
-/** 目前主題的和風配色。 */
-val wafu: WafuColors
-    @Composable @ReadOnlyComposable get() = LocalWafu.current
-
-/** 「現在在做什麼」的顏色：進行中（朱）、忙碌（山吹）、完成（松葉）。 */
+/** 「現在在做什麼」的顏色：進行中、忙碌、完成。 */
 @Immutable
 data class StateColors(
     val live: Color,
-    /** 放在 [live] 上面的文字、圖示（深色主題的朱色比較亮，要用深色字） */
+    /** 放在 [live] 上面的文字、圖示 */
     val onLive: Color,
     val liveContainer: Color,
     val onLiveContainer: Color,
@@ -181,36 +94,37 @@ data class StateColors(
     val onOkContainer: Color,
 )
 
-private val LightState = StateColors(
-    live = Color(0xFFC23B22),
-    onLive = Color(0xFFFFF8EE),
-    liveContainer = Color(0xFFF6D5C8),
-    onLiveContainer = Color(0xFF4A1206),
-    busy = Color(0xFF8A6200),
-    busyContainer = Color(0xFFF4E0AE),
-    onBusyContainer = Color(0xFF2E2000),
-    ok = Color(0xFF2F6B45),
-    okContainer = Color(0xFFCFE6CF),
-    onOkContainer = Color(0xFF0A2613),
-)
+/** 一種風格在淺色或深色時的全部顏色。 */
+internal class Palette(val scheme: ColorScheme, val deco: DecoColors, val state: StateColors)
 
-private val DarkState = StateColors(
-    live = Color(0xFFF27B63),
-    onLive = Color(0xFF4A0E04),
-    liveContainer = Color(0xFF6A2A1D),
-    onLiveContainer = Color(0xFFFFD9CF),
-    busy = Color(0xFFF0BE5A),
-    busyContainer = Color(0xFF5A4208),
-    onBusyContainer = Color(0xFFFBE5B0),
-    ok = Color(0xFF9BD3A0),
-    okContainer = Color(0xFF1F4A2C),
-    onOkContainer = Color(0xFFCFEBD0),
-)
+internal class StyleSpec(val light: Palette, val dark: Palette, val typography: Typography) {
+    fun palette(dark: Boolean): Palette = if (dark) this.dark else light
+}
 
-private val LocalStateColors = staticCompositionLocalOf { LightState }
+internal fun specOf(style: AppStyle): StyleSpec = when (style) {
+    AppStyle.WAFU -> WafuSpec
+    AppStyle.STATION -> StationSpec
+    AppStyle.HUD -> HudSpec
+    AppStyle.MAGAZINE -> MagazineSpec
+}
+
+private val LocalStyle = staticCompositionLocalOf { AppStyle.WAFU }
+private val LocalDeco = staticCompositionLocalOf { WafuSpec.light.deco }
+private val LocalStateColors = staticCompositionLocalOf { WafuSpec.light.state }
 private val LocalDarkTheme = staticCompositionLocalOf { false }
 
-/** 目前主題的狀態顏色。 */
+/** 目前在哪一個分頁（0～4）。車站風格每個分頁有自己的路線色和代號。 */
+val LocalPageIndex = staticCompositionLocalOf { 0 }
+
+/** 目前的風格。 */
+val appStyle: AppStyle
+    @Composable @ReadOnlyComposable get() = LocalStyle.current
+
+/** 目前風格的裝飾配色。 */
+val deco: DecoColors
+    @Composable @ReadOnlyComposable get() = LocalDeco.current
+
+/** 目前風格的狀態顏色。 */
 val stateColors: StateColors
     @Composable @ReadOnlyComposable get() = LocalStateColors.current
 
@@ -218,13 +132,28 @@ val stateColors: StateColors
 val isAppDark: Boolean
     @Composable @ReadOnlyComposable get() = LocalDarkTheme.current
 
-// 和風的東西多半是方正的：紙片、木牌、印章。圓角只留一點點
-private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(2.dp),
-    small = RoundedCornerShape(4.dp),
-    medium = RoundedCornerShape(6.dp),
-    large = RoundedCornerShape(8.dp),
-    extraLarge = RoundedCornerShape(14.dp),
+/**
+ * 同一個「角的大小」在各風格的形狀：和風是小圓角（紙片、木牌），車站是大圓角（看板），
+ * HUD 是斜切的對角，雜誌是直角。
+ */
+internal fun shapeFor(style: AppStyle, corner: Dp): CornerBasedShape = when (style) {
+    AppStyle.WAFU -> RoundedCornerShape(corner)
+    AppStyle.STATION -> RoundedCornerShape(corner * 2)
+    AppStyle.HUD -> CutCornerShape(topStart = 0.dp, topEnd = corner * 1.5f, bottomEnd = 0.dp, bottomStart = corner * 1.5f)
+    AppStyle.MAGAZINE -> RoundedCornerShape(0.dp)
+}
+
+/** 目前風格的形狀；[corner] 是和風時的圓角大小，其他風格依比例換成自己的樣子。 */
+@Composable
+@ReadOnlyComposable
+fun styleShape(corner: Dp): Shape = shapeFor(LocalStyle.current, corner)
+
+private fun shapesFor(style: AppStyle) = Shapes(
+    extraSmall = shapeFor(style, 2.dp),
+    small = shapeFor(style, 4.dp),
+    medium = shapeFor(style, 6.dp),
+    large = shapeFor(style, 8.dp),
+    extraLarge = shapeFor(style, 14.dp),
 )
 
 /** 明體（只含介面用得到的字，見 scripts/subset-fonts.py；缺的字會用系統字型）。 */
@@ -233,45 +162,53 @@ val Mincho = FontFamily(
     Font(R.font.noto_serif_tc_black, FontWeight.Black),
 )
 
-private val AppTypography = Typography().let { t ->
-    fun TextStyle.mincho(weight: FontWeight = FontWeight.Bold) =
-        copy(fontFamily = Mincho, fontWeight = weight, letterSpacing = 0.5.sp)
-    t.copy(
-        displayLarge = t.displayLarge.mincho(FontWeight.Black),
-        displayMedium = t.displayMedium.mincho(FontWeight.Black),
-        displaySmall = t.displaySmall.mincho(FontWeight.Black),
-        headlineLarge = t.headlineLarge.mincho(FontWeight.Black),
-        headlineMedium = t.headlineMedium.mincho(FontWeight.Black),
-        headlineSmall = t.headlineSmall.mincho(FontWeight.Black),
-        titleLarge = t.titleLarge.mincho(),
-        titleMedium = t.titleMedium.mincho(),
-        titleSmall = t.titleSmall.mincho(),
+/** 標題用 [family]：大標題 [head] 的粗細、小標題 [title] 的粗細，字距 [spacing]。內文不動。 */
+internal fun typographyOf(family: FontFamily, head: FontWeight, title: FontWeight, spacing: TextUnit): Typography {
+    val t = Typography()
+    fun TextStyle.styled(weight: FontWeight) = copy(fontFamily = family, fontWeight = weight, letterSpacing = spacing)
+    return t.copy(
+        displayLarge = t.displayLarge.styled(head),
+        displayMedium = t.displayMedium.styled(head),
+        displaySmall = t.displaySmall.styled(head),
+        headlineLarge = t.headlineLarge.styled(head),
+        headlineMedium = t.headlineMedium.styled(head),
+        headlineSmall = t.headlineSmall.styled(head),
+        titleLarge = t.titleLarge.styled(title),
+        titleMedium = t.titleMedium.styled(title),
+        titleSmall = t.titleSmall.styled(title),
         labelLarge = t.labelLarge.copy(fontWeight = FontWeight.SemiBold),
     )
 }
 
 @Composable
-fun JpTranslatorTheme(mode: ThemeMode = ThemeMode.SYSTEM, content: @Composable () -> Unit) {
+fun JpTranslatorTheme(
+    mode: ThemeMode = ThemeMode.SYSTEM,
+    style: AppStyle = AppStyle.WAFU,
+    content: @Composable () -> Unit,
+) {
     val dark = when (mode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
+    val spec = specOf(style)
+    val palette = spec.palette(dark)
     CompositionLocalProvider(
-        LocalStateColors provides if (dark) DarkState else LightState,
-        LocalWafu provides if (dark) DarkWafu else LightWafu,
+        LocalStyle provides style,
+        LocalDeco provides palette.deco,
+        LocalStateColors provides palette.state,
         LocalDarkTheme provides dark,
     ) {
         MaterialTheme(
-            colorScheme = if (dark) Dark else Light,
-            shapes = AppShapes,
-            typography = AppTypography,
+            colorScheme = palette.scheme,
+            shapes = shapesFor(style),
+            typography = spec.typography,
             content = content,
         )
     }
 }
 
-/** 語言的代表色：日文是朱色，中文是靛藍。 */
+/** 語言的代表色：日文用醒目的那個顏色，中文用主色。 */
 @Composable
 @ReadOnlyComposable
 fun langColor(lang: Lang): Color =

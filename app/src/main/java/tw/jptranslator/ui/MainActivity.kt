@@ -57,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -81,14 +82,15 @@ import tw.jptranslator.ui.settings.SettingsPage
 import tw.jptranslator.ui.settings.SettingsTab
 import tw.jptranslator.ui.subtitles.SubtitlesPage
 import tw.jptranslator.ui.subtitles.SubtitlesScreen
-import tw.jptranslator.ui.common.pageGround
+import tw.jptranslator.ui.theme.pageGround
 import tw.jptranslator.ui.theme.Band
 import tw.jptranslator.ui.theme.Hem
 import tw.jptranslator.ui.theme.JpTranslatorTheme
-import tw.jptranslator.ui.theme.Kamon
+import tw.jptranslator.ui.theme.LocalPageIndex
+import tw.jptranslator.ui.theme.TabMark
 import tw.jptranslator.ui.theme.pressScale
 import tw.jptranslator.ui.theme.stateColors
-import tw.jptranslator.ui.theme.wafu
+import tw.jptranslator.ui.theme.deco
 
 /** 下方的分頁。順序照使用頻率排：相機、螢幕、字幕最常用，對話其次，設定最後。 */
 enum class Tab(val key: String, val label: String, val icon: ImageVector, /** 分頁列上家紋裡的那個字 */ val mark: String) {
@@ -126,10 +128,16 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
             val settings by App.graph.settings.state.collectAsState()
-            JpTranslatorTheme(settings.themeMode) {
-                // 最上面、最下面都是藍染的布條（深淺色主題都是深色的），狀態列、導覽列的圖示一律用淺色
-                DisposableEffect(Unit) {
-                    val style = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            JpTranslatorTheme(settings.themeMode, settings.style) {
+                // 最上面、最下面的橫條一路鋪到狀態列、導覽列後面：橫條是深色的（大多數風格）就用淺色的系統圖示，
+                // 淺色的（極簡雜誌的淺色主題）就用深色的
+                val lightBand = deco.band.luminance() > 0.5f
+                DisposableEffect(lightBand) {
+                    val style = if (lightBand) {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    }
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                     onDispose { }
                 }
@@ -248,7 +256,9 @@ internal fun AppRoot(
             // 每一頁最上面的布條自己會鋪到狀態列後面
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                TabBar(tab, ::go) { t -> (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && subtitlesRunning) }
+                CompositionLocalProvider(LocalPageIndex provides tab.ordinal) {
+                    TabBar(tab, ::go) { t -> (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && subtitlesRunning) }
+                }
             },
         ) { padding ->
             AnimatedContent(
@@ -257,31 +267,34 @@ internal fun AppRoot(
                 transitionSpec = { fadeIn(tween(200, delayMillis = 60)) togetherWith fadeOut(tween(90)) },
                 label = "tab",
             ) { current ->
-                when (current) {
-                    Tab.CAMERA -> CameraScreen(cameraVm)
-                    Tab.SCREEN -> ScreenTranslateScreen(
-                        cameraVm,
-                        autoStart = start == Tab.SCREEN.key,
-                        onAutoStartConsumed = { requestedStart.value = null },
-                    )
-                    Tab.SUBTITLES -> SubtitlesScreen(
-                        autoStart = start == Tab.SUBTITLES.key,
-                        onAutoStartConsumed = { requestedStart.value = null },
-                        page = subtitlesPage,
-                        onPage = { subtitlesPage = it },
-                    )
-                    Tab.CONVERSATION -> ConversationScreen(conversationVm, incomingText) { incoming.value = null }
-                    Tab.SETTINGS -> SettingsTab(settingsPage) { settingsPage = it }
+                // 車站風格每個分頁有自己的路線色：這一頁裡的零件用這一頁的
+                CompositionLocalProvider(LocalPageIndex provides current.ordinal) {
+                    when (current) {
+                        Tab.CAMERA -> CameraScreen(cameraVm)
+                        Tab.SCREEN -> ScreenTranslateScreen(
+                            cameraVm,
+                            autoStart = start == Tab.SCREEN.key,
+                            onAutoStartConsumed = { requestedStart.value = null },
+                        )
+                        Tab.SUBTITLES -> SubtitlesScreen(
+                            autoStart = start == Tab.SUBTITLES.key,
+                            onAutoStartConsumed = { requestedStart.value = null },
+                            page = subtitlesPage,
+                            onPage = { subtitlesPage = it },
+                        )
+                        Tab.CONVERSATION -> ConversationScreen(conversationVm, incomingText) { incoming.value = null }
+                        Tab.SETTINGS -> SettingsTab(settingsPage) { settingsPage = it }
+                    }
                 }
             }
         }
     }
 }
 
-/** 最下面的分頁列：一條藍染的布，每個分頁是一個家紋；正在執行的分頁右上角有一顆朱色的點。 */
+/** 最下面的分頁列：每個分頁一個記號（和風是家紋，車站是路線色的圓牌…）；正在執行的分頁右上角有一顆醒目的點。 */
 @Composable
 private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, running: (Tab) -> Boolean) {
-    val w = wafu
+    val w = deco
     val live = stateColors.live
     Band(Modifier.fillMaxWidth(), hem = Hem.TOP) {
         Row(
@@ -291,7 +304,7 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, running: (Tab) -> Boo
                 .height(70.dp)
                 .selectableGroup(),
         ) {
-            Tab.entries.forEach { t ->
+            Tab.entries.forEachIndexed { index, t ->
                 val on = t == selected
                 val source = remember { MutableInteractionSource() }
                 Column(
@@ -304,7 +317,7 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, running: (Tab) -> Boo
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Box {
-                        Kamon(t.mark, on)
+                        TabMark(t.mark, t.icon, index, on)
                         if (running(t)) {
                             Box(
                                 Modifier

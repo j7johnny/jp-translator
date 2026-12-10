@@ -2,6 +2,8 @@ package tw.jptranslator.ui.common
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
@@ -44,7 +45,8 @@ import tw.jptranslator.engine.asr.AsrStatus
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.models.shortModelName
 import tw.jptranslator.ui.theme.stateColors
-import tw.jptranslator.ui.theme.wafu
+import tw.jptranslator.ui.theme.deco
+import tw.jptranslator.ui.theme.styleShape
 
 enum class NoticeKind { LOADING, DONE, ERROR }
 
@@ -151,11 +153,13 @@ fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) 
             }
         }
         val scheme = MaterialTheme.colorScheme
-        val w = wafu
+        val w = deco
+        val shape = styleShape(4.dp)
         Row(
             modifier
-                .clip(RoundedCornerShape(4.dp))
+                .clip(shape)
                 .background(if (usable) w.chip else scheme.errorContainer)
+                .border(1.dp, if (usable) w.chipEdge else Color.Transparent, shape)
                 .then(click)
                 .padding(start = 11.dp, end = if (interactive) 5.dp else 11.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -233,7 +237,7 @@ internal fun NoticeChip(notice: EngineNotice, now: Long, modifier: Modifier, cli
     Row(
         modifier
             .animateContentSize()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(styleShape(4.dp))
             .background(bg)
             .then(click)
             .padding(horizontal = 12.dp, vertical = 7.dp),
