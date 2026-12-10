@@ -146,6 +146,11 @@ fun SettingsScreen() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                SwitchRow(
+                    "手機變熱時提醒",
+                    s.heatReminder,
+                    "手機變熱時，螢幕翻譯和相機的即時翻譯會自動放慢，很熱時先暫停、降溫後自動繼續。開著的話會跳提醒，螢幕翻譯的提醒可以一鍵結束翻譯。",
+                ) { v -> g.settings.update { it.copy(heatReminder = v) } }
                 Text("翻譯模型執行緒：${s.llmThreads}", style = MaterialTheme.typography.bodyMedium)
                 Slider(
                     value = s.llmThreads.toFloat(),

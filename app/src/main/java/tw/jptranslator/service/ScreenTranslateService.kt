@@ -54,6 +54,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
 import tw.jptranslator.R
+import tw.jptranslator.core.Heat
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.engine.ocr.OcrBlock
@@ -175,6 +176,17 @@ class ScreenTranslateService : LifecycleService() {
     private var bubbleDown = false
     private var lastFrozenTouchAt = 0L
 
+    // ── 手機變熱（主執行緒改，worker 也會讀 heat）──
+    @Volatile
+    private var heat = Heat.NORMAL
+
+    /** 即時翻譯是因為太熱才暫停的：降溫後自動繼續。 */
+    private var pausedByHeat = false
+
+    /** 這次已經提醒過哪一級（降回不熱、過一陣子之後才會再提醒）。 */
+    private var remindedHeat = Heat.NORMAL
+    private val forgetReminder = Runnable { remindedHeat = Heat.NORMAL }
+
     @Volatile
     private var lastError: String? = null
     private var lastErrorToastAt = 0L
@@ -247,7 +259,11 @@ class ScreenTranslateService : LifecycleService() {
         val tr = BlockTranslator(
             lifecycleScope,
             source = ScreenTranslateBus.source.value,
-            parallel = { g.translator.blockParallel(UseCase.SCREEN, ScreenTranslateBus.source.value) },
+            parallel = {
+                val p = g.translator.blockParallel(UseCase.SCREEN, ScreenTranslateBus.source.value)
+                // 手機變熱：同時少翻幾句
+                if (heat != Heat.NORMAL) minOf(p, HOT_PARALLEL) else p
+            },
             onError = { msg ->
                 lastError = msg
                 ScreenTranslateBus._status.value = msg
@@ -286,6 +302,8 @@ class ScreenTranslateService : LifecycleService() {
         lifecycleScope.launch {
             g.settings.state.map { it.screenMode }.distinctUntilChanged().collect { applyMode(it) }
         }
+        // 手機變熱：即時翻譯放慢、很熱就先暫停，並提醒可以結束
+        lifecycleScope.launch { g.thermal.heat.collect { onHeat(it) } }
         // 名詞表改了：螢幕上的譯文都用新的名詞表重翻
         lifecycleScope.launch {
             g.glossary.version.drop(1).collect {
@@ -384,10 +402,54 @@ class ScreenTranslateService : LifecycleService() {
         endHold()
         stopTap()
         paused = false
+        pausedByHeat = false
         bubble?.setMode(m)
         bubble?.setPaused(false)
         if (m == ScreenMode.LIVE) startLive() else stopLive()
         updateStatus()
+        // 換成即時翻譯時手機正熱：照樣先暫停
+        if (heat == Heat.HOT) onHeat(heat)
+    }
+
+    /** 手機的溫度狀態變了。 */
+    private fun onHeat(h: Heat) {
+        heat = h
+        if (h == Heat.HOT && mode == ScreenMode.LIVE && !paused) {
+            // 很熱：即時翻譯先暫停（點一下浮動按鈕可以馬上繼續）
+            paused = true
+            pausedByHeat = true
+            bubble?.setPaused(true)
+            stopLive()
+            updateStatus()
+        } else if (h != Heat.HOT && pausedByHeat) {
+            // 降溫了：自動繼續
+            pausedByHeat = false
+            if (mode == ScreenMode.LIVE && paused) {
+                paused = false
+                bubble?.setPaused(false)
+                startLive()
+                updateStatus()
+            }
+        }
+        // 降回不熱、過一陣子之後再變熱，才再提醒一次（不要忽冷忽熱就一直跳）
+        mainHandler.removeCallbacks(forgetReminder)
+        if (h == Heat.NORMAL) {
+            mainHandler.postDelayed(forgetReminder, REMIND_AGAIN_MS)
+            return
+        }
+        if (!g.settings.current.heatReminder || h <= remindedHeat) return
+        remindedHeat = h
+        val live = mode == ScreenMode.LIVE
+        val title: String
+        val body: String
+        if (h == Heat.WARM) {
+            title = "手機有點熱"
+            body = (if (live) "即時翻譯放慢了一點。" else "") + "不用的時候可以先結束螢幕翻譯，讓手機降溫。"
+        } else {
+            title = "手機很熱"
+            body = (if (live) "即時翻譯先暫停了，降溫後會自動繼續。" else "") + "建議先結束螢幕翻譯，讓手機降溫。"
+        }
+        bubble?.showNotice(title, body, "結束螢幕翻譯") { stopSelf() }
     }
 
     /** 手指一碰到浮動按鈕。 */
@@ -418,6 +480,8 @@ class ScreenTranslateService : LifecycleService() {
 
     private fun togglePause() {
         if (mode != ScreenMode.LIVE) return
+        // 自己按了：不管是不是因為太熱暫停的，都照使用者的意思
+        pausedByHeat = false
         paused = !paused
         bubble?.setPaused(paused)
         if (paused) stopLive() else startLive()
@@ -427,7 +491,8 @@ class ScreenTranslateService : LifecycleService() {
     private fun updateStatus() {
         ScreenTranslateBus._status.value = when (mode) {
             ScreenMode.LIVE ->
-                if (paused) "即時翻譯已暫停，點一下浮動按鈕繼續"
+                if (paused && pausedByHeat) "即時翻譯已暫停：手機很熱，降溫後會自動繼續（點一下浮動按鈕可以馬上繼續）"
+                else if (paused) "即時翻譯已暫停，點一下浮動按鈕繼續"
                 else "即時翻譯中：螢幕上的文字會自動翻譯，點一下浮動按鈕「譯」可以暫停"
             ScreenMode.TAP -> "點一下浮動按鈕「譯」：翻譯目前的畫面，畫面一動就收起來"
             ScreenMode.HOLD -> "按住浮動按鈕「譯」：暫停畫面並翻譯；放開就回到原本的畫面"
@@ -501,7 +566,9 @@ class ScreenTranslateService : LifecycleService() {
         while (currentCoroutineContext().isActive) {
             // 畫面剛動過、可能快停下來：常常看；什麼都沒動：等到有新的畫面（或久久看一次）。
             // 有新的譯文回來時提早醒來貼上去
-            val wait = settle.nextLookIn(SystemClock.uptimeMillis(), FAST_LOOK_MS, SLOW_LOOK_MS, LIVE_INTERVAL_MS)
+            // 手機變熱：看畫面的間隔拉長
+            val slow = if (heat != Heat.NORMAL) HOT_SLOWDOWN else 1
+            val wait = settle.nextLookIn(SystemClock.uptimeMillis(), FAST_LOOK_MS * slow, SLOW_LOOK_MS * slow, LIVE_INTERVAL_MS * slow)
             if (wait >= LIVE_INTERVAL_MS) {
                 // 先清掉舊的通知；上次看完之後已經有新畫面的話就不用等
                 newFrame.tryReceive()
@@ -521,7 +588,7 @@ class ScreenTranslateService : LifecycleService() {
                 // 翻好的馬上貼上去：螢幕從上次看過之後都沒變的話，不用等下一次看畫面
                 if (cap.seq == lastSeq && tracker.place(tr.translations.value, SystemClock.uptimeMillis())) pushLive()
 
-                (MIN_GAP_MS - (SystemClock.uptimeMillis() - lastLook)).let { if (it > 0) delay(it) }
+                (MIN_GAP_MS * slow - (SystemClock.uptimeMillis() - lastLook)).let { if (it > 0) delay(it) }
                 // 我們自己剛改過螢幕上的譯文：等它真的畫到螢幕上，才不會把自己的譯文當成原文
                 (SETTLE_MS - (SystemClock.uptimeMillis() - lastMutationAt)).let { if (it > 0) delay(it) }
                 lastLook = SystemClock.uptimeMillis()
@@ -559,7 +626,7 @@ class ScreenTranslateService : LifecycleService() {
         // 正在拖曳浮動按鈕、選單開著：畫面上有我們自己的提示，等收起來再看
         if (bubble?.busy(now) == true) return Looked(lastSeq, stale = false)
         val t0 = SystemClock.elapsedRealtime()
-        val extra = listOfNotNull(bubbleBox())
+        val extra = ownBoxes()
         val ignore = extra + listOfNotNull(statusBarBox(cap))
         val seq = cap.seq
         var frame: Bitmap? = null
@@ -747,7 +814,7 @@ class ScreenTranslateService : LifecycleService() {
             return
         }
         val (thumb, thumbWidth) = thumbnail(frame)
-        val extra = listOfNotNull(bubbleBox())
+        val extra = ownBoxes()
         val ignore = extra + listOfNotNull(statusBarBox(cap))
         mask(frame, ignore)
         val t1 = SystemClock.elapsedRealtime()
@@ -791,7 +858,7 @@ class ScreenTranslateService : LifecycleService() {
                 if (f != null) {
                     val (t, w) = thumbnail(f)
                     val change = try {
-                        session.onFrame(t, w, listOfNotNull(bubbleBox(), statusBarBox(cap)), SystemClock.uptimeMillis()) { box -> crop(f, box) }
+                        session.onFrame(t, w, ownBoxes() + listOfNotNull(statusBarBox(cap)), SystemClock.uptimeMillis()) { box -> crop(f, box) }
                     } finally {
                         f.recycle()
                     }
@@ -871,7 +938,7 @@ class ScreenTranslateService : LifecycleService() {
             frame.recycle()
             return
         }
-        val masked = listOfNotNull(bubbleBox(), capture?.let { statusBarBox(it) })
+        val masked = ownBoxes() + listOfNotNull(capture?.let { statusBarBox(it) })
         mask(forOcr, masked)
 
         frozenBitmap = frame
@@ -1020,6 +1087,12 @@ class ScreenTranslateService : LifecycleService() {
             ?.copy(size = TextInk.glyphSize(lines, box), vertical = VerticalText.isVertical(lines, box))
     }.getOrNull()
 
+    /** 我們自己畫在螢幕上的東西：浮動按鈕、提醒卡片（辨識、比對畫面時都要避開）。 */
+    private fun ownBoxes(): List<Box> = listOfNotNull(
+        bubbleBox(),
+        bubble?.noticeBounds?.let { Box(it.left, it.top, it.right, it.bottom).inflate(6) },
+    )
+
     private fun bubbleBox(): Box? =
         bubble?.bounds?.takeIf { !it.isEmpty }?.let { Box(it.left, it.top, it.right, it.bottom).inflate(6) }
 
@@ -1126,6 +1199,11 @@ class ScreenTranslateService : LifecycleService() {
         private const val SLOW_LOOK_MS = 400L
         private const val LIVE_INTERVAL_MS = 700L
         private const val MIN_GAP_MS = 100L
+
+        /** 手機有點熱時看畫面的間隔拉長幾倍、同時最多翻幾句；降回不熱多久之後才會再提醒。 */
+        private const val HOT_SLOWDOWN = 2
+        private const val HOT_PARALLEL = 2
+        private const val REMIND_AGAIN_MS = 5 * 60_000L
         private const val BUSY_POLL_MS = 100L
         private const val BUSY_WAIT_MAX_MS = 1500L
         private const val STATUS_BAR_CHECK_MS = 1000L

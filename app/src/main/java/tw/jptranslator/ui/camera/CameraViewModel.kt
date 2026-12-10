@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
+import tw.jptranslator.core.Heat
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.cloud.SignPhoto
 import tw.jptranslator.engine.cloud.SignResult
@@ -79,6 +80,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** 即時模式：把前後幾張畫面辨識到的字對起來（辨識結果稍微不同也當成同一塊）。 */
     private val tracker = LiveTextTracker()
     @Volatile private var liveBusy = false
+
+    /** 上次因為手機變熱提醒的時間和程度（不要忽冷忽熱就一直跳）。 */
+    private var heatNoticeAt = 0L
+    private var heatNoticeLevel = Heat.NORMAL
     private var cloudJob: Job? = null
     private var analyzeJob: Job? = null
 
@@ -95,6 +100,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             g.ocr.paddleError.collect { reason ->
                 if (reason != null) _ui.update { it.copy(message = "PP-OCR 這次不能用，改用內建的 ML Kit（$reason）。可以到「設定 → 文字辨識」再試一次") }
             }
+        }
+        // 手機變熱：即時翻譯放慢（看 liveIntervalMs）、很熱就先暫停（看 wantsLiveFrame），並提醒一次
+        viewModelScope.launch {
+            g.thermal.heat.collect { h -> onHeat(h) }
         }
         // 名詞表改了：畫面上的譯文都用新的名詞表重翻
         viewModelScope.launch {
@@ -131,11 +140,34 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(liveItems = emptyList()) }
     }
 
-    /** 即時模式現在要不要新的一張畫面（上一張還在辨識、或畫面暫停中就不用，省得白抓一張）。 */
-    fun wantsLiveFrame(): Boolean = !liveBusy && _ui.value.frozen == null && !g.settings.current.holdToTranslate
+    /**
+     * 即時模式現在要不要新的一張畫面（上一張還在辨識、或畫面暫停中就不用，省得白抓一張）。
+     * 手機很熱時先暫停即時翻譯（按快門、按住翻譯照樣可以用）。
+     */
+    fun wantsLiveFrame(): Boolean =
+        !liveBusy && _ui.value.frozen == null && !g.settings.current.holdToTranslate && g.thermal.heat.value != Heat.HOT
 
-    /** 即時模式：隔多久再取下一張畫面（辨識本身的時間另計）。 */
-    fun liveIntervalMs(): Long = _ui.value.let { LiveTextTracker.nextIntervalMs(it.liveItems, it.translations) }
+    /** 即時模式：隔多久再取下一張畫面（辨識本身的時間另計）。手機有點熱時拉長。 */
+    fun liveIntervalMs(): Long {
+        val base = _ui.value.let { LiveTextTracker.nextIntervalMs(it.liveItems, it.translations) }
+        return if (g.thermal.heat.value != Heat.NORMAL) maxOf(base * HOT_SLOWDOWN, HOT_MIN_INTERVAL_MS) else base
+    }
+
+    /** 手機的溫度狀態變了：即時翻譯時提醒一次（設定可以關掉）。 */
+    private fun onHeat(h: Heat) {
+        if (h == Heat.NORMAL || !g.settings.current.heatReminder || g.settings.current.holdToTranslate) return
+        val now = android.os.SystemClock.uptimeMillis()
+        // 同一級的提醒隔一陣子才再跳；變得更熱就馬上說
+        if (h <= heatNoticeLevel && now - heatNoticeAt < HEAT_NOTICE_GAP_MS) return
+        heatNoticeLevel = h
+        heatNoticeAt = now
+        val text = if (h == Heat.HOT) {
+            "手機很熱：即時翻譯先暫停了，降溫後會自動繼續；按快門、按住翻譯照樣可以用。不用的時候可以先離開相機，讓手機降溫"
+        } else {
+            "手機有點熱：即時翻譯放慢了一點。不用的時候可以先離開相機，讓手機降溫"
+        }
+        _ui.update { it.copy(message = text) }
+    }
 
     /** 即時模式：處理一張預覽畫面（座標與預覽畫面相同）。忙碌時直接丟掉這張。 */
     fun processLiveFrame(frame: Bitmap) {
@@ -295,4 +327,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun retryFailed() = blocks.retryFailed()
+
+    private companion object {
+        /** 手機有點熱時，即時翻譯取畫面的間隔拉長幾倍、最少隔多久；同一級的提醒隔多久才再跳。 */
+        const val HOT_SLOWDOWN = 2
+        const val HOT_MIN_INTERVAL_MS = 1200L
+        const val HEAT_NOTICE_GAP_MS = 5 * 60_000L
+    }
 }

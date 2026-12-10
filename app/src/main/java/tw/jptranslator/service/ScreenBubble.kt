@@ -136,6 +136,13 @@ class ScreenBubble(
     var bounds: Rect = Rect()
         private set
 
+    /** 提醒卡片（例如手機變熱了）在螢幕上的位置，沒有就是 null。辨識文字時也要避開。可以從任何執行緒讀。 */
+    @Volatile
+    var noticeBounds: Rect? = null
+        private set
+    private var notice: View? = null
+    private val hideNotice = Runnable { dismissNotice() }
+
     /** 正在拖曳、吸過去、或選單開著：畫面上有我們自己的提示、暗下來的底。 */
     @Volatile
     private var showingUi = false
@@ -498,6 +505,60 @@ class ScreenBubble(
     fun keepOnScreen() {
         if (attached) snapToEdge(animate = false, keepSide = true)
         if (menu != null) dismissMenu()
+        dismissNotice()
+    }
+
+    // ── 提醒卡片 ──
+
+    /**
+     * 在按鈕旁邊（朝畫面內側）跳一張小卡片提醒，例如手機變熱了。[action] 不是 null 時有一個按鈕（按了呼叫 [onAction]），
+     * 另外有「知道了」；過 [NOTICE_MS] 自己收起來。只蓋住卡片那一小塊，底下的 App 照常可以點。
+     */
+    fun showNotice(title: String, body: String, action: String?, onAction: () -> Unit = {}) {
+        if (!attached) return
+        dismissNotice()
+        val safe = safeArea()
+        val screen = wm.maximumWindowMetrics.bounds
+        val gap = dp(8)
+        val card = noticeCard(
+            context, density, title, body, action,
+            maxWidth = screen.width() - gap * 2,
+            onAction = {
+                dismissNotice()
+                onAction()
+            },
+            onClose = { dismissNotice() },
+        )
+        val w = card.measuredWidth
+        val h = card.measuredHeight
+        val sealR = size / 2
+        val dock = dockCenterX(safe, onRight).roundToInt()
+        val x = (if (onRight) dock - sealR - gap - w else dock + sealR + gap).coerceIn(gap, (screen.width() - w - gap).coerceAtLeast(gap))
+        val y = (params.y + size / 2 - h / 2).coerceIn(safe.top + gap, (safe.bottom - h - gap).coerceAtLeast(safe.top + gap))
+        val p = WindowManager.LayoutParams(
+            w, h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            this.x = x
+            this.y = y
+        }
+        if (runCatching { wm.addView(card, p) }.isFailure) return
+        notice = card
+        noticeBounds = Rect(x, y, x + w, y + h)
+        handler.postDelayed(hideNotice, NOTICE_MS)
+    }
+
+    fun dismissNotice() {
+        handler.removeCallbacks(hideNotice)
+        val n = notice ?: return
+        notice = null
+        noticeBounds = null
+        runCatching { wm.removeView(n) }
     }
 
     // ── 拖曳時的提示 ──
@@ -650,6 +711,7 @@ class ScreenBubble(
         snap?.cancel()
         handler.removeCallbacksAndMessages(null)
         dismissMenu()
+        dismissNotice()
         seal.setProgress(BubbleProgress())
         hideLayer()
         if (layerAttached) {
@@ -1051,6 +1113,9 @@ class ScreenBubble(
         /** 彈回去時最多超過靠邊的位置多少。 */
         private const val BOUNCE_DP = 12f
 
+        /** 提醒卡片過多久自己收起來。 */
+        private const val NOTICE_MS = 12_000L
+
         /** 提示收起來之後，等這麼久才相信擷取到的畫面上已經沒有它們。 */
         private const val QUIET_AFTER_MS = 300L
 
@@ -1171,5 +1236,75 @@ class ScreenBubble(
         }
 
         private const val MENU_WIDTH_DP = 288
+
+        /**
+         * 提醒卡片：標題、說明、一個動作按鈕（[action] 是 null 就沒有）和「知道了」。
+         */
+        internal fun noticeCard(
+            context: Context,
+            density: Float,
+            title: String,
+            body: String,
+            action: String?,
+            maxWidth: Int = Int.MAX_VALUE,
+            onAction: () -> Unit,
+            onClose: () -> Unit,
+        ): View {
+            fun dp(v: Int) = (v * density).toInt()
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.argb(246, 22, 35, 61))
+                    setStroke(dp(1), Color.argb(150, 233, 184, 91))
+                }
+                elevation = dp(8).toFloat()
+            }
+            card.addView(TextView(context).apply {
+                text = title
+                setTextColor(COLOR_GOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            card.addView(TextView(context).apply {
+                text = body
+                setTextColor(Color.argb(225, 255, 248, 238))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setPadding(0, dp(4), dp(4), dp(4))
+            })
+            fun button(label: String, strong: Boolean, onClick: () -> Unit) = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextColor(if (strong) COLOR_PAPER else Color.argb(200, 255, 248, 238))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = if (strong) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                minHeight = dp(40)
+                if (strong) background = GradientDrawable().apply {
+                    cornerRadius = dp(20).toFloat()
+                    setColor(COLOR_IDLE)
+                }
+                isClickable = true
+                setOnClickListener { onClick() }
+            }
+            card.addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, 0)
+                addView(button("知道了", strong = false, onClose))
+                if (action != null) {
+                    addView(button(action, strong = true, onAction), LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { leftMargin = dp(6) })
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val width = min(dp(NOTICE_WIDTH_DP), maxWidth)
+            card.layoutParams = ViewGroup.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+            card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+            return card
+        }
+
+        private const val NOTICE_WIDTH_DP = 280
     }
 }

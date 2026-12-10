@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import tw.jptranslator.core.GlossaryStore
+import tw.jptranslator.core.ThermalWatch
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
@@ -115,6 +116,7 @@ class AppGraph(val app: Application) {
     )
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
+    val thermal = ThermalWatch(app)
     val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC) { glossary.activeTerms() }
     val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
     val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr())

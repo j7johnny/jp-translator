@@ -137,6 +137,8 @@ data class Settings(
     val bubblePull: BubblePull = BubblePull.MEDIUM,
     /** 拖曳浮動按鈕時顯示文字提示（「放開打開選單」、✕ 下面的「結束」）。 */
     val bubbleHints: Boolean = true,
+    /** 手機變熱、即時翻譯放慢或暫停時跳提醒（可以一鍵結束翻譯）。 */
+    val heatReminder: Boolean = true,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
 
@@ -256,6 +258,7 @@ class SettingsStore(context: Context) {
                 ?.let { runCatching { BubbleTuck.valueOf(it) }.getOrNull() } ?: d.bubbleTuck,
             bubbleHolder = prefs.getBoolean("bubbleHolder", d.bubbleHolder),
             bubbleHints = prefs.getBoolean("bubbleHints", d.bubbleHints),
+            heatReminder = prefs.getBoolean("heatReminder", d.heatReminder),
             bubblePull = prefs.getString("bubblePull", null)
                 ?.let { runCatching { BubblePull.valueOf(it) }.getOrNull() } ?: d.bubblePull,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
@@ -337,6 +340,7 @@ class SettingsStore(context: Context) {
             .putString("bubbleTuck", s.bubbleTuck.name)
             .putBoolean("bubbleHolder", s.bubbleHolder)
             .putBoolean("bubbleHints", s.bubbleHints)
+            .putBoolean("heatReminder", s.heatReminder)
             .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
