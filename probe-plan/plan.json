@@ -1,0 +1,7 @@
+{
+  "note": "v5 第一輪：照 App 畫面上的預設勾選跑（重點：v4 修好的 CPU 掃描、QAIRT、SenseVoice HTP fp32，以及 NPU 前景／背景對照）",
+  "options": {},
+  "only": [],
+  "skip": [],
+  "params": {}
+}

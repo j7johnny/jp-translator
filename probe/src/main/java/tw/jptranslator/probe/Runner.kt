@@ -21,10 +21,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 
-/** 使用者勾選的項目與參數。v3 預設只開「還沒有答案」的項目；v2 已經有結論的項目（診斷、GPU）預設關。 */
+/** 使用者勾選的項目與參數。預設只開「還沒有答案」的項目；已有結論的項目（診斷、GPU）預設關。 */
 data class Options(
     val sys: Boolean = true,
     val diag: Boolean = false,
@@ -39,6 +42,8 @@ data class Options(
     val qnn: Boolean = true,
     val sustained: Boolean = true,
     val top: Boolean = true,
+    /** v5：快速模式＝每組 1 次、掃描的設定變少、連續測試變短。 */
+    val quick: Boolean = false,
     val pp: Int = 128,
     val tg: Int = 32,
     val reps: Int = 2,
@@ -49,15 +54,31 @@ data class Options(
     val rest: Int = 120,
 )
 
+/** v5：進度（主畫面、通知、子行程畫面都用這個）。fraction 是 0～1000。 */
+data class Progress(
+    val text: String, val fraction: Int, val bgOk: Boolean, val running: Boolean,
+)
+
 /**
  * 主行程這一端：一個測試開一個子行程，等它做完（或閃退、逾時），把結果合成一個文字檔。
+ * v5：先「試跑」一次流程（不真的執行）列出全部項目和預估時間，算進度與剩餘時間；
+ * 每一項有固定的代號（id），GitHub 上的測試計畫和遠端指令都用代號指定項目。
  */
-class Runner(private val context: Context, private val onLine: (String) -> Unit) {
+class Runner(
+    private val context: Context,
+    private val onLine: (String) -> Unit,
+    private val onProgress: (Progress) -> Unit = {},
+) {
 
     private data class Job(
-        val section: String, val title: String, val name: String, val args: Bundle, val timeoutMin: Int,
+        val id: String, val section: String, val title: String, val name: String, val args: Bundle, val timeoutMin: Int,
         val top: Boolean = false, val sustainedMode: Boolean = false,
-    )
+    ) {
+        /** 可以在背景跑的項目（NPU、語音辨識、QNN、下載）：CPU 測速和連續 CPU 測試要 top-app，不行。 */
+        val bgOk get() = name in BG_JOBS
+    }
+
+    private data class Planned(val id: String, val title: String, val est: Int, val counted: Boolean = true)
 
     private sealed class Ev {
         data class Connected(val messenger: Messenger) : Ev()
@@ -72,59 +93,111 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
 
     // 子行程畫面上的「停止」按鈕會留下這個檔案（主畫面那時被蓋住，按不到停止）
     private val stopFile = File(context.filesDir, WorkerActivity.STOP_FILE).apply { delete() }
+    private val bgFile = File(context.filesDir, WorkerActivity.BG_FILE).apply { delete() }
     val cancelled: Boolean get() = stopped || stopFile.exists()
 
     private val resultsDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "results").apply { mkdirs() }
     private val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
     private val partsDir = File(resultsDir, "parts-$stamp").apply { mkdirs() }
-    private val summary = mutableListOf<String>()
+    private val summary = Collections.synchronizedList(mutableListOf<String>())
     private var partIndex = 0
     private val parts = mutableListOf<File>()
 
+    // ── v5：試跑、進度、遠端控制 ──
+    private var planning = false
+    private val planned = mutableListOf<Planned>()
+    private val doneIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    private var restCounter = 0
+    private var runStart = 0L
+    @Volatile private var currentId: String? = null
+    @Volatile private var currentTitle = ""
+    @Volatile private var currentStart = 0L
+    @Volatile private var currentEst = 0
+    @Volatile private var currentBgOk = false
+    @Volatile private var resting = false
+    /** 使用者按了「縮到背景」：之後能在背景跑的項目不開子行程的畫面。使用者回到主畫面時清掉。 */
+    @Volatile var bgMode = false
+    @Volatile private var paused = false
+    @Volatile private var skipCurrent = false
+    @Volatile private var skipRest = false
+    @Volatile var plan: Remote.Plan? = null
+    private var planErr: String? = null
+    private val extraSkip: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val rerunQueue = ConcurrentLinkedQueue<String>()
+    private val executed = ConcurrentHashMap<String, Job>()
+    private var rerunCount = 0
+
     fun stop() {
         stopped = true
+        paused = false
         workerPid.takeIf { it > 0 }?.let { Process.killProcess(it) }
     }
 
     /** 跑完回傳結果檔。 */
-    suspend fun runAll(o: Options): File {
-        val started = System.currentTimeMillis()
+    suspend fun runAll(o0: Options): File {
+        val o = if (o0.quick) o0.copy(
+            reps = 1, minutes = minOf(o0.minutes, 1), npuMinutes = minOf(o0.npuMinutes, 3), rest = minOf(o0.rest, 60),
+        ) else o0
         val models = Models.dir(context)
+        // 試跑：不執行，只列出會跑的項目與預估時間
+        planning = true
+        restCounter = 0
+        runCatching { body(o, models) }.onFailure { onLine("!! 試跑流程時發生例外（進度可能不準）：$it") }
+        planning = false
+        restCounter = 0
+        runStart = System.currentTimeMillis()
         KeepAliveService.start(context)
         try {
+            val p = progress()
+            val list = planned.filter { it.counted && allowed(it.id) }
+                .joinToString("\n") { "${it.id}｜${it.title}｜約 ${fmtDur(it.est)}" }
+            onLine("▶ 開始：${p.text}")
+            Remote.important("開始測試（${BuildConfig.VERSION_NAME}）：${p.text}\n參數：$o" +
+                (plan?.let { "\nGitHub 測試計畫：${it.describe()}" } ?: ""))
+            Remote.routine("項目清單（代號｜項目｜預估）：\n```\n$list\n```")
             body(o, models)
+            drainReruns()
         } finally {
             KeepAliveService.stop(context)
         }
-        return writeReport(o, started)
+        val f = writeReport(o, started = runStart)
+        val head = if (cancelled) "測試已停止" else "全部跑完"
+        Remote.important("$head（共 ${fmtDur(((System.currentTimeMillis() - runStart) / 1000).toInt())}）。摘要：\n" +
+            Remote.excerpt(synchronized(summary) { summary.joinToString("\n") }, head = 200, tail = 200, maxChars = 50_000) +
+            "\n完整結果檔在手機：${f.name}")
+        return f
     }
 
-    private suspend fun body(o: Options, models: File) {
-        if (o.sys) run(Job("1", "CPU 指令集、各核心頻率、記憶體", "sys", Bundle(), 3))
+    private fun say(s: String) { if (!planning) onLine(s) }
+    private fun note(s: String) { if (!planning) summary += s }
 
-        // ── A. 核心使用權：v1 發現 2 顆最快的核心一直停在 1 GHz、7～8 條執行緒時速度崩潰，
-        //    懷疑是子行程不在 top-app 的 CPU 群組。這裡比較三種執行位置。
+    private suspend fun body(o: Options, models: File) {
+        if (o.sys) run(Job("sys", "1", "CPU 指令集、各核心頻率、記憶體", "sys", Bundle(), 3))
+
+        // ── A. 核心使用權：服務方式只能用 0～5 號核心、要 top-app 才能用全部（v2 已確認）
         val useTop = o.top
         if (o.diag) {
-            val part = newPart("A", "核心使用權：主行程（畫面在最上層＋前景服務）")
-            onLine("▶ [A] 核心使用權：主行程")
-            withContext(Dispatchers.IO) {
-                val out = Out(part) { onLineMain("  $it") }
-                runCatching { Jobs.diag(context, out, Bundle()) }.onFailure { out.line("!! 例外：$it") }
-                out.close()
+            if (planning) planned += Planned("diag-main", "核心使用權：主行程", 3)
+            else if (allowed("diag-main")) {
+                val part = newPart("A", "核心使用權：主行程（畫面在最上層＋前景服務）")
+                onLine("▶ [A] 核心使用權：主行程")
+                withContext(Dispatchers.IO) {
+                    val out = Out(part) { onLineMain("  $it") }
+                    runCatching { Jobs.diag(context, out, Bundle()) }.onFailure { out.line("!! 例外：$it") }
+                    out.close()
+                }
+                summary += "[A] 核心使用權：主行程：完成"
+                doneIds += "diag-main"
             }
-            summary += "[A] 核心使用權：主行程：完成"
-            run(Job("A", "核心使用權：子行程（被綁定的服務，v1 的方式）", "diag", Bundle(), 3))
-            val r = run(Job("A", "核心使用權：子行程（它的畫面在最上層）", "diag", Bundle(), 3, top = true))
-            if (o.top && r != null && !r.getBoolean(Jobs.R_ALL_CORES)) {
-                onLine("子行程畫面在最上層時仍然不能用全部核心")
-            }
+            run(Job("diag-svc", "A", "核心使用權：子行程（被綁定的服務，v1 的方式）", "diag", Bundle(), 3))
+            val r = run(Job("diag-top", "A", "核心使用權：子行程（它的畫面在最上層）", "diag", Bundle(), 3, top = true))
+            if (o.top && r != null && !r.getBoolean(Jobs.R_ALL_CORES)) say("子行程畫面在最上層時仍然不能用全部核心")
         }
         val place = if (useTop) "子行程畫面在最上層" else "子行程服務"
 
         if (o.gpuInfo) {
-            run(Job("2", "OpenCL（直接呼叫手機的 libOpenCL.so）", "opencl-info", Bundle(), 3))
-            run(Job("2", "Vulkan", "vulkan-info", Bundle(), 3))
+            run(Job("opencl-info", "2", "OpenCL（直接呼叫手機的 libOpenCL.so）", "opencl-info", Bundle(), 3))
+            run(Job("vulkan-info", "2", "Vulkan", "vulkan-info", Bundle(), 3))
         }
 
         // 需要模型的項目：先下載
@@ -135,39 +208,44 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         var bigErr: String? = null
         val needBig = o.big && (o.kleidi || o.geniex)
         if (needGguf || o.asr || needBig) {
-            val part = newPart("0", "模型下載")
-            val lines = StringBuilder()
-            fun note(s: String) {
-                synchronized(lines) { lines.appendLine(s) }
-                onLineMain(s)
+            val wanted = buildList {
+                if (needGguf) Models.QUANTS.forEach { add(Models.gguf.getValue(it)) }
+                if (needBig) add(Models.gguf4b)
+                if (o.asr) { addAll(Models.senseVoice); if (BuildConfig.WITH_ORT_QNN) add(Models.senseVoiceFp32) }
             }
-            note("模型資料夾：${models.path}（也可以自己用 adb push 把同名檔案放進來）")
-            withContext(Dispatchers.IO) {
-                if (needGguf) for (q in Models.QUANTS) {
-                    val m = Models.gguf.getValue(q)
-                    val err = Models.download(context, m, ::onLineMain, { cancelled })
-                    if (err != null) ggufErr[q] = err
-                    note("${m.name}：${err ?: "就緒"}")
+            if (planning) {
+                val missing = wanted.filterNot { Models.ready(context, it) }.sumOf { it.size }
+                planned += Planned("download", "模型下載", (missing / 8_000_000L).toInt() + 3, counted = missing > 0)
+            } else {
+                currentId = "download"; currentTitle = "模型下載"; currentStart = System.currentTimeMillis()
+                currentBgOk = true
+                currentEst = planned.firstOrNull { it.id == "download" }?.est ?: 10
+                progress()
+                val part = newPart("0", "模型下載")
+                val lines = StringBuilder()
+                fun line(s: String) {
+                    synchronized(lines) { lines.appendLine(s) }
+                    onLineMain(s)
                 }
-                if (needBig) {
-                    val m = Models.gguf4b
-                    bigErr = Models.download(context, m, ::onLineMain, { cancelled })
-                    note("${m.name}：${bigErr ?: "就緒"}")
-                }
-                if (o.asr) {
-                    for (m in Models.senseVoice) {
+                line("模型資料夾：${models.path}（也可以自己用 adb push 把同名檔案放進來）")
+                withContext(Dispatchers.IO) {
+                    for (m in wanted) {
                         val err = Models.download(context, m, ::onLineMain, { cancelled })
-                        if (err != null) asrErr = "${m.name}：$err"
-                        note("${m.name}：${err ?: "就緒"}")
-                    }
-                    if (BuildConfig.WITH_ORT_QNN) {
-                        val m = Models.senseVoiceFp32
-                        fp32Err = Models.download(context, m, ::onLineMain, { cancelled })
-                        note("${m.name}（fp32）：${fp32Err ?: "就緒"}")
+                        when {
+                            m === Models.gguf4b -> bigErr = err
+                            m === Models.senseVoiceFp32 -> fp32Err = err
+                            m in Models.senseVoice -> if (err != null) asrErr = "${m.name}：$err"
+                            else -> Models.QUANTS.firstOrNull { Models.gguf.getValue(it) === m }?.let { q -> if (err != null) ggufErr[q] = err }
+                        }
+                        line("${m.name}：${err ?: "就緒"}")
                     }
                 }
+                part.appendText(lines.toString())
+                doneIds += "download"
+                currentId = null
+                val bad = listOfNotNull(bigErr, fp32Err, asrErr) + ggufErr.values
+                if (bad.isNotEmpty()) Remote.important("[download] 模型下載有失敗：\n" + Remote.excerpt(lines.toString()))
             }
-            part.appendText(lines.toString())
         }
         fun gguf(q: String) = Models.file(context, Models.gguf.getValue(q)).path
         fun benchArgs(q: String, cfg: List<IntArray>, cpuLib: String = "", gpuLib: String = "") = Bundle().apply {
@@ -189,24 +267,25 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         val mid = listOf(4, 6, 8).filter { it <= maxT }
 
         // ── 3. llama.cpp CPU（一般版）──
-        // v2：Q4_0 完整掃描在單執行緒那組閃退（程式 bug，已修），這次重跑
+        // v3：沒綁定的設定排在綁定之後，速度崩到 0.1～0.2 t/s、整項逾時（呼叫端執行緒的綁定沒有清掉，v4 已修）
         var best = Bundle().apply {
             putInt(Jobs.R_BEST_THREADS, 6); putInt(Jobs.R_BEST_POLL, -1); putBoolean(Jobs.R_BEST_PIN, false)
         }
         var bestQuant = "Q4_0"
         var bestTg = 0.0
-        if (o.cpuBench) for (q in Models.QUANTS) {
+        if (o.cpuBench) for (q in if (o.quick) listOf("Q4_0") else Models.QUANTS) {
+            val id = "cpu-$q"
             if (ggufErr[q] != null) {
-                skip("3", "llama.cpp CPU 測速：$q", "模型下載失敗：${ggufErr[q]}")
+                skip(id, "3", "llama.cpp CPU 測速：$q", "模型下載失敗：${ggufErr[q]}")
                 continue
             }
-            val list = if (q == "Q4_0") {
-                (1..maxT).flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0), cfg(t, -1, 1), cfg(t, 0, 1)) } +
+            val list = when {
+                o.quick -> listOf(4, 5, 6, 8).filter { it <= maxT }.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, -1, 1)) }
+                q == "Q4_0" -> (1..maxT).flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0), cfg(t, -1, 1), cfg(t, 0, 1)) } +
                     mid.map { cfg(it, -1, 0, Native.PRIO_HIGH) }
-            } else {
-                mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0)) }
+                else -> mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0)) }
             }
-            val r = run(Job("3", "llama.cpp CPU 測速：$q（$place；執行緒 × poll × 綁定）", "llama-bench", benchArgs(q, list), 90, top = useTop))
+            val r = run(Job(id, "3", "llama.cpp CPU 測速：$q（$place；執行緒 × poll × 綁定）", "llama-bench", benchArgs(q, list), 90, top = useTop))
             if (r != null && r.getDouble(Jobs.R_BEST_TG) > bestTg) {
                 bestTg = r.getDouble(Jobs.R_BEST_TG)
                 best = r
@@ -214,21 +293,22 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
             }
         }
 
-        // ── 3c. KleidiAI 版 CPU 後端（v2 的 CPU 最快）：這次也掃綁定與優先權，另外測 4B ──
+        // ── 3c. KleidiAI 版 CPU 後端（目前 CPU 最快）：掃綁定與優先權，另外測 4B ──
         var kleidiBest: Bundle? = null
         val kleidiOk = BuildConfig.WITH_KLEIDIAI
         if (o.kleidi) {
-            if (!kleidiOk) skip("3c", "llama.cpp CPU（KleidiAI）", "這個 APK 沒有編入（-PprobeKleidiai=false）")
-            else if (ggufErr["Q4_0"] != null) skip("3c", "llama.cpp CPU（KleidiAI）", "模型下載失敗")
+            if (!kleidiOk) skip("kleidi-Q4_0", "3c", "llama.cpp CPU（KleidiAI）", "這個 APK 沒有編入（-PprobeKleidiai=false）")
+            else if (ggufErr["Q4_0"] != null) skip("kleidi-Q4_0", "3c", "llama.cpp CPU（KleidiAI）", "模型下載失敗")
             else {
-                val list = mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0), cfg(t, -1, 1), cfg(t, 0, 1)) } +
+                val list = if (o.quick) mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, -1, 1)) }
+                else mid.flatMap { t -> listOf(cfg(t, -1, 0), cfg(t, 0, 0), cfg(t, -1, 1), cfg(t, 0, 1)) } +
                     mid.map { cfg(it, -1, 0, Native.PRIO_HIGH) }
-                kleidiBest = run(Job("3c", "llama.cpp CPU（KleidiAI 版 armv8.6）：Q4_0（$place）", "llama-bench",
+                kleidiBest = run(Job("kleidi-Q4_0", "3c", "llama.cpp CPU（KleidiAI 版 armv8.6）：Q4_0（$place）", "llama-bench",
                     benchArgs("Q4_0", list, cpuLib = Native.KLEIDI_LIB), 60, top = useTop))
                 if (o.big) {
-                    if (bigErr != null) skip("3c", "llama.cpp CPU（KleidiAI）：Qwen3 4B Q4_0", "模型下載失敗：$bigErr")
-                    else run(Job("3c", "llama.cpp CPU（KleidiAI 版）：Qwen3 4B Q4_0（$place）", "llama-bench",
-                        bench4b(listOf(cfg(4, -1, 0), cfg(6, -1, 0), cfg(8, -1, 0)), Native.KLEIDI_LIB), 40, top = useTop))
+                    if (bigErr != null) skip("kleidi-4b", "3c", "llama.cpp CPU（KleidiAI）：Qwen3 4B Q4_0", "模型下載失敗：$bigErr")
+                    else run(Job("kleidi-4b", "3c", "llama.cpp CPU（KleidiAI 版）：Qwen3 4B Q4_0（$place）", "llama-bench",
+                        bench4b(listOf(cfg(4, -1, 0), cfg(6, -1, 0), cfg(8, -1, 0)).filter { it[0] <= maxT }, Native.KLEIDI_LIB), 40, top = useTop))
                 }
             }
         }
@@ -238,11 +318,12 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
             Triple("OpenCL", Native.OPENCL_LIB, BuildConfig.WITH_OPENCL),
             Triple("Vulkan", Native.VULKAN_LIB, BuildConfig.WITH_VULKAN),
         )) for (q in Models.QUANTS) {
+            val id = "gpu-${name.lowercase()}-$q"
             val title = "llama.cpp $name 後端：$q"
-            if (!on) { skip("4", title, "這個 APK 沒有編入"); continue }
-            if (ggufErr[q] != null) { skip("4", title, "模型下載失敗"); continue }
+            if (!on) { skip(id, "4", title, "這個 APK 沒有編入"); continue }
+            if (ggufErr[q] != null) { skip(id, "4", title, "模型下載失敗"); continue }
             val list = listOf(cfg(2, -1, 0), cfg(6, -1, 0))
-            run(Job("4", "$title（$place）", "llama-bench", benchArgs(q, list, gpuLib = lib), 40, top = useTop))
+            run(Job(id, "4", "$title（$place）", "llama-bench", benchArgs(q, list, gpuLib = lib), 40, top = useTop))
         }
 
         // ── E. GenieX（Qualcomm）llama.cpp：NPU ──
@@ -250,7 +331,7 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         var npuWorks = false
         var chipset: String? = null
         if (o.geniex || o.geniexHub) {
-            val info = run(Job("E", "GenieX：SDK 與 AI Hub 模型清單", "geniex-info", Bundle(), 5, top = useTop))
+            val info = run(Job("geniex-info", "E", "GenieX：SDK 與 AI Hub 模型清單", "geniex-info", Bundle(), 5, top = useTop))
             chipset = info?.getString(Jobs.R_CHIPSET)
         }
         fun npuArgs(path: String, minutes: Int = 0) = Bundle().apply {
@@ -259,41 +340,44 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         }
         if (o.geniex) {
             for (q in Models.QUANTS) {
+                val id = "npu-$q"
                 val title = "GenieX llama.cpp：npu，Qwen3 1.7B $q"
-                if (ggufErr[q] != null) { skip("E", title, "模型下載失敗"); continue }
-                val r = run(Job("E", "$title（$place）", "geniex-llm", npuArgs(gguf(q)), 25, top = useTop))
+                if (ggufErr[q] != null) { skip(id, "E", title, "模型下載失敗"); continue }
+                val r = run(Job(id, "E", "$title（$place）", "geniex-llm", npuArgs(gguf(q)), 25, top = useTop))
                 if (r?.getBoolean(Jobs.R_OK) == true) npuWorks = true
+                // v5 對照：同一個模型改用子行程服務（不是 top-app，相當於「縮到背景」），看 NPU 速度會不會變
+                if (q == "Q4_0" && useTop) {
+                    run(Job("npu-Q4_0-svc", "E", "$title（對照：子行程服務，不是 top-app；相當於在背景跑）", "geniex-llm", npuArgs(gguf(q)), 25))
+                }
             }
             if (o.big) {
                 val title = "GenieX llama.cpp：npu，Qwen3 4B Q4_0"
-                if (bigErr != null) skip("E", title, "模型下載失敗：$bigErr")
-                else run(Job("E", "$title（$place）", "geniex-llm", npuArgs(big4b), 25, top = useTop))
+                if (bigErr != null) skip("npu-4b", "E", title, "模型下載失敗：$bigErr")
+                else run(Job("npu-4b", "E", "$title（$place）", "geniex-llm", npuArgs(big4b), 25, top = useTop))
             }
         }
 
         // ── E2. AI Hub 預編譯模型（QAIRT，只能跑 NPU）──
-        // v2：建立失敗「Parameter not supported by this plugin」＝ qairt 外掛不收 n_ctx／n_gpu_layers，已修
+        // v3：仍然「Parameter not supported」＝ ModelConfig() 預設 nCtx=2048、nGpuLayers=-1，v4 改成明確給 0
         val hubOk = mutableListOf<Bundle>()
         if (o.geniexHub) {
-            // v3：ELYZA-JP-8B 因授權限制 AI Hub 沒有預編譯檔，拿掉
-            val names = listOf("qualcomm/Qwen3-1.7B", "qualcomm/Qwen3-4B")
-            for (name in names) {
+            for (name in listOf("qualcomm/Qwen3-1.7B", "qualcomm/Qwen3-4B")) {
                 val short = name.substringAfter('/')
-                val pulled = run(Job("E2", "GenieX：下載 AI Hub 模型 $short", "geniex-pull",
+                val pulled = run(Job("hub-pull-$short", "E2", "GenieX：下載 AI Hub 模型 $short", "geniex-pull",
                     Bundle().apply { putString("chipset", chipset); putString("name", name) }, 120))
                 if (pulled?.getString(Jobs.R_MODEL) == null) {
-                    summary += "[E2] GenieX QAIRT $short：沒有模型可以測（見上一項）"
+                    note("[E2] GenieX QAIRT $short：沒有模型可以測（見上一項）")
                     continue
                 }
                 val a = hubArgs(pulled, npuThreads, o.tg * 2, 0)
-                val r = run(Job("E2", "GenieX QAIRT：$short（NPU）", "geniex-llm", a, 25, top = useTop))
+                val r = run(Job("hub-$short", "E2", "GenieX QAIRT：$short（NPU）", "geniex-llm", a, 25, top = useTop))
                 if (r?.getBoolean(Jobs.R_OK) == true) hubOk += pulled
             }
         }
 
         // ── 5. 語音辨識（SenseVoice）──
         if (o.asr) {
-            if (asrErr != null) skip("5", "SenseVoice", "模型下載失敗：$asrErr")
+            if (asrErr != null) skip("asr-sherpa", "5", "SenseVoice", "模型下載失敗：$asrErr")
             else {
                 val int8 = Models.file(context, Models.senseVoice[0]).path
                 val tokens = Models.file(context, Models.senseVoice[1]).path
@@ -301,41 +385,43 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
                 val sherpa = Bundle().apply {
                     putString("provider", "cpu"); putString("model", int8); putString("tokens", tokens); putString("wav", wav)
                 }
-                run(Job("5", "sherpa-onnx SenseVoice int8：cpu（基準；改用 ONNX Runtime ${BuildConfig.ORT_VERSION}）", "asr", sherpa, 5, top = useTop))
+                run(Job("asr-sherpa", "5", "sherpa-onnx SenseVoice int8：cpu（基準；改用 ONNX Runtime ${BuildConfig.ORT_VERSION}）", "asr", sherpa, 5, top = useTop))
                 if (BuildConfig.WITH_ORT_QNN) {
-                    run(Job("5", "ONNX Runtime（QNN 版）資訊", "ort-info", Bundle(), 2))
+                    run(Job("ort-info", "5", "ONNX Runtime（QNN 版）資訊", "ort-info", Bundle(), 2))
                     val fp32 = Models.file(context, Models.senseVoiceFp32).path
                     // 固定形狀＝把 x_length／language／text_norm 改成常數（v2 的 QNN HTP 就是卡在這些動態形狀）
                     // v3：HTP 全部 3663 個節點都上 NPU、52 ms，但輸出是空的（多半是 fp16 溢位出 NaN）。
-                    // 這次加 fp32 精度、和 CPU 對答案、存編譯結果；GPU 結果正確（0.18 秒），照跑
-                    data class R(val prec: String, val p: String, val freeze: Boolean, val fp16: Boolean = true)
-                    val runs = listOf(
-                        R("int8", "cpu", false), R("fp32", "cpu", true),
-                        R("fp32", "qnn-htp", true, fp16 = true), R("fp32", "qnn-htp", true, fp16 = false),
-                        R("fp32", "qnn-gpu", true),
+                    // v4：加 fp32 精度、和 CPU 對答案、存編譯結果；GPU 結果正確（0.18 秒），照跑
+                    data class R(val id: String, val prec: String, val p: String, val freeze: Boolean, val fp16: Boolean = true)
+                    val runs = listOfNotNull(
+                        R("asr-int8-cpu", "int8", "cpu", false),
+                        R("asr-fp32-cpu", "fp32", "cpu", true).takeUnless { o.quick },
+                        R("asr-htp-fp16", "fp32", "qnn-htp", true, fp16 = true).takeUnless { o.quick },
+                        R("asr-htp-fp32", "fp32", "qnn-htp", true, fp16 = false),
+                        R("asr-gpu", "fp32", "qnn-gpu", true),
                     )
-                    for ((prec, p, freeze, fp16) in runs) {
+                    for ((id, prec, p, freeze, fp16) in runs) {
                         val title = "ONNX Runtime SenseVoice $prec${if (freeze) "（固定形狀）" else ""}：$p" +
                             if (p == "qnn-htp") (if (fp16) "，fp16" else "，fp32") else ""
-                        if (prec == "fp32" && fp32Err != null) { skip("5", title, "fp32 模型下載失敗：$fp32Err"); continue }
+                        if (prec == "fp32" && fp32Err != null) { skip(id, "5", title, "fp32 模型下載失敗：$fp32Err"); continue }
                         val args = Bundle().apply {
                             putString("provider", p); putString("model", if (prec == "int8") int8 else fp32)
                             putString("tokens", tokens); putString("wav", wav); putInt("threads", 4); putBoolean("freeze", freeze)
                             putBoolean("fp16", fp16)
                         }
-                        run(Job("5", title, "ort-asr", args, 20, top = useTop))
+                        run(Job(id, "5", title, "ort-asr", args, 20, top = useTop))
                     }
                 }
             }
         }
 
         if (o.qnn) {
-            run(Job("6", "Qualcomm QNN：HTP（NPU）後端", "qnn", Bundle().apply { putString("lib", "libQnnHtp.so") }, 3))
+            run(Job("qnn", "6", "Qualcomm QNN：HTP（NPU）後端", "qnn", Bundle().apply { putString("lib", "libQnnHtp.so") }, 3))
         }
 
         // ── 放最後：連續跑會讓手機變熱，放前面會影響其他項目的數字 ──
         if (o.sustained) {
-            SysInfo.powerWarning(context)?.let {
+            if (!planning) SysInfo.powerWarning(context)?.let {
                 onLine("!! 連續測試前：$it（建議接上電源、關掉省電模式）")
                 summary += "[S] !! 連續測試開始前：$it"
             }
@@ -355,34 +441,36 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
             fun desc(quant: String, th: Int, pn: Boolean, pl: Int) =
                 "$quant、執行緒 $th、綁定 ${if (pn) "是" else "否"}、poll ${if (pl < 0) 50 else pl}"
             val pm = context.getSystemService(android.os.PowerManager::class.java)
-            val variants = mutableListOf<Triple<String, () -> Bundle, Boolean>>()
+            data class V(val id: String, val title: String, val args: () -> Bundle, val sus: Boolean = false)
+            val variants = mutableListOf<V>()
             if (ggufErr[q] == null) {
-                variants += Triple("CPU 一般版（$place，${desc(q, t, pin, poll)}）", { sArgs(q, t, pin, poll, false) }, false)
-                variants += Triple("CPU 一般版＋ADPF 效能提示（${desc(q, t, pin, poll)}）", { sArgs(q, t, pin, poll, true) }, false)
+                variants += V("s-cpu", "CPU 一般版（$place，${desc(q, t, pin, poll)}）", { sArgs(q, t, pin, poll, false) })
+                if (!o.quick) variants += V("s-cpu-adpf", "CPU 一般版＋ADPF 效能提示（${desc(q, t, pin, poll)}）", { sArgs(q, t, pin, poll, true) })
             }
             if (kleidiOk && ggufErr["Q4_0"] == null) {
-                variants += Triple("CPU KleidiAI 版（${desc("Q4_0", kt, kpin, kpoll)}）", { sArgs("Q4_0", kt, kpin, kpoll, false, Native.KLEIDI_LIB) }, false)
-                variants += Triple("CPU KleidiAI 版＋ADPF 效能提示（${desc("Q4_0", kt, kpin, kpoll)}）", { sArgs("Q4_0", kt, kpin, kpoll, true, Native.KLEIDI_LIB) }, false)
+                variants += V("s-kleidi", "CPU KleidiAI 版（${desc("Q4_0", kt, kpin, kpoll)}）", { sArgs("Q4_0", kt, kpin, kpoll, false, Native.KLEIDI_LIB) })
+                if (!o.quick) variants += V("s-kleidi-adpf", "CPU KleidiAI 版＋ADPF 效能提示（${desc("Q4_0", kt, kpin, kpoll)}）",
+                    { sArgs("Q4_0", kt, kpin, kpoll, true, Native.KLEIDI_LIB) })
             }
             if (useTop && pm.isSustainedPerformanceModeSupported && ggufErr[q] == null) {
-                variants += Triple("CPU＋持續效能模式（${desc(q, t, pin, poll)}）", { sArgs(q, t, pin, poll, false) }, true)
+                variants += V("s-sus", "CPU＋持續效能模式（${desc(q, t, pin, poll)}）", { sArgs(q, t, pin, poll, false) }, true)
             }
-            if (!pm.isSustainedPerformanceModeSupported) summary += "[S] 持續效能模式：這支手機回報不支援，略過"
+            if (!pm.isSustainedPerformanceModeSupported) note("[S] 持續效能模式：這支手機回報不支援，略過")
             var first = true
-            for ((title, args, sus) in variants) {
+            for (v in variants) {
                 rest(if (first) 0 else o.rest)
                 first = false
-                run(Job("S", "連續 ${o.minutes} 分鐘：$title", "sustained", args(), o.minutes + 15, top = useTop, sustainedMode = sus))
+                run(Job(v.id, "S", "連續 ${o.minutes} 分鐘：${v.title}", "sustained", v.args(), o.minutes + 15, top = useTop, sustainedMode = v.sus))
             }
             if (npuWorks && ggufErr["Q4_0"] == null) {
                 if (!first) rest(o.rest)
                 first = false
-                run(Job("S", "連續 ${o.npuMinutes} 分鐘：GenieX NPU（Qwen3 1.7B Q4_0）", "geniex-llm",
+                run(Job("s-npu", "S", "連續 ${o.npuMinutes} 分鐘：GenieX NPU（Qwen3 1.7B Q4_0）", "geniex-llm",
                     npuArgs(gguf("Q4_0"), o.npuMinutes), o.npuMinutes + 15, top = useTop))
             }
             hubOk.firstOrNull()?.let { hm ->
                 if (!first) rest(o.rest)
-                run(Job("S", "連續 ${o.minutes} 分鐘：GenieX QAIRT ${hm.getString(Jobs.R_NAME)}（NPU）", "geniex-llm",
+                run(Job("s-qairt", "S", "連續 ${o.minutes} 分鐘：GenieX QAIRT ${hm.getString(Jobs.R_NAME)}（NPU）", "geniex-llm",
                     hubArgs(hm, npuThreads, o.tg * 2, o.minutes), o.minutes + 15, top = useTop))
             }
         }
@@ -397,23 +485,205 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
 
     /** 連續測試之間休息，讓手機降溫（記錄休息前後的溫度）。 */
     private suspend fun rest(sec: Int) {
+        val id = "rest#${restCounter++}"
+        if (planning) { planned += Planned(id, "休息降溫", sec + 60, counted = false); return }
         if (sec < 0 || cancelled) return
+        resting = true
+        skipRest = false
         val before = SysInfo.thermalLine(context)
         onLine("休息 $sec 秒讓手機降溫（$before）")
         var left = sec
-        while (left > 0 && !cancelled) { delay(1000); left-- }
+        while (left > 0 && !cancelled && !skipRest) { delay(1000); left--; if (left % 5 == 0) progress("休息降溫") }
         // v3：跑了 3 個多小時又在充電，NPU 連續測試開始時電池已 44.5°C、最後到 55°C（溫控「嚴重」），
-        // 後面幾項的數字主要反映「手機已經很熱」。這次再多等到電池降到 $COOL_C°C 以下（最多 10 分鐘）。
+        // 後面幾項的數字主要反映「手機已經很熱」。所以再多等到電池降到 $COOL_C°C 以下（最多 10 分鐘）。
         var waited = 0
-        while (!cancelled && waited < 600 && (SysInfo.batteryTempC(context) ?: 0.0) > COOL_C) {
+        while (!cancelled && !skipRest && waited < 600 && (SysInfo.batteryTempC(context) ?: 0.0) > COOL_C) {
             if (waited % 60 == 0) onLine("等手機降溫到電池 $COOL_C°C 以下（目前 ${SysInfo.batteryTemp(context)}）")
             delay(5000); waited += 5
+            progress("等手機降溫")
         }
-        val extra = if (waited > 0) "，另外等降溫 $waited 秒" else ""
+        val extra = (if (waited > 0) "，另外等降溫 $waited 秒" else "") + (if (skipRest) "，遠端指令提早結束休息" else "")
         summary += "    （休息 $sec 秒$extra：休息前 $before；休息後 ${SysInfo.thermalLine(context)}）"
+        doneIds += id
+        resting = false
     }
 
-    private companion object { const val COOL_C = 38.0 }
+    private companion object {
+        const val COOL_C = 38.0
+        val BG_JOBS = setOf("geniex-llm", "geniex-info", "geniex-pull", "asr", "ort-asr", "ort-info", "qnn")
+        const val HELP = "指令（在 issue 或草稿 PR 留言，開頭是 /probe）：\n" +
+            "- `/probe status`：目前進度\n" +
+            "- `/probe stop`：停止全部測試（會寫出結果檔）\n" +
+            "- `/probe skip`：略過正在跑的這一項（休息中＝提早結束休息）；`/probe skip <代號…>`：之後略過這些項目（可用 * 結尾）\n" +
+            "- `/probe unskip <代號…>`\n" +
+            "- `/probe pause`：這一項做完後暫停；`/probe resume`：繼續\n" +
+            "- `/probe reload`：馬上重讀 GitHub 上的測試計畫（平常每一項開始前都會重讀）\n" +
+            "- `/probe rerun <代號…>`：在下一項之前重跑（套用測試計畫裡最新的個別參數；被略過的項目也可以）\n" +
+            "- `/probe live on|off`：即時通知 Claude（重要事件貼到草稿 PR）\n" +
+            "- `/probe start`：App 閒置時開始測試（要在 App 裡允許）"
+    }
+
+    // ── 進度 ──
+
+    private fun allowed(id: String): Boolean {
+        val base = id.substringBefore('#')
+        if (extraSkip.any { if (it.endsWith("*")) base.startsWith(it.dropLast(1)) else it == base }) return false
+        return plan?.allowed(id) ?: true
+    }
+
+    private fun progress(state: String? = null): Progress {
+        if (planning) return Progress("", 0, false, true)
+        val now = System.currentTimeMillis()
+        val cur = currentId
+        val elapsedCur = if (cur != null) ((now - currentStart) / 1000).toInt() else 0
+        val items = planned.filter { (it.id in doneIds) || allowed(it.id) }
+        val counted = items.filter { it.counted }
+        val done = counted.count { it.id in doneIds }
+        var remaining = items.filter { it.id !in doneIds }.sumOf {
+            if (it.id == cur) maxOf(it.est - elapsedCur, 5) else it.est
+        }
+        if (cur != null && planned.none { it.id == cur }) remaining += maxOf(currentEst - elapsedCur, 5)
+        remaining += rerunQueue.sumOf { id -> executed[id]?.let { estimate(it) } ?: 0 }
+        val elapsed = ((now - runStart) / 1000).toInt()
+        val fraction = if (elapsed + remaining <= 0) 0 else (1000L * elapsed / (elapsed + remaining)).toInt()
+        val finish = SimpleDateFormat("HH:mm", Locale.US).format(Date(now + remaining * 1000L))
+        val what = when {
+            state != null -> state
+            cur != null -> currentTitle
+            else -> ""
+        }
+        val flags = listOfNotNull("暫停中".takeIf { paused }, "背景模式".takeIf { bgMode }).joinToString("、")
+        val text = "第 ${minOf(done + 1, maxOf(counted.size, 1))}/${counted.size} 項｜已跑 ${fmtDur(elapsed)}｜" +
+            "預估還要約 ${fmtDur(remaining)}（約 $finish 完成）" + (if (flags.isNotEmpty()) "｜$flags" else "") +
+            (if (what.isNotEmpty()) "\n$what" else "")
+        val p = Progress(text, fraction, currentBgOk && cur != null, true)
+        onProgress(p)
+        KeepAliveService.update(context, text, 1000, fraction)
+        return p
+    }
+
+    private fun fmtDur(sec: Int): String = when {
+        sec < 60 -> "$sec 秒"
+        sec < 3600 -> "${(sec + 30) / 60} 分鐘"
+        else -> "%d 小時 %d 分".format(sec / 3600, (sec % 3600) / 60)
+    }
+
+    /** 每一項的預估秒數（依 v3／v4 實測的速度粗估）。 */
+    private fun estimate(job: Job): Int {
+        val a = job.args
+        return when (job.name) {
+            "sys" -> 3
+            "diag" -> 8
+            "opencl-info", "vulkan-info" -> 3
+            "geniex-info" -> 6
+            "geniex-pull" -> 90
+            "qnn" -> 4
+            "asr" -> 6
+            "ort-info" -> 2
+            "ort-asr" -> when (a.getString("provider")) { "qnn-htp" -> 230; "qnn-gpu" -> 30; else -> 10 }
+            "geniex-llm" -> a.getInt("minutes").let { m ->
+                if (m > 0) m * 60 + 20 else if (a.getString("runtime") == "qairt" || a.getString("model").orEmpty().contains("4B")) 30 else 15
+            }
+            "sustained" -> a.getInt("minutes") * 60 + 10
+            "llama-bench" -> {
+                val th = a.getIntArray("cfgThreads") ?: intArrayOf()
+                val reps = a.getInt("reps") + 1
+                val pp = a.getInt("pp").toDouble(); val tg = a.getInt("tg").toDouble()
+                val gpu = a.getString("gpuLib").orEmpty().isNotEmpty()
+                val scale = if (a.getString("model").orEmpty().contains("4B")) 2.5 else 1.0
+                (8 + th.sumOf { t ->
+                    val eff = minOf(t, 6).coerceAtLeast(1)
+                    val per = if (gpu) pp / 150 + tg / 17 else (pp / (35.0 * eff) + tg / (8.0 * eff)) * scale
+                    per * reps + a.getInt("cooldown")
+                }).toInt()
+            }
+            else -> 30
+        }
+    }
+
+    // ── 遠端指令（在背景執行緒呼叫）──
+
+    fun command(cmd: String, args: List<String>): String = when (cmd) {
+        "status" -> statusText()
+        "stop" -> { stop(); "停止全部測試，會寫出結果檔" }
+        "skip" -> if (args.isNotEmpty()) {
+            extraSkip += args
+            "之後略過：${args.joinToString()}"
+        } else when {
+            currentId != null -> {
+                skipCurrent = true
+                workerPid.takeIf { it > 0 }?.let { Process.killProcess(it) }
+                "略過正在跑的 ${currentId}"
+            }
+            resting -> { skipRest = true; "提早結束休息" }
+            else -> "目前沒有正在跑的項目"
+        }
+        "unskip" -> { extraSkip -= args.toSet(); "不再略過：${args.joinToString()}" }
+        "pause" -> { paused = true; "目前這一項做完後暫停（/probe resume 繼續）" }
+        "resume" -> { paused = false; "繼續" }
+        "reload" -> {
+            val (p, err) = Remote.fetchPlan()
+            if (p != null) { plan = p; planErr = null; "已重讀測試計畫：${p.describe()}" } else "重讀失敗：$err（沿用原本的計畫）"
+        }
+        "rerun", "run" -> {
+            val known = args.filter { executed.containsKey(it) }
+            val unknown = args - known.toSet()
+            known.forEach { rerunQueue += it }
+            (if (known.isNotEmpty()) "下一項之前會跑：${known.joinToString()}" else "") +
+                (if (unknown.isNotEmpty()) "；這些代號還沒輪到或不存在：${unknown.joinToString()}（還沒輪到的可以用測試計畫的 only／params）" else "")
+        }
+        "help" -> HELP
+        else -> "不認得的指令「$cmd」。\n$HELP"
+    }
+
+    private fun statusText(): String {
+        val p = progress()
+        val cur = currentId?.let { "正在跑：$it（已 ${(System.currentTimeMillis() - currentStart) / 1000} 秒）" } ?: if (resting) "休息降溫中" else "兩項之間"
+        val last = synchronized(summary) { summary.takeLast(5).joinToString("\n") }
+        return "${p.text}\n$cur\n${SysInfo.thermalLine(context)}\n" +
+            (if (paused) "暫停中\n" else "") +
+            (if (extraSkip.isNotEmpty()) "額外略過：${extraSkip.joinToString()}\n" else "") +
+            "測試計畫：${plan?.describe() ?: planErr ?: "沒有"}\n最近完成：\n```\n${Remote.redact(last)}\n```"
+    }
+
+    private suspend fun refreshPlan() {
+        val s = Remote.settings
+        if (!s.ok || !s.usePlan) return
+        val (p, err) = withContext(Dispatchers.IO) { Remote.fetchPlan() }
+        if (p != null) {
+            if (plan?.json?.toString() != p.json.toString()) {
+                if (plan != null) onLine("GitHub 測試計畫有更新：${p.describe()}")
+                plan = p
+            }
+            planErr = null
+        } else if (err != planErr) {
+            planErr = err
+            onLine("GitHub 測試計畫：$err（沿用原本的計畫）")
+        }
+    }
+
+    private suspend fun waitWhilePaused() {
+        if (!paused) return
+        onLine("暫停中（/probe resume 或按停止）")
+        Remote.important("已暫停，等 `/probe resume`")
+        while (paused && !cancelled) { delay(1000); progress("暫停中") }
+    }
+
+    private suspend fun drainReruns() {
+        while (!cancelled) {
+            val id = rerunQueue.poll() ?: break
+            val job = executed[id] ?: continue
+            rerunCount++
+            runOne(job.copy(id = "$id#r$rerunCount", title = "${job.title}（重跑 #$rerunCount）"), force = true)
+        }
+    }
+
+    private fun fakeResult(job: Job) = Bundle().apply {
+        putBoolean(Jobs.R_OK, true); putBoolean(Jobs.R_ALL_CORES, true)
+        putString(Jobs.R_MODEL, "plan"); putString(Jobs.R_MODEL_DIR, "plan"); putString(Jobs.R_TOKENIZER, "")
+        putString(Jobs.R_NAME, job.args.getString("name")?.substringAfter('/') ?: job.id)
+        putInt(Jobs.R_BEST_THREADS, 6); putBoolean(Jobs.R_BEST_PIN, false); putInt(Jobs.R_BEST_POLL, -1); putDouble(Jobs.R_BEST_TG, 1.0)
+    }
 
     private fun onLineMain(s: String) = Handler(Looper.getMainLooper()).post { onLine(s) }
 
@@ -424,21 +694,73 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         return f
     }
 
-    private fun skip(section: String, title: String, why: String) {
+    private fun skip(id: String, section: String, title: String, why: String) {
+        if (planning) return
         newPart(section, title).appendText("略過：$why\n")
         summary += "[$section] $title：略過（$why）"
         onLine("略過 $title：$why")
+        doneIds += id
+        Remote.important("[$id] $title：略過（$why）")
     }
 
-    /** 跑一個測試。正常結束回傳它的結果；閃退、逾時、取消回傳 null。 */
+    /** 跑一個測試。正常結束回傳它的結果；閃退、逾時、取消、略過回傳 null。 */
     private suspend fun run(job: Job): Bundle? {
+        if (planning) {
+            planned += Planned(job.id, job.title, estimate(job))
+            return fakeResult(job)
+        }
+        drainReruns()
+        return runOne(job, force = false)
+    }
+
+    private suspend fun runOne(job0: Job, force: Boolean): Bundle? {
+        refreshPlan()
+        waitWhilePaused()
+        executed.putIfAbsent(job0.id.substringBefore('#'), job0)
+        if (!force && !allowed(job0.id)) {
+            newPart(job0.section, job0.title).appendText("略過：測試計畫／遠端指令排除（代號 ${job0.id}）\n")
+            summary += "[${job0.section}] ${job0.title}：略過（計畫排除，代號 ${job0.id}）"
+            doneIds += job0.id
+            progress()
+            return null
+        }
+        val args = Bundle(job0.args)
+        val override = plan?.params(job0.id)
+        if (override != null) Remote.applyParams(args, override)
+        val job = job0.copy(args = args)
+        currentId = job.id
+        currentTitle = job.title
+        currentStart = System.currentTimeMillis()
+        currentEst = estimate(job)
+        currentBgOk = job.bgOk
+        skipCurrent = false
+        try {
+            return exec(job, override?.toString())
+        } finally {
+            doneIds += job.id
+            currentId = null
+            currentBgOk = false
+            progress()
+        }
+    }
+
+    private fun checkBg() {
+        if (bgFile.exists()) {
+            bgFile.delete()
+            bgMode = true
+        }
+    }
+
+    private suspend fun exec(job: Job, override: String?): Bundle? {
         val part = newPart(job.section, job.title)
+        part.appendText("代號：${job.id}\n")
+        if (override != null) part.appendText("測試計畫的個別參數：$override\n")
         if (cancelled) {
             part.appendText("略過：使用者停止了測試\n")
             summary += "[${job.section}] ${job.title}：略過（已停止）"
             return null
         }
-        onLine("▶ [${job.section}] ${job.title}")
+        onLine("▶ [${job.id}] ${job.title}")
         val t0 = System.currentTimeMillis()
         val powerAtStart = SysInfo.powerWarning(context)
         val ch = Channel<Ev>(Channel.UNLIMITED)
@@ -466,28 +788,60 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         var pid = 0
         var died = false
         var top = job.top
+        val notes = mutableListOf<String>()
+        checkBg()
+        if (top && bgMode && job.bgOk) {
+            top = false
+            notes += "使用者縮到背景，這項在背景跑（不是 top-app）"
+            part.appendText("（使用者按了「縮到背景」：這一項用子行程服務的方式在背景跑）\n")
+        }
         if (top) {
             // 子行程的畫面只能從看得到的主畫面開（背景不能開畫面）：等上一個子行程的畫面關掉、主畫面回到前面
-            // v3：先等 20 秒；還沒回來就提示，最多再等 5 分鐘（v2 是直接改用服務方式，後面的數字都不能比）
             var ok = withTimeoutOrNull(20_000) { while (!MainActivity.visible) delay(100); true } == true
             if (!ok) {
-                onLine("!! 探測 App 的主畫面不在螢幕上（被切走或鎖螢幕？）。請回到這個 App，測試會自動繼續（最多等 5 分鐘）")
-                ok = withTimeoutOrNull(300_000) { while (!MainActivity.visible && !cancelled) delay(200); MainActivity.visible } == true
-                if (ok) part.appendText("（等使用者回到 App 才開始）\n")
+                val waitMin = if (bgMode) 60 else 5
+                val msg = "下一項「${job.title}」要在前景跑（畫面在最上層），請回到探測 App，測試會自動繼續（最多等 $waitMin 分鐘，之後改用服務方式跑）"
+                onLine("!! $msg")
+                KeepAliveService.alert(context, msg)
+                Remote.important("[${job.id}] 等使用者回到 App：$msg")
+                var waited = 0
+                ok = withTimeoutOrNull(waitMin * 60_000L) {
+                    while (!MainActivity.visible && !cancelled) {
+                        delay(1000)
+                        if (++waited % 5 == 0) progress("等使用者回到 App")
+                    }
+                    MainActivity.visible
+                } == true
+                KeepAliveService.clearAlert(context)
+                if (ok) part.appendText("（等使用者回到 App 才開始，等了 $waited 秒）\n")
             }
             val act = MainActivity.current
             if (!ok || act == null) {
-                part.appendText("!! 主畫面 5 分鐘都不在螢幕上（使用者切到別的 App 或鎖螢幕），這一項改用子行程服務的方式跑，數字不能和其他項目比\n")
+                part.appendText("!! 主畫面一直不在螢幕上（使用者切到別的 App 或鎖螢幕），這一項改用子行程服務的方式跑，數字不能和其他項目比\n")
                 top = false
+                notes += "!! 改用服務方式跑"
             } else {
-                act.startActivity(Intent(act, WorkerActivity::class.java).putExtra(WorkerActivity.EXTRA_SUSTAINED, job.sustainedMode))
+                val p = progress()
+                val after = maxOf(0, remainingAfterCurrent())
+                act.startActivity(Intent(act, WorkerActivity::class.java)
+                    .putExtra(WorkerActivity.EXTRA_SUSTAINED, job.sustainedMode)
+                    .putExtra(WorkerActivity.EXTRA_BG_OK, job.bgOk)
+                    .putExtra(WorkerActivity.EXTRA_HEAD, p.text.substringBefore('\n').substringBefore("｜已跑"))
+                    .putExtra(WorkerActivity.EXTRA_TITLE, "[${job.id}] ${job.title}")
+                    .putExtra(WorkerActivity.EXTRA_EST, currentEst)
+                    .putExtra(WorkerActivity.EXTRA_AFTER, after)
+                    .putExtra(WorkerActivity.EXTRA_ELAPSED, ((System.currentTimeMillis() - runStart) / 1000).toInt()))
             }
         }
+        progress()
         if (!context.bindService(Intent(context, ProbeService::class.java), conn, Context.BIND_AUTO_CREATE)) {
             part.appendText("!! 無法啟動子行程（bindService 失敗）\n")
             summary += "[${job.section}] ${job.title}：無法啟動子行程"
+            Remote.important("[${job.id}] ${job.title}：無法啟動子行程")
             return null
         }
+        val alerts = mutableListOf<String>()
+        val bgAtStart = bgMode
         try {
             val connected = withTimeoutOrNull(30_000) {
                 var m: Messenger? = null
@@ -515,23 +869,33 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
                 })
                 val deadline = System.currentTimeMillis() + job.timeoutMin * 60_000L
                 status = "逾時（超過 ${job.timeoutMin} 分鐘，已強制結束）"
+                var tick = 0L
                 loop@ while (true) {
                     val left = deadline - System.currentTimeMillis()
                     if (left <= 0) break
                     val e = withTimeoutOrNull(minOf(left, 1000)) { ch.receive() }
+                    if (System.currentTimeMillis() - tick > 5000) { tick = System.currentTimeMillis(); checkBg(); progress() }
+                    if (skipCurrent && e == null) { status = "遠端指令略過"; break }
                     if (cancelled && e == null) { status = "使用者停止"; break }
                     when (e) {
                         is Ev.Pid -> { pid = e.pid; workerPid = pid }
-                        is Ev.Line -> onLine("  " + e.text)
+                        is Ev.Line -> {
+                            onLine("  " + e.text)
+                            if (e.text.contains("!!") && alerts.size < 8) alerts += e.text.trim()
+                        }
                         is Ev.Done -> { result = e.result; status = "完成"; break@loop }
-                        is Ev.Died -> { died = true; status = if (cancelled) "使用者停止" else "子行程閃退"; break@loop }
+                        is Ev.Died -> {
+                            died = true
+                            status = when { skipCurrent -> "遠端指令略過"; cancelled -> "使用者停止"; else -> "子行程閃退" }
+                            break@loop
+                        }
                         else -> {}
                     }
                 }
                 if (status != "完成") {
                     part.appendText("\n!! $status\n")
                     if (pid > 0 && status != "子行程閃退") Process.killProcess(pid)
-                    if (pid > 0) crashReport(pid, part)
+                    if (pid > 0 && status != "遠端指令略過" && status != "使用者停止") crashReport(pid, part)
                 }
             }
         } finally {
@@ -542,15 +906,27 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
             }
             workerPid = 0
         }
+        checkBg()
         val sec = (System.currentTimeMillis() - t0) / 1000
-        val notes = mutableListOf<String>()
-        if (job.top && !top) notes += "!! 改用服務方式跑"
-        if (result?.getBoolean(Jobs.R_LEFT_SCREEN) == true) notes += "!! 途中畫面被切走"
+        if (top && bgMode && !bgAtStart) notes += "!! 途中使用者縮到背景（之後不是 top-app）"
+        else if (result?.getBoolean(Jobs.R_LEFT_SCREEN) == true) notes += "!! 途中畫面被切走"
         listOfNotNull(powerAtStart, SysInfo.powerWarning(context)).distinct().forEach { notes += "!! $it" }
         val note = if (notes.isEmpty()) "" else "（${notes.joinToString("；")}）"
-        summary += "[${job.section}] ${job.title}：$status（${sec} 秒）$note"
+        val line = "[${job.section}] ${job.title}：$status（${sec} 秒）$note"
+        summary += line
         onLine("■ ${job.title}：$status（${sec} 秒）")
+        // 回報到 GitHub：失敗、閃退、逾時、有「!!」警告的是重要事件
+        val report = "[${job.id}] ${job.title}：$status（${sec} 秒）$note\n" +
+            Remote.excerpt(runCatching { part.readText() }.getOrDefault(""))
+        if (status != "完成" || alerts.isNotEmpty()) Remote.important(report) else Remote.routine(report)
         return result
+    }
+
+    /** 目前這一項之後還要多久（給子行程畫面自己倒數）。 */
+    private fun remainingAfterCurrent(): Int {
+        val cur = currentId
+        return planned.filter { it.id != cur && it.id !in doneIds && allowed(it.id) }.sumOf { it.est } +
+            rerunQueue.sumOf { id -> executed[id]?.let { estimate(it) } ?: 0 }
     }
 
     /** 子行程不正常結束：查系統記錄的結束原因，並附上它的 logcat。 */
@@ -598,10 +974,12 @@ class Runner(private val context: Context, private val onLine: (String) -> Unit)
         sb.appendLine("裝置：${Build.MANUFACTURER} ${Build.MODEL}，Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}），${Build.DISPLAY}")
         sb.appendLine("開始：${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(started))}，共 ${(System.currentTimeMillis() - started) / 1000} 秒")
         sb.appendLine("參數：$o")
+        plan?.let { sb.appendLine("GitHub 測試計畫：${it.describe()}") }
+        if (extraSkip.isNotEmpty()) sb.appendLine("遠端指令略過：${extraSkip.joinToString()}")
         if (cancelled) sb.appendLine("※ 使用者中途停止了測試")
         sb.appendLine()
         sb.appendLine("=== 摘要（每一項的狀態）===")
-        summary.forEach { sb.appendLine(it) }
+        synchronized(summary) { summary.forEach { sb.appendLine(it) } }
         out.writeText(sb.toString())
         parts.forEach { out.appendText(runCatching { it.readText() }.getOrElse { e -> "（讀不到 ${it.name}：$e）\n" }) }
         return out

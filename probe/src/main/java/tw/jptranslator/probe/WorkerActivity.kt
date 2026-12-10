@@ -21,6 +21,14 @@ class WorkerActivity : Activity() {
     companion object {
         const val EXTRA_SUSTAINED = "sustainedPerformanceMode"
         const val STOP_FILE = "stop-request"
+        /** v5：使用者按了「縮到背景」（主行程看到這個檔案就把之後能在背景跑的項目改在背景跑）。 */
+        const val BG_FILE = "bg-request"
+        const val EXTRA_BG_OK = "bgOk"
+        const val EXTRA_HEAD = "head"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_EST = "est"
+        const val EXTRA_AFTER = "after"
+        const val EXTRA_ELAPSED = "elapsed"
 
         @Volatile var visible = false
             private set
@@ -40,6 +48,10 @@ class WorkerActivity : Activity() {
     }
 
     private lateinit var log: TextView
+    private lateinit var progressText: TextView
+    private lateinit var bar: android.widget.ProgressBar
+    private val ticker = Handler(Looper.getMainLooper())
+    private var opened = 0L
     private lateinit var scroll: ScrollView
     private val lines = ArrayDeque<String>()
 
@@ -64,6 +76,22 @@ class WorkerActivity : Activity() {
             gravity = Gravity.TOP
         }
         scroll = ScrollView(this).apply { addView(log) }
+        opened = System.currentTimeMillis()
+        progressText = TextView(this).apply { setPadding(pad, 0, pad, 0); textSize = 13f }
+        bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            setPadding(pad, 0, pad, 0)
+        }
+        val bgOk = intent.getBooleanExtra(EXTRA_BG_OK, false)
+        val bg = android.widget.Button(this).apply {
+            text = if (bgOk) "縮到背景（這一項可以在背景跑，手機可以拿去用）" else "這一項要在前景跑（CPU 測速需要畫面在最上層）"
+            isEnabled = bgOk
+            setOnClickListener {
+                runCatching { java.io.File(filesDir, BG_FILE).writeText("bg") }
+                Toast.makeText(this@WorkerActivity, "之後能在背景跑的項目都在背景跑；需要前景時會發通知請你回來", Toast.LENGTH_LONG).show()
+                moveTaskToBack(true)
+            }
+        }
         val stop = android.widget.Button(this).apply {
             text = "停止全部測試"
             setOnClickListener {
@@ -75,10 +103,35 @@ class WorkerActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(title)
+            addView(progressText)
+            addView(bar)
+            addView(bg)
             addView(stop)
             addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         })
         current = this
+        tick()
+    }
+
+    /** 進度：主行程開畫面時給了「這一項預估多久、之後還要多久」，這裡自己每 5 秒倒數。 */
+    private fun tick() {
+        val est = intent.getIntExtra(EXTRA_EST, 0)
+        val after = intent.getIntExtra(EXTRA_AFTER, 0)
+        val before = intent.getIntExtra(EXTRA_ELAPSED, 0)
+        val e = ((System.currentTimeMillis() - opened) / 1000).toInt()
+        val remaining = after + maxOf(est - e, 5)
+        val done = before + e
+        bar.progress = if (done + remaining > 0) (1000L * done / (done + remaining)).toInt() else 0
+        val finish = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(System.currentTimeMillis() + remaining * 1000L))
+        progressText.text = "${intent.getStringExtra(EXTRA_HEAD).orEmpty()}｜這一項約 ${fmt(est)}（已 ${fmt(e)}）｜" +
+            "全部預估還要約 ${fmt(remaining)}（約 $finish 完成）\n${intent.getStringExtra(EXTRA_TITLE).orEmpty()}"
+        ticker.postDelayed(::tick, 5000)
+    }
+
+    private fun fmt(sec: Int) = when {
+        sec < 60 -> "$sec 秒"
+        sec < 3600 -> "${(sec + 30) / 60} 分鐘"
+        else -> "%d 小時 %d 分".format(sec / 3600, (sec % 3600) / 60)
     }
 
     private fun append(line: String) {
@@ -100,6 +153,7 @@ class WorkerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        ticker.removeCallbacksAndMessages(null)
         if (current === this) current = null
         super.onDestroy()
     }

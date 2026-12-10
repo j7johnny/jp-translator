@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** 單一畫面：勾選要測的項目 → 開始 → 結果檔可以分享或另存。 */
@@ -37,6 +38,10 @@ class MainActivity : Activity() {
     private lateinit var stop: Button
     private lateinit var share: Button
     private lateinit var save: Button
+    private lateinit var bgButton: Button
+    private lateinit var progressText: TextView
+    private lateinit var bar: android.widget.ProgressBar
+    private lateinit var remoteStatus: TextView
     private val logLines = ArrayDeque<String>()
 
     private val checks = linkedMapOf<String, CheckBox>()
@@ -60,11 +65,11 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "逐項測試這支手機能用哪些推論方式、不能用的錯誤訊息、能用時的速度。" +
                 "每一項都在獨立的子行程裡跑，單一項目閃退不會影響其他項目。\n" +
-                "第四版：預設只勾還沒有答案的項目（已有結論的診斷、GPU 預設不勾）。" +
-                "v3 已下載的模型不會重新下載。全部跑完約 1.5～2 小時。\n" +
-                "連續測試前會等手機降溫到電池 38°C 以下（最多 10 分鐘）。\n" +
-                "請全程接上電源、不要切換 App 或鎖螢幕；子行程的畫面出現時是正常的。" +
-                "結果檔每一項都會記錄電量、是否充電、是否在省電模式。"
+                "第五版：開始前先列出全部項目，顯示進度與預估剩餘時間（通知列也有）。" +
+                "NPU、語音辨識這類可以在背景跑的項目，畫面上有「縮到背景」按鈕（預設仍在前景跑）；" +
+                "之後遇到需要前景的項目會發通知請你回來。\n" +
+                "下面設定 GitHub 權杖後，每一項的結果會貼到 GitHub，Claude 可以看進度、改測試計畫、用留言下指令。\n" +
+                "連續測試前會等手機降溫到電池 38°C 以下（最多 10 分鐘）。建議全程接上電源。"
         })
         val d = Options()
         fun check(key: String, label: String, on: Boolean) {
@@ -73,6 +78,7 @@ class MainActivity : Activity() {
             root.addView(cb)
         }
         fun missing(on: Boolean) = if (on) "" else "（這個 APK 沒有編入）"
+        check("quick", "快速模式：每組 1 次、掃描的設定變少、連續測試變短（約一半時間）", d.quick)
         check("top", "測試時把子行程的畫面放到最上層（取得 top-app 的 CPU 權限；建議開）", d.top)
         check("sys", "1. CPU 指令集、各核心最高頻率、記憶體、電源", d.sys)
         check("diag", "A. 核心使用權診斷（v2 已確認：服務方式只能用 0～5 號核心）", d.diag)
@@ -120,6 +126,20 @@ class MainActivity : Activity() {
         buttons2.addView(share)
         buttons2.addView(save)
         root.addView(buttons2)
+        bgButton = Button(this).apply {
+            text = "縮到背景（之後能在背景跑的項目就在背景跑）"
+            isEnabled = false
+            setOnClickListener {
+                runner?.bgMode = true
+                Toast.makeText(this@MainActivity, "需要前景的項目開始前會發通知請你回來", Toast.LENGTH_LONG).show()
+                moveTaskToBack(true)
+            }
+        }
+        root.addView(bgButton)
+        progressText = TextView(this)
+        bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        root.addView(progressText)
+        root.addView(bar)
 
         status = TextView(this).apply { setTypeface(typeface, Typeface.BOLD) }
         root.addView(status)
@@ -133,6 +153,8 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, (360 * resources.displayMetrics.density).toInt())
         }
         root.addView(logScroll)
+
+        addRemoteSettings(root)
 
         setContentView(ScrollView(this).apply { addView(root) })
 
@@ -163,6 +185,7 @@ class MainActivity : Activity() {
             qnn = checks["qnn"]!!.isChecked,
             sustained = checks["sustained"]!!.isChecked,
             top = checks["top"]!!.isChecked,
+            quick = checks["quick"]!!.isChecked,
             pp = n("pp", d.pp).coerceIn(1, 512),
             tg = n("tg", d.tg).coerceIn(1, 512),
             reps = n("reps", d.reps).coerceIn(1, 10),
@@ -175,8 +198,13 @@ class MainActivity : Activity() {
     }
 
     private fun startRun() {
-        val o = options()
-        val r = Runner(applicationContext) { appendLog(it) }
+        if (runner != null) return
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            // 通知列的進度、「請回到 App」的提醒要這個權限；不給也照跑
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+        val r = Runner(applicationContext, { appendLog(it) }) { p -> runOnUiThread { showProgress(p) } }
         runner = r
         start.isEnabled = false
         stop.isEnabled = true
@@ -185,6 +213,16 @@ class MainActivity : Activity() {
         logLines.clear()
         status.text = "測試中…"
         scope.launch {
+            var o = options()
+            val rs = Remote.settings
+            if (rs.ok && rs.usePlan) {
+                val (plan, err) = withContext(Dispatchers.IO) { Remote.fetchPlan() }
+                if (plan != null) {
+                    plan.options?.let { o = Remote.applyOptions(o, it) }
+                    r.plan = plan
+                    appendLog("套用 GitHub 測試計畫：${plan.describe()}")
+                } else appendLog("GitHub 測試計畫：$err（照畫面上的設定跑）")
+            }
             val f = try {
                 r.runAll(o)
             } catch (e: Throwable) {
@@ -194,6 +232,8 @@ class MainActivity : Activity() {
             runner = null
             start.isEnabled = true
             stop.isEnabled = false
+            bgButton.isEnabled = false
+            bar.progress = if (r.cancelled) bar.progress else 1000
             if (f != null) {
                 resultFile = f
                 share.isEnabled = true
@@ -202,6 +242,112 @@ class MainActivity : Activity() {
             } else {
                 status.text = "沒有產生結果檔"
             }
+        }
+    }
+
+    private fun showProgress(p: Progress) {
+        progressText.text = p.text
+        bar.progress = p.fraction
+        bgButton.isEnabled = runner != null
+    }
+
+    // ── v5：GitHub 通道設定 ──
+
+    private fun addRemoteSettings(root: LinearLayout) {
+        val s = Remote.load(this)
+        root.addView(TextView(this).apply {
+            text = "\nGitHub 通道（${Remote.REPO}）"
+            textSize = 17f
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        root.addView(TextView(this).apply {
+            text = "權杖：GitHub → Settings → Developer settings → Fine-grained tokens，只選這個 repo，" +
+                "Repository permissions 給 Issues、Pull requests「Read and write」，Contents「Read-only」（讀測試計畫）。權杖只存在這支手機。\n" +
+                "repo 是公開的：貼上去的只有項目名稱、速度數字、錯誤摘要；路徑只留檔名。"
+        })
+        val token = EditText(this).apply {
+            hint = "github_pat_…"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(s.token)
+        }
+        root.addView(token)
+        fun num(label: String, v: Int): EditText {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(TextView(this).apply { text = label; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+            val et = EditText(this).apply { setText(if (v > 0) v.toString() else ""); inputType = InputType.TYPE_CLASS_NUMBER; minEms = 4 }
+            row.addView(et)
+            root.addView(row)
+            return et
+        }
+        val issue = num("結果 issue 編號", s.issue)
+        val pr = num("草稿 PR 編號（即時通知用）", s.pr)
+        val live = CheckBox(this).apply {
+            text = "即時通知 Claude：重要事件（失敗、閃退、異常、等你回來、跑完）也貼到草稿 PR，會叫醒有訂閱的 Claude 對話"
+            isChecked = s.live
+        }
+        val usePlan = CheckBox(this).apply {
+            text = "照 GitHub 上的測試計畫跑（${Remote.PLAN_PATH}；每一項開始前重讀）"
+            isChecked = s.usePlan
+        }
+        val remoteStart = CheckBox(this).apply {
+            text = "允許 Claude 用「/probe start」開始測試（只在 App 開著、沒有在測試時）"
+            isChecked = s.remoteStart
+        }
+        root.addView(live); root.addView(usePlan); root.addView(remoteStart)
+        remoteStatus = TextView(this).apply { text = "通道狀態：${Remote.lastStatus}" }
+        fun current() = Remote.Settings(
+            token = token.text.toString().trim(),
+            issue = issue.text.toString().toIntOrNull() ?: 0,
+            pr = pr.text.toString().toIntOrNull() ?: 0,
+            live = live.isChecked, usePlan = usePlan.isChecked, remoteStart = remoteStart.isChecked,
+        )
+        live.setOnCheckedChangeListener { _, _ -> Remote.save(this, current()) }
+        usePlan.setOnCheckedChangeListener { _, _ -> Remote.save(this, current()) }
+        remoteStart.setOnCheckedChangeListener { _, _ -> Remote.save(this, current()) }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(Button(this).apply {
+            text = "儲存"
+            setOnClickListener {
+                Remote.save(this@MainActivity, current())
+                Toast.makeText(this@MainActivity, "已儲存", Toast.LENGTH_SHORT).show()
+            }
+        })
+        row.addView(Button(this).apply {
+            text = "儲存並測試連線"
+            setOnClickListener {
+                Remote.save(this@MainActivity, current())
+                remoteStatus.text = "測試連線中…"
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { Remote.check() }
+                    remoteStatus.text = r
+                }
+            }
+        })
+        root.addView(row)
+        root.addView(remoteStatus)
+        Remote.onStatus = { st -> runOnUiThread { if (::remoteStatus.isInitialized) remoteStatus.text = "通道狀態：$st" } }
+        Remote.onCommand = { cmd, args -> handleCommand(cmd, args) }
+        Remote.start(applicationContext)
+    }
+
+    /** 遠端指令（在背景執行緒）。 */
+    private fun handleCommand(cmd: String, args: List<String>): String {
+        if (cmd == "live") {
+            val on = args.firstOrNull()?.lowercase() in setOf("on", "1", "true", "開")
+            Remote.setLive(applicationContext, on)
+            return "即時通知 Claude：${if (on) "開" else "關"}（App 的勾選框下次開啟時會更新）"
+        }
+        val act = current ?: this
+        val r = act.runner
+        if (r != null) return r.command(cmd, args)
+        return when (cmd) {
+            "start" -> when {
+                !Remote.settings.remoteStart -> "App 沒有允許遠端開始（設定裡的勾選框）"
+                !visible -> "App 不在螢幕上，不能開始（子行程的畫面要從看得到的主畫面開）"
+                else -> { act.runOnUiThread { act.startRun() }; "開始測試（照畫面上的勾選＋GitHub 測試計畫）" }
+            }
+            "status" -> "目前沒有在測試（App 開著，${SysInfo.thermalLine(applicationContext)}）"
+            else -> "目前沒有在測試；可用 /probe start（需要在 App 裡允許）"
         }
     }
 
@@ -252,6 +398,9 @@ class MainActivity : Activity() {
         super.onStart()
         current = this
         visible = true
+        // 使用者回到 App：結束「背景模式」，之後的項目恢復在前景跑
+        runner?.let { if (it.bgMode) { it.bgMode = false; appendLog("回到 App：之後的項目恢復在前景跑") } }
+        KeepAliveService.clearAlert(this)
     }
 
     override fun onStop() {
@@ -268,6 +417,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_SAVE = 1
+        private const val REQ_NOTIFY = 2
 
         /** Runner 要從看得到的主畫面開子行程的畫面。 */
         @Volatile var visible = false

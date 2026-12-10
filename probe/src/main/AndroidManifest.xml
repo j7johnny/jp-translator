@@ -6,6 +6,8 @@
     <!-- 測試時主行程用前景服務保持執行（子行程的畫面會蓋在主畫面上面） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- v5：通知列顯示進度、需要回到 App 時提醒 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:label="@string/app_name"
