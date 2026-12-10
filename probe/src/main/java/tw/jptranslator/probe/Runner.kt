@@ -310,7 +310,7 @@ class Runner(
                 doneIds += "download"
                 currentId = null
                 val bad = listOfNotNull(bigErr, fp32Err, asrErr) + ggufErr.values
-                if (bad.isNotEmpty()) Remote.important("[download] 模型下載有失敗：\n" + Remote.excerpt(lines.toString()))
+                if (bad.isNotEmpty() && !cancelled) Remote.important("[download] 模型下載有失敗：\n" + Remote.excerpt(lines.toString()))
             }
         }
         fun gguf(q: String) = Models.file(context, Models.gguf.getValue(q)).path
@@ -859,7 +859,8 @@ class Runner(
         summary += "[$section] $title：略過（$why）"
         onLine("略過 $title：$why")
         doneIds += id
-        Remote.important("[$id] $title：略過（$why）")
+        // 使用者按了停止之後，剩下的項目都會因為「已取消」被略過：不算重要事件（不然 PR 會被洗版）
+        if (cancelled) Remote.routine("[$id] $title：略過（$why）") else Remote.important("[$id] $title：略過（$why）")
     }
 
     /** 跑一個測試。正常結束回傳它的結果；閃退、逾時、取消、略過回傳 null。 */
