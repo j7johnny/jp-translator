@@ -300,43 +300,7 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 }
             }
 
-            // 浮動按鈕的樣子：執行中改了馬上套用
-            Column(
-                Modifier.fillMaxWidth().paper().padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("浮動按鈕「譯」", style = MaterialTheme.typography.bodyLarge)
-                Text("大小", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SegmentedChoice(
-                    BubbleSize.entries.map { it to it.label },
-                    settings.bubbleSize,
-                    { v -> App.graph.settings.update { it.copy(bubbleSize = v) } },
-                    Modifier.fillMaxWidth(),
-                    fill = true,
-                )
-                Text("靠邊時", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SegmentedChoice(
-                    BubbleTuck.entries.map { it to it.label },
-                    settings.bubbleTuck,
-                    { v -> App.graph.settings.update { it.copy(bubbleTuck = v) } },
-                    Modifier.fillMaxWidth(),
-                    fill = true,
-                )
-                Text("拉多遠打開選單", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SegmentedChoice(
-                    BubblePull.entries.map { it to it.label },
-                    settings.bubblePull,
-                    { v -> App.graph.settings.update { it.copy(bubblePull = v) } },
-                    Modifier.fillMaxWidth(),
-                    fill = true,
-                )
-                SwitchRow(
-                    "靠邊時顯示底座",
-                    settings.bubbleHolder,
-                    { on -> App.graph.settings.update { it.copy(bubbleHolder = on) } },
-                    body = "按鈕後面加一個貼著邊的半圓底座。吃進邊緣時不加也看得出靠在邊上，畫面比較乾淨。",
-                )
-            }
+            BubbleLookPanel()
 
             SpeedPanel(showSpeed, { showSpeed = !showSpeed }, running)
 
@@ -360,6 +324,48 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
             running = running,
             onClick = { if (running) ScreenTranslateService.stop(context) else start() },
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+        )
+    }
+}
+
+/** 浮動按鈕「譯」的樣子：大小、靠邊時吃進螢幕邊多少、拉多遠打開選單、要不要底座（執行中改了馬上套用）。 */
+@Composable
+internal fun BubbleLookPanel() {
+    val settings by App.graph.settings.state.collectAsState()
+    Column(
+        Modifier.fillMaxWidth().paper().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("浮動按鈕「譯」", style = MaterialTheme.typography.bodyLarge)
+        Text("大小", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SegmentedChoice(
+            BubbleSize.entries.map { it to it.label },
+            settings.bubbleSize,
+            { v -> App.graph.settings.update { it.copy(bubbleSize = v) } },
+            Modifier.fillMaxWidth(),
+            fill = true,
+        )
+        Text("靠邊時", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SegmentedChoice(
+            BubbleTuck.entries.map { it to it.label },
+            settings.bubbleTuck,
+            { v -> App.graph.settings.update { it.copy(bubbleTuck = v) } },
+            Modifier.fillMaxWidth(),
+            fill = true,
+        )
+        Text("拉多遠打開選單", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SegmentedChoice(
+            BubblePull.entries.map { it to it.label },
+            settings.bubblePull,
+            { v -> App.graph.settings.update { it.copy(bubblePull = v) } },
+            Modifier.fillMaxWidth(),
+            fill = true,
+        )
+        SwitchRow(
+            "靠邊時顯示底座",
+            settings.bubbleHolder,
+            { on -> App.graph.settings.update { it.copy(bubbleHolder = on) } },
+            body = "按鈕後面加一個貼著邊的半圓底座。吃進邊緣時不加也看得出靠在邊上，畫面比較乾淨。",
         )
     }
 }

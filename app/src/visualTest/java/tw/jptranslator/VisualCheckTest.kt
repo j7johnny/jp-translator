@@ -251,6 +251,17 @@ class VisualCheckTest(private val dark: Boolean) {
         }
     }
 
+    /** 螢幕頁的「浮動按鈕「譯」」設定（直接畫這一塊）。 */
+    @Test
+    fun screenBubbleLook() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("2-screen-bubble") {
+            androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().pageGround().padding(16.dp)) {
+                tw.jptranslator.ui.screen.BubbleLookPanel()
+            }
+        }
+    }
+
     @Test
     fun subtitlesIdle() {
         fakeModels("hy-mt3-1.8b", "sensevoice")

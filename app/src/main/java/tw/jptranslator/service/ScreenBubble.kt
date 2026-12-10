@@ -29,8 +29,6 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -207,14 +205,17 @@ class ScreenBubble(
         refresh()
     }
 
-    /** 按鈕可以放的範圍：整個螢幕扣掉狀態列、導覽列與瀏海。 */
+    /**
+     * 按鈕可以放的範圍。上下扣掉狀態列、導覽列與瀏海；左右只扣掉導覽列（橫向時鏡頭的挖孔很小，
+     * 按鈕蓋到一點沒關係，這樣靠邊時才會真的貼著螢幕邊，吃進去的那一塊也真的在螢幕外面）。
+     */
     private fun safeArea(): Rect {
         val metrics = wm.maximumWindowMetrics
-        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
-        )
+        val insets = metrics.windowInsets
+        val bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
         val b = metrics.bounds
-        return Rect(insets.left, insets.top, b.width() - insets.right, b.height() - insets.bottom)
+        return Rect(nav.left, bars.top, b.width() - nav.right, b.height() - bars.bottom)
     }
 
     fun show(): Boolean {
@@ -420,10 +421,12 @@ class ScreenBubble(
 
     private fun edgeX(safe: Rect, right: Boolean): Int = (dockCenterX(safe, right) - size / 2f).roundToInt()
 
-    private fun moveTo(x: Int, y: Int) {
+    /** [bounce]：彈回去的動畫可以稍微超過靠邊的位置（再往螢幕外面一點點）。 */
+    private fun moveTo(x: Int, y: Int, bounce: Boolean = false) {
         val safe = safeArea()
-        val minX = edgeX(safe, false)
-        params.x = x.coerceIn(minX, edgeX(safe, true).coerceAtLeast(minX))
+        val extra = if (bounce) dp(BOUNCE_DP).toInt() else 0
+        val minX = edgeX(safe, false) - extra
+        params.x = x.coerceIn(minX, (edgeX(safe, true) + extra).coerceAtLeast(minX))
         params.y = y.coerceIn(safe.top, (safe.bottom - size).coerceAtLeast(safe.top))
         if (attached) runCatching { wm.updateViewLayout(seal, params) }
         // 按鈕離哪一邊的螢幕邊比較近、多近：吃進螢幕邊時，外圈的進度只畫看得到的那一段
@@ -461,11 +464,19 @@ class ScreenBubble(
             this.interpolator = interpolator
             addUpdateListener {
                 val f = it.animatedValue as Float
-                moveTo((fromX + (toX - fromX) * f).roundToInt(), (fromY + (toY - fromY) * f).roundToInt())
+                moveTo((fromX + (toX - fromX) * f).roundToInt(), (fromY + (toY - fromY) * f).roundToInt(), bounce = true)
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    // 停在剛好靠邊的位置（彈的時候可能超過一點點）
+                    if (!canceled) moveTo(toX, toY)
                     updateBusy()
+                }
+
+                private var canceled = false
+
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    canceled = true
                 }
             })
             start()
@@ -543,8 +554,9 @@ class ScreenBubble(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            // 選單開著時接收按鍵（系統的「返回」用來收起選單）
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            // 選單開著時接收按鍵（系統的「返回」用來收起選單）；不碰鍵盤，底下 App 開著的鍵盤不會被收掉
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -567,11 +579,12 @@ class ScreenBubble(
         updateBusy()
     }
 
-    /** 選單後面暗下來的那一層：點它、或按系統的「返回」就收起選單。 */
+    /**
+     * 選單後面暗下來的那一層：點它、或按系統的「返回」就收起選單。
+     * App 沒有改用新的返回方式（預測返回），系統的「返回」會變成按鍵送到這裡；之後要是改用了，要改成註冊 OnBackInvokedCallback。
+     */
     @SuppressLint("ViewConstructor")
     private class MenuScrim(context: Context, private val onDismiss: () -> Unit) : FrameLayout(context) {
-        private var back: OnBackInvokedCallback? = null
-
         init {
             isFocusable = true
             isFocusableInTouchMode = true
@@ -588,20 +601,6 @@ class ScreenBubble(
                 return true
             }
             return super.dispatchKeyEvent(event)
-        }
-
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            // 系統改用新的返回方式（預測返回）時，「返回」不會變成按鍵，改從這裡收到
-            back = OnBackInvokedCallback { onDismiss() }.also { cb ->
-                runCatching { findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb) }
-            }
-        }
-
-        override fun onDetachedFromWindow() {
-            back?.let { cb -> runCatching { findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(cb) } }
-            back = null
-            super.onDetachedFromWindow()
         }
     }
 
@@ -779,9 +778,9 @@ class ScreenBubble(
             val r = ringR - px(RING_DP) / 2f - px(1.5f)
             val k = style.sealDp / 60f
 
-            // 底座：靠到邊上時才浮出來（離靠邊的位置越近越明顯）
+            // 底座：靠到邊上時才出現（只在最後幾 dp 淡入，不然底座會浮在離螢幕邊還有一段的地方）
             if (style.holder) {
-                val a = (1f - (edgeGap - px(style.dockDp)) / px(16f)).coerceIn(0f, 1f)
+                val a = (1f - (edgeGap - px(style.dockDp)) / px(3f)).coerceIn(0f, 1f)
                 if (a > 0f) drawHolder(canvas, cx, cy, a)
             }
 
@@ -1070,6 +1069,9 @@ class ScreenBubble(
 
         /** 往內拉多遠開始顯示拉長的底座（拉多遠放開就打開選單在 [BubbleStyle.pullDp]）。 */
         private const val PULL_START_DP = 12f
+
+        /** 彈回去時最多超過靠邊的位置多少。 */
+        private const val BOUNCE_DP = 12f
 
         /** 提示收起來之後，等這麼久才相信擷取到的畫面上已經沒有它們。 */
         private const val QUIET_AFTER_MS = 300L
