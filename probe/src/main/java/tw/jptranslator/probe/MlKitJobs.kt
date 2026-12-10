@@ -54,6 +54,12 @@ object MlKitJobs {
 
     private val JA: Locale = Locale.JAPAN
 
+    /** 0.9.3：ML Kit 只在主行程自動初始化（ContentProvider），測試跑在 :worker 子行程，要自己初始化。 */
+    private fun initMlKit(context: Context, out: Out) {
+        runCatching { com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(context) }
+            .onFailure { out.line("!! MlKitContext 初始化失敗：$it") }
+    }
+
     private fun status(s: Int) = when (s) {
         FeatureStatus.AVAILABLE -> "AVAILABLE（可以用）"
         FeatureStatus.DOWNLOADABLE -> "DOWNLOADABLE（要先下載）"
@@ -110,6 +116,7 @@ object MlKitJobs {
     // ── ML Kit 語音辨識 ──
 
     fun asr(context: Context, args: Bundle, out: Out, result: Bundle) {
+        initMlKit(context, out)
         val wav = args.getString("wav")!!
         val pcm = pcm16(wav)
         out.line("測試錄音：${File(wav).name}，${pcm.size / 32000.0} 秒；語言 ja-JP")
@@ -199,6 +206,7 @@ object MlKitJobs {
     // ── ML Kit 語音翻譯（alpha）──
 
     fun speechTranslate(context: Context, args: Bundle, out: Out, result: Bundle) {
+        initMlKit(context, out)
         val pcm = pcm16(args.getString("wav")!!)
         for (target in listOf(Locale.forLanguageTag("zh-TW"), Locale.forLanguageTag("zh-Hant-TW"), Locale.forLanguageTag("zh-CN"), Locale.US)) {
             out.line()
@@ -246,6 +254,7 @@ object MlKitJobs {
     // ── ML Kit Prompt API（AICore 的 Gemini Nano）──
 
     fun prompt(context: Context, args: Bundle, out: Out, result: Bundle) {
+        initMlKit(context, out)
         runCatching {
             val model = Generation.getClient()
             try {
@@ -315,6 +324,7 @@ object MlKitJobs {
     // ── v0.9：經典版 ML Kit 翻譯（裝置上的翻譯模型，每種語言約 30 MB）──
 
     fun translateClassic(context: Context, args: Bundle, out: Out, result: Bundle) {
+        initMlKit(context, out)
         val clients = mutableMapOf<String, com.google.mlkit.nl.translate.Translator>()
         fun client(from: String): com.google.mlkit.nl.translate.Translator = clients.getOrPut(from) {
             val o = com.google.mlkit.nl.translate.TranslatorOptions.Builder()
@@ -413,7 +423,7 @@ object MlKitJobs {
             "isOnDeviceRecognitionAvailable=${SpeechRecognizer.isOnDeviceRecognitionAvailable(context)}")
         val pcm = pcm16(args.getString("wav")!!)
         val main = Handler(Looper.getMainLooper())
-        for (onDevice in listOf(true, false)) {
+        for (onDevice in listOf(false, true)) {
             val label = if (onDevice) "只在手機上（createOnDeviceSpeechRecognizer）" else "預設（可能用網路）"
             out.line()
             out.line("── $label ──")
