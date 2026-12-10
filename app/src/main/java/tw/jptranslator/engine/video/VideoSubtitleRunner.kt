@@ -187,7 +187,8 @@ class VideoSubtitleRunner(
         }
         if (!supportsLanguage(spec, lang)) {
             throw VideoJobException(
-                if (lang == null) "「${spec.name}」只能辨識一種語言，不能自動判斷中日文" else "「${spec.name}」不能辨識${lang.label}",
+                if (lang == null) "「${spec.shortName}」不能自動判斷中日文，請指定影片的語言或換一個語音模型"
+                else "「${spec.shortName}」不能辨識${lang.label}",
             )
         }
         return spec
@@ -567,8 +568,8 @@ class VideoSubtitleRunner(
         @Volatile
         private var translateMsPerCue = 1500.0
 
-        /** [spec] 能不能辨識 [lang]（null = 自動判斷，需要能辨識兩種語言的模型）。 */
+        /** [spec] 能不能辨識 [lang]（null = 自動判斷，需要能辨識兩種語言、而且會自己判斷語言的模型）。 */
         fun supportsLanguage(spec: ModelSpec, lang: Lang?): Boolean =
-            if (lang == null) spec.languages.size > 1 else lang in spec.languages
+            if (lang == null) spec.languages.size > 1 && spec.autoDetect else lang in spec.languages
     }
 }

@@ -123,6 +123,21 @@ object Prompts {
             "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     }
 
+    // ── SakuraLLM GalTransl（官方提示格式；只會日文→簡體中文，之後由 OpenCC 轉成台灣用語）────
+    const val GALTRANSL_SYSTEM =
+        "你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，并联系上下文正确使用人称代词，" +
+            "注意不要混淆使役态和被动态的主语和宾语，不要擅自添加原文中没有的特殊符号，也不要擅自增加或减少换行。"
+
+    /** 術語表留空；前幾句的譯文放在「历史翻译」讓它接著上下文翻。 */
+    fun galTranslUser(text: String, context: List<ContextLine>): String {
+        val sb = StringBuilder()
+        val history = context.filter { it.from == Lang.JA }.joinToString("\n") { it.translation }
+        if (history.isNotEmpty()) sb.append("历史翻译：").append(history).append('\n')
+        sb.append("参考以下术语表（可为空，格式为src->dst #备注）：\n\n")
+        sb.append("根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文：\n").append(text)
+        return sb.toString()
+    }
+
     /**
      * 依模型的提示格式組出完整提示。[template] 用模型內建的 chat template 套用（system, user），
      * 套不上時回傳 null。inline 讓 [template] 可以呼叫 suspend 函式。
@@ -141,6 +156,7 @@ object Prompts {
         PromptStyle.TRANSLATE_GEMMA -> translateGemma(text, from, to)
         PromptStyle.PLAMO -> plamo(text, from, to, context)
         PromptStyle.INDEX_TRANSLATE -> indexTranslate(text, to)
+        PromptStyle.GALTRANSL -> galTranslUser(text, context).let { template(GALTRANSL_SYSTEM, it) ?: chatMl(GALTRANSL_SYSTEM, it) }
         PromptStyle.CHAT -> {
             val system = localChatSystem(from, to, context, purpose)
             template(system, text) ?: chatMl(system, text)

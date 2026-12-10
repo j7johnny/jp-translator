@@ -96,14 +96,23 @@ class TranslationService(
         val s = settings.current
         val local = localModel()
         val canCloud = cloudAvailable()
+        // 有些本地模型只會一個方向（例如只會日翻中）：另一個方向就當作沒有本地模型，有雲端的話用雲端
+        val oneWay = local?.promptStyle?.onlyFrom
+        val localCan = local != null && (oneWay == null || oneWay == from)
         val order: List<Boolean> = when (s.engineMode) {
             EngineMode.LOCAL_ONLY -> listOf(true)
             EngineMode.LOCAL_FIRST -> listOf(true, false)
             EngineMode.CLOUD_FIRST -> if (isOnline()) listOf(false, true) else listOf(true, false)
             EngineMode.CLOUD_ONLY -> listOf(false)
-        }.filter { useLocal -> if (useLocal) local != null else canCloud }
+        }.filter { useLocal -> if (useLocal) localCan else canCloud }
 
         if (order.isEmpty()) {
+            if (local != null && !localCan && s.engineMode != EngineMode.CLOUD_ONLY) {
+                throw TranslateException(
+                    "「${local.shortName}」只會把${oneWay!!.label}翻成${oneWay.other.label}。" +
+                        "要把${from.label}翻成${to.label}，請到「設定 → 翻譯模型」換一個模型，或在「一般設定」設定雲端備援",
+                )
+            }
             throw TranslateException(
                 when (s.engineMode) {
                     EngineMode.LOCAL_ONLY -> "請先到「設定 → 翻譯模型」下載翻譯模型"

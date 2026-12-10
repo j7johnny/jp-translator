@@ -2,7 +2,9 @@ package tw.jptranslator.engine.asr
 
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineCohereTranscribeModelConfig
 import com.k2fsa.sherpa.onnx.OfflineFireRedAsrCtcModelConfig
+import com.k2fsa.sherpa.onnx.OfflineFireRedAsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
@@ -90,8 +92,8 @@ class AsrEngine(
             Lang.ZH -> pick(s.asrZhModelId)?.takeIf { Lang.ZH in it.languages }
                 ?: installed.firstOrNull { Lang.ZH in it.languages }
             null -> listOfNotNull(pick(s.asrZhModelId), pick(s.asrJaModelId))
-                .firstOrNull { it.languages.size > 1 }
-                ?: installed.firstOrNull { it.languages.size > 1 }
+                .firstOrNull { it.languages.size > 1 && it.autoDetect }
+                ?: installed.firstOrNull { it.languages.size > 1 && it.autoDetect }
         }
     }
 
@@ -193,11 +195,16 @@ class AsrEngine(
                 if (spec.asrArch == AsrArch.QWEN3_ASR && lang != null) {
                     stream.setOption("language", if (lang == Lang.JA) "Japanese" else "Chinese")
                 }
+                if (spec.asrArch == AsrArch.COHERE_TRANSCRIBE) {
+                    // 沒有指定語言時（不該發生：modelFor(null) 不會選它）用這個模型的第一個語言
+                    stream.setOption("language", (lang ?: spec.languages.first()).code)
+                }
                 stream.acceptWaveform(samples, AudioFormat.SAMPLE_RATE)
                 NativeGuard.step("asr", "用 ${spec.name} 辨識語音") { rec.decode(stream) }
                 val r = rec.getResult(stream)
                 val detected = when {
                     spec.languages.size == 1 -> spec.languages.first()
+                    !spec.autoDetect -> lang ?: spec.languages.first()
                     r.lang.contains("ja") -> Lang.JA
                     r.lang.contains("zh") || r.lang.contains("yue") -> Lang.ZH
                     lang != null -> lang
@@ -213,8 +220,7 @@ class AsrEngine(
     private fun finish(raw: String, lang: Lang): String {
         var t = raw.trim()
         if (lang == Lang.JA || lang == Lang.ZH) {
-            // CJK 文字之間不需要空白（部分模型會在詞與詞之間插空白）
-            t = t.replace(Regex("(?<=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。])\\s+(?=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。])"), "")
+            t = tidyCjkSpaces(t)
         }
         if (t.none { it.isLetterOrDigit() }) return ""
         if (lang == Lang.ZH && settings.current.forceTaiwanChinese) t = TaiwanTerms.toTaiwan(openCC.s2twp(t))
@@ -305,6 +311,24 @@ class AsrEngine(
                 fireRedAsrCtc = OfflineFireRedAsrCtcModelConfig(model = path("model.int8.onnx")),
                 tokens = path("tokens.txt"),
             )
+            AsrArch.FIRE_RED_AED -> OfflineModelConfig(
+                fireRedAsr = OfflineFireRedAsrModelConfig(
+                    encoder = path("encoder.int8.onnx"),
+                    decoder = path("decoder.int8.onnx"),
+                ),
+                tokens = path("tokens.txt"),
+            )
+            AsrArch.COHERE_TRANSCRIBE -> OfflineModelConfig(
+                // 這個模型不會自己判斷語言：這裡先給日文，實際辨識時再用 stream 的 language 選項指定
+                cohereTranscribe = OfflineCohereTranscribeModelConfig(
+                    encoder = path("encoder.int8.onnx"),
+                    decoder = path("decoder.int8.onnx"),
+                    language = Lang.JA.code,
+                    usePunct = true,
+                    useItn = true,
+                ),
+                tokens = path("tokens.txt"),
+            )
             AsrArch.WHISPER -> OfflineModelConfig(
                 whisper = OfflineWhisperModelConfig(
                     encoder = path(spec.files.first { "encoder" in it.path }.path),
@@ -336,5 +360,15 @@ class AsrEngine(
 
     companion object {
         private const val TAG = "AsrEngine"
+
+        private val CJK_GAP =
+            Regex("(?<=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。，！？])\\s+(?=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。，！？])")
+        private val AFTER_FULL_WIDTH = Regex("(?<=[、。，！？；：])\\s+")
+
+        /**
+         * 中日文之間不需要空白（部分模型會在詞與詞之間插空白），全形標點後面的空白也拿掉；
+         * 英文單字前後的空白留著。
+         */
+        fun tidyCjkSpaces(text: String): String = text.replace(CJK_GAP, "").replace(AFTER_FULL_WIDTH, "")
     }
 }

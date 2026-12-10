@@ -3,15 +3,19 @@ package tw.jptranslator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.TaiwanTerms
+import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.CloudAsr
 import tw.jptranslator.engine.audio.Resampler
 import tw.jptranslator.engine.cloud.SignPhoto
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.Prompts
+import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.engine.video.VideoSubtitleRunner
 import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.PromptStyle
@@ -85,6 +89,88 @@ class LogicTest {
         assertEquals(PromptStyle.PLAMO, ModelCatalog.guessPromptStyle("plamo-3-translate-2b-Q4_K_M.gguf"))
         assertEquals(PromptStyle.INDEX_TRANSLATE, ModelCatalog.guessPromptStyle("Index-Translate-2B.Q8_0.gguf"))
         assertEquals(PromptStyle.CHAT, ModelCatalog.guessPromptStyle("Qwen3.5-4B-Q4_K_M.gguf"))
+    }
+
+    /** GalTransl：照模型卡的提示格式（系統提示＋空的術語表），而且只會日翻中。 */
+    @Test
+    fun galTranslPromptAndOneWay() {
+        assertEquals(
+            "参考以下术语表（可为空，格式为src->dst #备注）：\n\n" +
+                "根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文：\nありがとう",
+            Prompts.galTranslUser("ありがとう", emptyList()),
+        )
+        // 只把日翻中的譯文當成前文
+        val ctx = listOf(ContextLine(Lang.JA, "おはよう", "早安"), ContextLine(Lang.ZH, "你好", "こんにちは"))
+        assertTrue(Prompts.galTranslUser("ありがとう", ctx).startsWith("历史翻译：早安\n参考以下术语表"))
+        // 模型沒有內建 chat template 時自己組 ChatML
+        val p = Prompts.localPrompt(PromptStyle.GALTRANSL, "ありがとう", Lang.JA, Lang.ZH, emptyList(), Purpose.CONVERSATION) { _, _ -> null }
+        assertTrue(p.startsWith("<|im_start|>system\n你是一个视觉小说翻译模型"))
+        assertTrue(p.endsWith("ありがとう<|im_end|>\n<|im_start|>assistant\n"))
+
+        assertEquals(Lang.JA, PromptStyle.GALTRANSL.onlyFrom)
+        assertTrue(PromptStyle.entries.filter { it != PromptStyle.GALTRANSL }.all { it.onlyFrom == null })
+        assertEquals(PromptStyle.GALTRANSL, ModelCatalog.guessPromptStyle("Galtransl-v4-4B-2601-Q5_K_S.gguf"))
+        val gal = ModelCatalog.llm.first { it.id == "galtransl-v4-4b" }
+        assertEquals("只會日本語 → 中文", gal.languagesLabel)
+        assertEquals("日本語、中文", ModelCatalog.llm.first { it.id == "hy-mt3-1.8b" }.languagesLabel)
+        assertEquals("GalTransl v4 4B", gal.shortName)
+    }
+
+    /** 每個內建模型的說明都是同樣的三段：誰什麼時候發布、速度（等級・實測數字）、綜合說明。 */
+    @Test
+    fun everyModelHasUnifiedDescription() {
+        for (m in ModelCatalog.builtIn) {
+            assertTrue("${m.id} 發布者", m.publisher.isNotBlank())
+            assertTrue("${m.id} 發布時間：${m.released}", Regex("^20\\d\\d 年 \\d{1,2} 月$").matches(m.released))
+            val grade = m.speed.substringBefore('・')
+            val detail = m.speed.substringAfter('・')
+            // 等級和數字要對得上（門檻寫在 ModelCatalog 的註解裡）
+            val expected = if (m.kind == ModelKind.ASR) {
+                val sec = Regex("^10 秒語音約 ([\\d.]+) 秒$").find(detail)?.groupValues?.get(1)?.toDouble()
+                assertTrue("${m.id} 速度寫法：${m.speed}", sec != null)
+                when {
+                    sec!! <= 0.3 -> "很快"
+                    sec <= 0.6 -> "快"
+                    sec <= 2.0 -> "中等"
+                    else -> "慢"
+                }
+            } else {
+                val g = Regex("^一句約 ([\\d.]+) 秒（([\\d.]+)～([\\d.]+) 秒）$").find(detail)?.groupValues?.drop(1)?.map { it.toDouble() }
+                assertTrue("${m.id} 速度寫法：${m.speed}", g != null && g[1] <= g[0] && g[0] <= g[2])
+                when {
+                    g!![0] <= 0.4 -> "很快"
+                    g[0] <= 0.9 -> "快"
+                    g[0] <= 1.5 -> "中等"
+                    g[0] <= 2.0 -> "偏慢"
+                    else -> "慢"
+                }
+            }
+            assertEquals("${m.id} 速度等級", expected, grade)
+            assertTrue("${m.id} 說明", m.description.length >= 40 && "實測" in m.description && m.description.endsWith("。"))
+        }
+    }
+
+    @Test
+    fun asrModelsThatCannotDetectLanguageAreNotUsedForAuto() {
+        val cohere = ModelCatalog.asr.first { it.id == "cohere-transcribe" }
+        assertTrue(!cohere.autoDetect && cohere.languages == setOf(Lang.JA, Lang.ZH))
+        assertTrue(!VideoSubtitleRunner.supportsLanguage(cohere, null))
+        assertTrue(VideoSubtitleRunner.supportsLanguage(cohere, Lang.JA))
+        assertTrue(VideoSubtitleRunner.supportsLanguage(ModelCatalog.asr.first { it.id == "sensevoice" }, null))
+        // 只會一種語言的模型本來就不能自動判斷
+        assertTrue(ModelCatalog.asr.filter { it.languages.size == 1 }.none { VideoSubtitleRunner.supportsLanguage(it, null) })
+        // Cohere 的權重檔要和 encoder 放在一起（同一個資料夾、固定的檔名）
+        assertTrue(cohere.files.map { it.path }.containsAll(listOf("encoder.int8.onnx", "encoder.int8.onnx.data")))
+    }
+
+    @Test
+    fun asrTextDropsSpacesBetweenCjkButKeepsEnglishSpacing() {
+        assertEquals(
+            "这是第一种，第二种叫呃与 always，always 什么意思啊？",
+            AsrEngine.tidyCjkSpaces("这是第一种， 第二种叫呃与 always， always 什么意思啊？"),
+        )
+        assertEquals("日本語ちゃんと聞こえてんのマイクを持って", AsrEngine.tidyCjkSpaces("日本語 ちゃんと 聞こえ てん の マイク を 持 って"))
+        assertEquals("昨天是 Monday, today is 礼拜二", AsrEngine.tidyCjkSpaces("昨天是 Monday, today is 礼拜二"))
     }
 
     @Test
@@ -184,6 +270,8 @@ class LogicTest {
         assertEquals("請在下一站轉乘山手線", TaiwanTerms.toTaiwan(openCC.s2twp("请在下一站换乘山手线")))
         // 不在表裡的字不動，長詞優先（「打包帶走」不會先被拆開）
         assertEquals("外帶兩個", TaiwanTerms.toTaiwan("打包帶走兩個"))
+        // 「賬」在台灣寫成「帳」（OpenCC 不會換這個字）
+        assertEquals("請分開結帳", TaiwanTerms.toTaiwan("請分開結賬"))
         assertEquals("我對花生過敏", TaiwanTerms.toTaiwan("我對花生過敏"))
         assertEquals("", TaiwanTerms.toTaiwan(""))
     }

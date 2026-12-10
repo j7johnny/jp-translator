@@ -63,6 +63,7 @@ import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
 import tw.jptranslator.ui.common.Pill
 import tw.jptranslator.ui.theme.styleShape
+import tw.jptranslator.ui.theme.InkRule
 import tw.jptranslator.ui.theme.Seal
 import tw.jptranslator.ui.theme.paper
 
@@ -111,7 +112,15 @@ fun ModelsScreen(kind: ModelKind) {
         item {
             Text(
                 (if (kind == ModelKind.LLM) "選一個當本地翻譯引擎，可以下載多個隨時切換。" else "日文、中文可以分別指定要用哪個模型。") +
-                    "下載後完全離線可用。手機剩餘空間：${formatBytes(free)}",
+                    "下載後完全離線可用。手機剩餘空間：${formatBytes(free)}\n" +
+                    (
+                        if (kind == ModelKind.LLM) {
+                            "「速度」是在開發用的電腦（4 核心）上，用同一組 16 句旅遊對話、一句一句翻量出來的，用來互相比較；" +
+                                "這支手機上的實際速度可以到「一般設定 → 測速」量。"
+                        } else {
+                            "「速度」是在開發用的電腦（4 核心）上，用同一批錄音量出來的，用來互相比較，不是這支手機上的數字。"
+                        }
+                        ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -207,7 +216,8 @@ fun ModelsScreen(kind: ModelKind) {
         }
         item {
             Text(
-                "模型來源：Hugging Face（騰訊 HY-MT、阿里 Qwen、Google TranslateGemma、k2-fsa sherpa-onnx）。各模型依其授權條款使用。",
+                "模型都從 Hugging Face 下載；「發布」寫的是原始模型的發布者，語音模型由 k2-fsa sherpa-onnx 專案轉檔。" +
+                    "各模型依其授權條款使用，清單在「一般設定 → 關於」。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.outline,
             )
@@ -269,12 +279,24 @@ private fun ModelCard(
             if (spec.recommended) Seal("推薦", tilt = -5f, style = MaterialTheme.typography.labelMedium)
         }
         Text(
-            "${formatBytes(spec.totalBytes)}・" + spec.languages.joinToString("、") { it.label },
+            "${formatBytes(spec.totalBytes)}・" + spec.languagesLabel,
             style = MaterialTheme.typography.labelMedium,
             color = scheme.outline,
         )
-        Spacer(Modifier.height(4.dp))
-        Text(spec.description, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        // 每個模型的說明都是同樣的三段：誰什麼時候發布的、速度、綜合說明
+        if (spec.publisher.isNotEmpty() || spec.speed.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            InkRule()
+            Spacer(Modifier.height(8.dp))
+            if (spec.publisher.isNotEmpty()) {
+                Fact("發布", listOf(spec.publisher, spec.released).filter { it.isNotEmpty() }.joinToString("・"))
+            }
+            if (spec.speed.isNotEmpty()) Fact("速度", spec.speed)
+            Fact("說明", spec.description)
+        } else {
+            Spacer(Modifier.height(4.dp))
+            Text(spec.description, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        }
         Spacer(Modifier.height(10.dp))
         when (state) {
             InstallState.NotInstalled -> FilledTonalButton(onClick = onDownload) {
@@ -302,5 +324,20 @@ private fun ModelCard(
                 IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "刪除", tint = scheme.onSurfaceVariant) }
             }
         }
+    }
+}
+
+/** 模型說明裡的一列：左邊是固定寬度的小標（發布、速度、說明），右邊是內容。 */
+@Composable
+private fun Fact(label: String, text: String) {
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.padding(vertical = 2.dp)) {
+        Text(
+            label,
+            Modifier.width(40.dp).padding(top = 1.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.outline,
+        )
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
     }
 }

@@ -62,6 +62,12 @@ object TaiwanTerms {
         "信號" to "訊號",
         "菠蘿" to "鳳梨",
         "質量好" to "品質好",
+        // OpenCC 把「账」轉成「賬」，台灣寫「帳」
+        "結賬" to "結帳",
+        "付賬" to "付帳",
+        "賬單" to "帳單",
+        "賬號" to "帳號",
+        "賬戶" to "帳戶",
     )
 
     private val maxMainland = TO_MAINLAND.keys.maxOf { it.length }
