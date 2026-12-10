@@ -7,6 +7,24 @@
 - 是獨立的 Gradle 專案：不修改 `app/`，也不影響正式版的建置、版本號和 CI 發佈流程。
 - 不需要 root，不會更動手機的系統設定。
 
+## 第三版（probe-0.3.0）
+
+第二版的結論：NPU（GenieX 的 llama.cpp Hexagon 後端）讀入提示約是 CPU 的 10 倍、生成和 CPU 差不多且最穩定；
+CPU 最快的是 KleidiAI 版；GPU（OpenCL／Vulkan）生成只有 CPU 的一半以下。第三版修掉第二版的三個失敗、
+重測受低電量影響的連續測試，並試更大的模型。v2 已有結論的項目（核心診斷、GPU）預設不勾，需要時可以勾回來。
+
+| 修正／新增 | 內容 |
+|---|---|
+| CPU Q4_0 掃描閃退 | 換下來的 threadpool 被馬上釋放，但 CPU 後端還記著它，下一組設定換新的時會先對舊的加鎖（`pthread_mutex_lock called on a destroyed mutex`）。改成等下一次計算後再釋放 |
+| AI Hub 模型（QAIRT）建立失敗 | qairt 外掛不收 `n_ctx`、`n_gpu_layers`（「Parameter not supported by this plugin」）。改成只給執行緒數；仍失敗就全部用預設值，再試給模型資料夾 |
+| SenseVoice 在 QNN NPU 上失敗 | 模型用 `x_length` 算遮罩，形狀推不出來（error 6001）。在手機上直接改寫 ONNX 檔，把 `x_length`、`language`、`text_norm` 改成常數（`OnnxStatic.kt`），整張圖形狀固定。已在電腦上驗證：輸出和原模型相同（最大差 4e-5），推不出形狀的張量從 77 個變 0 個。實際使用要把語音補到固定長度 |
+| 大一號的模型 | Qwen3 4B Q4_0 GGUF（2.2 GB）跑 GenieX NPU 與 KleidiAI CPU；AI Hub 的 Qwen3-1.7B、Qwen3-4B；可選日文專用 Llama-v3-ELYZA-JP-8B（約 5 GB，預設不勾） |
+| KleidiAI | 也掃綁定核心與高優先權 |
+| 連續測試 | CPU 一般版、KleidiAI 版，各有無 ADPF 效能提示；NPU 預設連續 10 分鐘 |
+| 電源記錄 | 每一項開始時記錄電量、是否充電、是否省電模式；摘要裡標出「省電模式開著／沒有接電源／電量低於 20%」 |
+| 判斷畫面在不在最上層 | 改用「看得到」（onStart／onStop）判斷：低電量提示這類對話框蓋上來不再被當成切走。真的被切走時先等使用者回來（最多 5 分鐘）；子行程畫面在測試途中被切走也會標出來 |
+| 記錄過濾 | 去掉每次都出現的雜訊（`llama_graph_n_input_tensors`、`CPU_Mapped`、ADPF、華碩設定例外等），連續重複的記錄合成一行 |
+
 ## 第二版（probe-0.2.0）新增了什麼
 
 第一版的結果顯示：CPU 最快的 2 顆核心（4.32 GHz）在測試時一直停在 1 GHz、7～8 條執行緒時速度崩潰、
@@ -80,13 +98,13 @@ APK 在 `probe/build/outputs/apk/release/JpTranslatorProbe-release.apk`（約 10
 
 ## 使用
 
-1. 安裝後開啟「推論探測」，勾選要測的項目（預設全選），按「開始」。
+1. 安裝後開啟「推論探測」，勾選要測的項目（第三版預設只勾還沒有答案的項目），按「開始」。
 2. 第一次會下載模型（建議用 Wi-Fi）：Qwen3 1.7B 的 Q4_0、Q4_K_M 各約 1 GB，SenseVoice int8 約 240 MB、fp32 約 900 MB，
-   AI Hub 的模型約 1～2 GB（GenieX 自己下載）。第一版已經下載過的檔案不會重新下載。
+   AI Hub 的模型約 1～3 GB 一個（GenieX 自己下載）；第三版另外要 Qwen3 4B Q4_0（2.2 GB）。已經下載過的檔案不會重新下載。
    下載可以續傳，下載完會核對 SHA-256。也可以自己用 adb 把同名檔案放進
    `/sdcard/Android/data/tw.jptranslator.probe/files/models/`。
-3. 全部跑完約 1.5～2 小時（不含下載；連續測試預設每種 3 分鐘、中間休息 2 分鐘）。
-   請接上電源、不要切換 App 或關掉螢幕。
+3. 全部跑完約 1.5～2 小時（不含下載；CPU 連續測試每種 3 分鐘、NPU 10 分鐘，中間休息 2 分鐘）。
+   請全程接上電源、不要切換 App 或鎖螢幕（不小心切走時回到 App，測試會自己繼續）。
 4. 完成後按「分享結果檔」或「另存結果檔」，把 `probe-result-日期-時間.txt` 傳回來。
    檔案也留在 `/sdcard/Android/data/tw.jptranslator.probe/files/results/`。
 

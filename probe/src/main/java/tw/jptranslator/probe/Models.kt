@@ -24,6 +24,10 @@ object Models {
             "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897"),
     )
 
+    // v3：大一號的 Qwen3 4B（2.2 GB）。v2 發現 NPU 讀入提示是 CPU 的 10 倍，看 4B 在 NPU 上能不能用
+    val gguf4b = hf("unsloth/Qwen3-4B-GGUF", "Qwen3-4B-Q4_0.gguf", 2_375_773_472,
+        "92f4a83cdfe691b216a949f915e47f35f0ed85b833aa03490c719160ac5cdf7a")
+
     // 和正式版相同的 SenseVoice（2024-07-17 原版）；ja.wav 是同一個 repo 附的日文測試錄音
     private const val SENSE_VOICE = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
     val senseVoice = listOf(

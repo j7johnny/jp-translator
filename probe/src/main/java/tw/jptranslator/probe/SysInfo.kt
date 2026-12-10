@@ -137,7 +137,40 @@ object SysInfo {
             else -> "?"
         }
         val headroom = runCatching { pm.getThermalHeadroom(0) }.getOrDefault(Float.NaN)
-        return "溫控 $status，headroom ${if (headroom.isNaN()) "-" else "%.2f".format(headroom)}，電池 ${batteryTemp(context)}"
+        return "溫控 $status，headroom ${if (headroom.isNaN()) "-" else "%.2f".format(headroom)}，電池 ${batteryTemp(context)}，${batteryLine(context)}"
+    }
+
+    /** 電量、是否在充電、是否在省電模式（v2 低電量進省電模式，數字被影響卻看不出來）。 */
+    fun batteryLine(context: Context): String {
+        val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = i?.let {
+            val l = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val sc = it.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (l >= 0 && sc > 0) "${l * 100 / sc}%" else "?"
+        } ?: "?"
+        val plugged = when (i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) {
+            0 -> "未充電"
+            BatteryManager.BATTERY_PLUGGED_AC -> "充電中(AC)"
+            BatteryManager.BATTERY_PLUGGED_USB -> "充電中(USB)"
+            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "充電中(無線)"
+            else -> "充電中"
+        }
+        val save = if (context.getSystemService(PowerManager::class.java).isPowerSaveMode) "，!!省電模式" else ""
+        return "電量 $level $plugged$save"
+    }
+
+    /** 測試中有沒有出過不正常的狀態（省電模式、沒插電、電量太低），回傳警告；正常回傳 null。 */
+    fun powerWarning(context: Context): String? {
+        val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val plugged = (i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val l = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val sc = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val pct = if (l >= 0 && sc > 0) l * 100 / sc else -1
+        val w = mutableListOf<String>()
+        if (context.getSystemService(PowerManager::class.java).isPowerSaveMode) w += "省電模式開著"
+        if (!plugged) w += "沒有接電源"
+        if (pct in 0..19) w += "電量只剩 $pct%"
+        return if (w.isEmpty()) null else w.joinToString("、")
     }
 
     fun batteryTemp(context: Context): String {

@@ -865,12 +865,23 @@ struct Bench {
     int n_batch = 0;
     ggml_threadpool * tp = nullptr;  // benchAttach 建立、一直掛著的 threadpool（ADPF 要知道執行緒 id）
     int tp_threads = 0;
+    // 換下來的 threadpool 不能馬上釋放：CPU 後端還記著它，下一次計算換成新的時會先對舊的 pause（鎖它的 mutex）。
+    // v2 就是這樣閃退的（pthread_mutex_lock called on a destroyed mutex）。等下一次計算之後再釋放。
+    std::vector<ggml_threadpool *> retired;
 };
 
 struct TpFns {
     decltype(ggml_threadpool_new) * create = nullptr;
     decltype(ggml_threadpool_free) * destroy = nullptr;
 };
+
+TpFns tp_fns();
+
+// 換下 threadpool：先從 context 拿下來，放進 retired，等下一次計算後再釋放
+void retire_tp(Bench * b, ggml_threadpool * tp) {
+    llama_detach_threadpool(b->ctx);
+    if (tp) b->retired.push_back(tp);
+}
 
 TpFns tp_fns() {
     TpFns f;
@@ -881,6 +892,14 @@ TpFns tp_fns() {
         f.destroy = (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_free");
     }
     return f;
+}
+
+// 已經做過至少一次計算（CPU 後端已經換成新的 threadpool）之後呼叫
+void flush_retired(Bench * b) {
+    TpFns f = tp_fns();
+    if (!f.destroy) return;
+    for (auto * tp : b->retired) f.destroy(tp);
+    b->retired.clear();
 }
 
 // poll：執行緒等工作時忙等的程度（0 = 不忙等直接睡，ggml 預設 50）；prio：GGML_SCHED_PRIO_*（-1～3）
@@ -1055,11 +1074,13 @@ JNIEXPORT jlong JNICALL JNI_FN(benchLoad)(JNIEnv * env, jobject, jstring jpath, 
 JNIEXPORT void JNICALL JNI_FN(benchFree)(JNIEnv *, jobject, jlong handle) {
     auto * b = reinterpret_cast<Bench *>(handle);
     if (!b) return;
-    if (b->tp) {
-        llama_detach_threadpool(b->ctx);
-        tp_fns().destroy(b->tp);
+    if (b->tp) llama_detach_threadpool(b->ctx);
+    llama_free(b->ctx);  // 先釋放 context（連同 CPU 後端），之後才能安全釋放 threadpool
+    TpFns f = tp_fns();
+    if (f.destroy) {
+        for (auto * tp : b->retired) f.destroy(tp);
+        if (b->tp) f.destroy(b->tp);
     }
-    llama_free(b->ctx);
     llama_model_free(b->model);
     delete b;
 }
@@ -1076,8 +1097,7 @@ JNIEXPORT jboolean JNICALL JNI_FN(benchAttach)(JNIEnv * env, jobject, jlong hand
         return JNI_FALSE;
     }
     if (b->tp) {
-        llama_detach_threadpool(b->ctx);
-        f.destroy(b->tp);
+        retire_tp(b, b->tp);
         b->tp = nullptr;
     }
     ggml_threadpool_params tpp = tp_params(env, n_threads, jcpus, poll, prio);
@@ -1095,8 +1115,7 @@ JNIEXPORT jboolean JNICALL JNI_FN(benchAttach)(JNIEnv * env, jobject, jlong hand
 JNIEXPORT void JNICALL JNI_FN(benchDetach)(JNIEnv *, jobject, jlong handle) {
     auto * b = reinterpret_cast<Bench *>(handle);
     if (!b || !b->tp) return;
-    llama_detach_threadpool(b->ctx);
-    tp_fns().destroy(b->tp);
+    retire_tp(b, b->tp);
     b->tp = nullptr;
 }
 
@@ -1136,6 +1155,7 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(benchRun)(JNIEnv * env, jobject, jlong han
         if (n_prompt > 0) ok = decode_prompt(b->ctx, std::min<int>(n_prompt, 32), b->n_batch);
         if (ok && n_gen > 0) ok = decode_gen(b->ctx, 1);
     }
+    bool flushed = false;
     std::vector<double> pp, tg;
     for (int r = 0; ok && r < reps; r++) {
         if (n_prompt > 0) {
@@ -1144,17 +1164,16 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(benchRun)(JNIEnv * env, jobject, jlong han
             ok = decode_prompt(b->ctx, n_prompt, b->n_batch);
             if (ok) pp.push_back(n_prompt / (now_s() - t0));
         }
+        if (ok && !flushed) { flush_retired(b); flushed = true; }
         if (ok && n_gen > 0) {
             llama_memory_clear(mem, true);
             const double t0 = now_s();
             ok = decode_gen(b->ctx, n_gen);
             if (ok) tg.push_back(n_gen / (now_s() - t0));
         }
+        if (ok && !flushed) { flush_retired(b); flushed = true; }
     }
-    if (tp != b->tp) {
-        llama_detach_threadpool(b->ctx);
-        f.destroy(tp);
-    }
+    if (tp != b->tp) retire_tp(b, tp);
     if (!ok) return nullptr;
 
     auto stats = [](const std::vector<double> & v, double * o) {

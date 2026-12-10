@@ -4,13 +4,11 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtLoggingLevel
 import ai.onnxruntime.OrtSession
-import ai.onnxruntime.providers.NNAPIFlags
 import android.content.Context
 import android.os.Bundle
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
-import java.util.EnumSet
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
@@ -38,7 +36,10 @@ object OrtAsr {
             .onFailure { out.line("列出 EP 裝置失敗：$it") }
     }
 
-    /** args：provider（cpu／xnnpack／nnapi／qnn-htp／qnn-gpu）、model、tokens、wav、threads。 */
+    /**
+     * args：provider（cpu／qnn-htp／qnn-gpu）、model、tokens、wav、threads、
+     * freeze（true = 先把 x_length／language／text_norm 改成常數，讓整張圖形狀固定；見 OnnxStatic）。
+     */
     fun run(context: Context, args: Bundle, out: Out) {
         if (!BuildConfig.WITH_ORT_QNN) {
             out.line("這個 APK 建置時關閉了 ONNX Runtime（QNN 版），略過")
@@ -49,6 +50,7 @@ object OrtAsr {
         val tokensFile = args.getString("tokens")!!
         val wav = args.getString("wav")!!
         val threads = args.getInt("threads", 4)
+        val freeze = args.getBoolean("freeze", false)
         for (f in listOf(model, tokensFile, wav)) if (!File(f).isFile) {
             out.line("找不到 $f（下載失敗或還沒下載）")
             return
@@ -63,10 +65,41 @@ object OrtAsr {
         val frames = lfr.size / 560
         out.line("前處理：%d 個 fbank 幀 → %d 個 LFR 幀（%.0f ms）".format(fbank.size / 80, frames, (System.nanoTime() - t0) / 1e6))
 
+        var modelPath = model
+        if (freeze) {
+            t0 = System.nanoTime()
+            val src = File(model)
+            val meta = runCatching { OnnxStatic.metadata(src) }.getOrElse {
+                out.line("讀模型 metadata 失敗：$it")
+                return
+            }
+            val consts = mapOf(
+                "x_length" to frames,
+                "language" to (meta["lang_ja"]?.toIntOrNull() ?: 0),
+                "text_norm" to (meta["with_itn"]?.toIntOrNull() ?: 14),
+            )
+            val dst = File(context.filesDir, "static/${src.nameWithoutExtension}-T$frames.onnx")
+            if (!dst.isFile) {
+                val removed = runCatching { OnnxStatic.freezeInputs(src, dst, consts) }.getOrElse {
+                    dst.delete()
+                    out.line("改寫模型失敗：$it")
+                    return
+                }
+                if (removed.isEmpty()) {
+                    out.line("模型裡沒有 x_length／language／text_norm 這些輸入，無法改寫")
+                    return
+                }
+                out.line("改寫成固定形狀的模型：${removed.joinToString()} 改成常數 $consts，輸入長度固定 $frames 幀（%.1f 秒）".format((System.nanoTime() - t0) / 1e9))
+            } else out.line("使用先前改寫好的固定形狀模型（輸入長度 $frames 幀）")
+            out.line("  （實際使用時要把語音補到固定長度，例如每段 10 秒，一種長度一個模型）")
+            modelPath = dst.path
+        }
+
         // 記錄等級 INFO：QNN 會在 logcat 寫出「多少個節點跑在 NPU 上」
         val env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO, "probe")
         val opts = OrtSession.SessionOptions()
         opts.setIntraOpNumThreads(threads)
+        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         opts.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO)
         // QNN 需要固定的輸入形狀
         opts.setSymbolicDimensionValue("N", 1)
@@ -74,8 +107,6 @@ object OrtAsr {
         val lib = Jobs.libDir(context)
         when (provider) {
             "cpu" -> {}
-            "xnnpack" -> opts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-            "nnapi" -> opts.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
             "qnn-htp" -> {
                 android.system.Os.setenv("ADSP_LIBRARY_PATH", Jobs.adspPath(context), true)
                 opts.addQnn(
@@ -95,7 +126,7 @@ object OrtAsr {
         }
         t0 = System.nanoTime()
         val session = try {
-            env.createSession(model, opts)
+            env.createSession(modelPath, opts)
         } catch (e: Throwable) {
             out.line("建立 session 失敗：${e.message ?: e}")
             Jobs.appendLogcat(out, LOG_FILTER, maxLines = 60)
@@ -131,7 +162,9 @@ object OrtAsr {
                     OnnxTensor.createTensor(env, IntBuffer.wrap(intArrayOf(frames)), longArrayOf(1)).use { xl ->
                         OnnxTensor.createTensor(env, IntBuffer.wrap(intArrayOf(lang)), longArrayOf(1)).use { l ->
                             OnnxTensor.createTensor(env, IntBuffer.wrap(intArrayOf(itn)), longArrayOf(1)).use { tn ->
-                                session.run(mapOf("x" to x, "x_length" to xl, "language" to l, "text_norm" to tn)).use { res ->
+                                val feed = mapOf("x" to x, "x_length" to xl, "language" to l, "text_norm" to tn)
+                                    .filterKeys { it in session.inputNames }
+                                session.run(feed).use { res ->
                                     val logits = res[0] as OnnxTensor
                                     text = ctcGreedy(logits, vocab)
                                 }

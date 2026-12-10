@@ -55,14 +55,20 @@ class ProbeService : Service() {
                 if (args.getBoolean(Jobs.A_TOP)) {
                     // 等子行程的畫面真的到最上層（最多 10 秒）
                     val until = System.currentTimeMillis() + 10_000
-                    while (!WorkerActivity.resumed && System.currentTimeMillis() < until) Thread.sleep(50)
+                    while (!WorkerActivity.visible && System.currentTimeMillis() < until) Thread.sleep(50)
                     Thread.sleep(300)
-                    out.line("執行位置：子行程畫面在最上層" + if (WorkerActivity.resumed) "" else "（!! 10 秒內畫面沒有出現在最上層，下面的數字可能不是 top-app）")
+                    WorkerActivity.leftScreen = false
+                    out.line("執行位置：子行程畫面在最上層" + if (WorkerActivity.visible) "" else "（!! 10 秒內畫面沒有出現在最上層，下面的數字可能不是 top-app）")
                     if (WorkerActivity.sustainedModeOn) out.line("持續效能模式（Window.setSustainedPerformanceMode）：已開啟")
                 } else {
                     out.line("執行位置：子行程只是被綁定的服務（主畫面在最上層）")
                 }
+                out.line("開始時：${SysInfo.batteryLine(applicationContext)}")
                 result = Jobs.run(applicationContext, job, args, out)
+                if (args.getBoolean(Jobs.A_TOP) && WorkerActivity.leftScreen) {
+                    out.line("!! 測試途中子行程的畫面離開過螢幕（被切走或鎖螢幕），那段時間不是 top-app，數字可能偏低")
+                    result.putBoolean(Jobs.R_LEFT_SCREEN, true)
+                }
             } catch (e: Throwable) {
                 // Kotlin／Java 的例外：記下來就好，不讓子行程閃退
                 out.line("!! 例外：${e.stackTraceToString().lines().take(15).joinToString("\n    ")}")

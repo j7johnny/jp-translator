@@ -132,8 +132,8 @@ android {
         applicationId = "tw.jptranslator.probe"
         minSdk = 33
         targetSdk = 35
-        versionCode = 2
-        versionName = "probe-0.2.0"
+        versionCode = 3
+        versionName = "probe-0.3.0"
 
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {

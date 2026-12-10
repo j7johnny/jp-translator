@@ -49,6 +49,8 @@ object Jobs {
     const val R_ALL_CORES = "allCores"
     const val R_OK = "ok"
     const val R_MODEL = "model"
+    const val R_MODEL_DIR = "modelDir"
+    const val R_LEFT_SCREEN = "leftScreen"
     const val R_TOKENIZER = "tokenizer"
     const val R_NAME = "name"
     const val R_CHIPSET = "chipset"
@@ -104,9 +106,10 @@ object Jobs {
             l.isNotBlank() && (!onlyProblems || l.startsWith("[W]") || l.startsWith("[E]") ||
                 (keyword != null && keyword.containsMatchIn(l)))
         }
-        if (lines.isEmpty()) return
+        val kept = squeeze(lines.filterNot { NOISE.containsMatchIn(it) })
+        if (kept.isEmpty()) return
         out.line("  llama.cpp 記錄：")
-        lines.takeLast(200).forEach { out.line("    $it") }
+        kept.takeLast(200).forEach { out.line("    $it") }
     }
 
     // ── 1. 系統資訊 ──────────────────────────────────────────
@@ -231,7 +234,8 @@ object Jobs {
         val pp = args.getInt("pp")
         val tg = args.getInt("tg")
         val adpf = args.getBoolean("adpf")
-        llamaInit(context, out, File(args.getString("partFile")!!))
+        val cpuLib = args.getString("cpuLib").orEmpty()
+        llamaInit(context, out, File(args.getString("partFile")!!), cpuLib)
         out.line("設定：$quant、執行緒 $threads、綁定 ${if (pin) "是" else "否"}、poll ${if (poll < 0) 50 else poll}，連續 $minutes 分鐘，" +
             "每一輪＝讀入提示 $pp + 生成 $tg tokens，中間不休息")
         val h = loadModel(out, path, gpu = false, pp, tg)
@@ -410,9 +414,35 @@ object Jobs {
     // ── 共用：這個行程的 logcat ──────────────────────────────────
 
     /** 讀這個子行程自己的 logcat（不需要權限：App 只看得到自己 UID 的記錄）。 */
+    /** 每次都會出現、沒有資訊量的記錄（v2 結果檔裡占了大半）。 */
+    val NOISE = Regex(
+        "llama_graph_n_input_tensors|CPU_Mapped model buffer size|ADPFLog|asus_leak_detect|Settings key|" +
+            "Uncaught exception thrown by finalizer|Waiting for a blocking GC|WaitForGcToComplete|" +
+            "BinderInternal|Daemons\\$|Settings\\$|ActivityThread\\$6|java\\.lang\\.Thread\\.run",
+    )
+
+    /** 連續重複的記錄（去掉時間和 pid 後內容一樣）只留一行，後面註明重複幾次。 */
+    fun squeeze(lines: List<String>): List<String> {
+        val out = mutableListOf<String>()
+        var prevKey: String? = null
+        var dup = 0
+        fun key(l: String) = l.replace(Regex("^\\d\\d-\\d\\d [\\d:.]+ "), "").replace(Regex("\\(\\s*\\d+\\)"), "").trim()
+        for (l in lines) {
+            val k = key(l)
+            if (k == prevKey) { dup++; continue }
+            if (dup > 0) out += "      （上一行又重複 $dup 次）"
+            dup = 0
+            prevKey = k
+            out += l
+        }
+        if (dup > 0) out += "      （上一行又重複 $dup 次）"
+        return out
+    }
+
     fun appendLogcat(out: Out, filter: Regex? = null, maxLines: Int = 80, exclude: Regex? = null) {
-        val lines = ownLogcat(Process.myPid())
+        val lines = squeeze(ownLogcat(Process.myPid())
             .filter { (filter == null || filter.containsMatchIn(it)) && (exclude == null || !exclude.containsMatchIn(it)) }
+            .filterNot { NOISE.containsMatchIn(it) })
             .map { if (it.length > 400) it.take(400) + "…" else it }
         out.line("  logcat（這個子行程，${if (filter != null) "篩選相關的、" else ""}最後 $maxLines 行）：")
         if (lines.isEmpty()) out.line("    （沒有）")

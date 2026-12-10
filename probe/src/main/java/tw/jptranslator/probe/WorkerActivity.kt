@@ -22,8 +22,10 @@ class WorkerActivity : Activity() {
         const val EXTRA_SUSTAINED = "sustainedPerformanceMode"
         const val STOP_FILE = "stop-request"
 
-        @Volatile var resumed = false
+        @Volatile var visible = false
             private set
+        /** 測試途中這個畫面曾經離開畫面（被切走、鎖螢幕）：那段時間不是 top-app，數字要打折看。 */
+        @Volatile var leftScreen = false
         @Volatile var sustainedModeOn = false
             private set
 
@@ -86,14 +88,15 @@ class WorkerActivity : Activity() {
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
-    override fun onResume() {
-        super.onResume()
-        resumed = true
+    override fun onStart() {
+        super.onStart()
+        visible = true
     }
 
-    override fun onPause() {
-        resumed = false
-        super.onPause()
+    override fun onStop() {
+        visible = false
+        if (!isFinishing) leftScreen = true
+        super.onStop()
     }
 
     override fun onDestroy() {

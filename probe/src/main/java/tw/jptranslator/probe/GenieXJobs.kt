@@ -119,6 +119,10 @@ object GenieXJobs {
                 return@runBlocking
             }
             val wanted = args.getString("name")
+            if (wanted != null && models.none { it.name == wanted }) {
+                out.line("AI Hub 上沒有給 $chipset 的 $wanted（可選：${models.joinToString { it.name }}）")
+                return@runBlocking
+            }
             val pick = models.firstOrNull { it.name == wanted }
                 ?: PREFERRED.firstNotNullOfOrNull { re -> models.firstOrNull { re.containsMatchIn(it.name) } }
                 ?: models.first()
@@ -161,6 +165,7 @@ object GenieXJobs {
             }
             out.line("模型路徑：${paths.model_path}（資料夾 ${paths.model_dir}），tokenizer：${paths.tokenizer_path}，執行環境 ${paths.runtime_id}")
             result.putString(Jobs.R_MODEL, paths.model_path)
+            result.putString(Jobs.R_MODEL_DIR, paths.model_dir)
             result.putString(Jobs.R_TOKENIZER, paths.tokenizer_path)
             result.putString(Jobs.R_NAME, pick.name)
         }
@@ -186,22 +191,39 @@ object GenieXJobs {
         val minutes = args.getInt("minutes", 0)
         if (!initSdk(context, out)) return
         out.line("執行環境 $runtime，裝置 $device，模型 $model，CPU 執行緒 $threads，power_mode ${power ?: "（預設）"}")
-        val config = ModelConfig(
+        // v2：qairt 外掛不接受 n_ctx、n_gpu_layers（「Parameter not supported by this plugin」），
+        // 這兩個要留 0（預設）。內容長度是 AI Hub 編譯時就固定的。
+        val attempts: List<Triple<String, String, ModelConfig>> = if (runtime == "qairt") {
+            val dir = args.getString("modelDir")
+            listOfNotNull(
+                Triple("只給執行緒數", model, ModelConfig(nThreads = threads, nThreadsBatch = threads, power_mode = power ?: "")),
+                Triple("全部用預設值", model, ModelConfig()),
+                dir?.let { Triple("全部用預設值、改給模型資料夾", it, ModelConfig()) },
+            )
+        } else listOf(Triple("", model, ModelConfig(
             nCtx = 2048, nThreads = threads, nThreadsBatch = threads, nBatch = 512, nUBatch = 512, nSeqMax = 1,
             nGpuLayers = if (device == "cpu") 0 else 999, power_mode = power ?: "",
-        )
+        )))
         runBlocking {
-            val t0 = System.nanoTime()
-            val built = LlmWrapper.builder()
-                .llmCreateInput(LlmCreateInput(model, tokenizer, config, runtime, device))
-                .dispatcher(Dispatchers.IO)
-                .build()
-            val llm = built.getOrElse {
-                out.line("建立失敗：${it.message ?: it}")
+            var created: LlmWrapper? = null
+            for ((what, path, config) in attempts) {
+                val t0 = System.nanoTime()
+                val built = LlmWrapper.builder()
+                    .llmCreateInput(LlmCreateInput(path, tokenizer, config, runtime, device))
+                    .dispatcher(Dispatchers.IO)
+                    .build()
+                val label = if (what.isEmpty()) "" else "（$what）"
+                created = built.getOrElse {
+                    out.line("建立失敗$label：${it.message ?: it}")
+                    null
+                } ?: continue
+                out.line("載入$label：%.1f 秒".format((System.nanoTime() - t0) / 1e9))
+                break
+            }
+            val llm = created ?: run {
                 Jobs.appendLogcat(out, LOG_FILTER, maxLines = 120)
                 return@runBlocking
             }
-            out.line("載入：%.1f 秒".format((System.nanoTime() - t0) / 1e9))
             val prompt = if (runtime == "llama_cpp") qwenPrompt(INSTRUCTION + SOURCE_JA) else {
                 runCatching {
                     llm.applyChatTemplate(arrayOf(ChatMessage(role = "user", content = INSTRUCTION + SOURCE_JA)), tools = "", enableThinking = false)
