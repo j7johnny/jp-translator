@@ -125,7 +125,18 @@ class LogicTest {
             val grade = m.speed.substringBefore('・')
             val detail = m.speed.substringAfter('・')
             // 等級和數字要對得上（門檻寫在 ModelCatalog 的註解裡）
-            val expected = if (m.kind == ModelKind.ASR) {
+            val expected = if (m.kind == ModelKind.OCR) {
+                // 內建的 ML Kit 只能在 Android 上跑，沒有電腦上的數字：只要求寫明是哪裡看到的時間
+                val sec = Regex("^一張畫面約 ([\\d.]+) 秒$").find(detail)?.groupValues?.get(1)?.toDouble()
+                assertTrue("${m.id} 速度寫法：${m.speed}", sec != null || (m.bundled && "一張畫面" in detail && "實機" in detail))
+                when {
+                    sec == null -> grade
+                    sec <= 0.2 -> "很快"
+                    sec <= 0.5 -> "快"
+                    sec <= 1.0 -> "中等"
+                    else -> "慢"
+                }
+            } else if (m.kind == ModelKind.ASR) {
                 val sec = Regex("^10 秒語音約 ([\\d.]+) 秒$").find(detail)?.groupValues?.get(1)?.toDouble()
                 assertTrue("${m.id} 速度寫法：${m.speed}", sec != null)
                 when {
@@ -204,10 +215,20 @@ class LogicTest {
         val ids = ModelCatalog.builtIn.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
         for (m in ModelCatalog.builtIn) {
+            if (m.kind == ModelKind.OCR) {
+                // 文字辨識：內建的沒有檔案；要下載的固定在 Hugging Face 的某一個版本（模型和字表要同一版）
+                assertTrue(m.id, m.bundled || m.files.all { it.size > 0 && Regex("^https://huggingface\\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/.+").matches(it.url) })
+                continue
+            }
             assertTrue(m.id, m.files.isNotEmpty() && m.files.all { it.size > 0 && it.url.endsWith(it.path) })
             if (m.kind == ModelKind.ASR) assertTrue(m.id, m.asrArch != null)
         }
         assertEquals(1, ModelCatalog.llm.count { it.recommended })
+        // 內建的文字辨識一定在，而且是設定的預設值
+        assertEquals(ModelCatalog.OCR_BUILT_IN, ModelCatalog.ocr.single { it.bundled }.id)
+        assertEquals(ModelCatalog.OCR_BUILT_IN, tw.jptranslator.core.Settings().ocrModelId)
+        val pp = ModelCatalog.ocr.single { !it.bundled }
+        assertEquals(setOf(ModelCatalog.OCR_DET, ModelCatalog.OCR_REC, ModelCatalog.OCR_KEYS), pp.files.map { it.path }.toSet())
     }
 
     @Test

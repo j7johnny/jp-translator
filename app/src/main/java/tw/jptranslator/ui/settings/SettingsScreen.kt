@@ -223,7 +223,8 @@ private val LICENSES = """
     • ONNX Runtime（MIT License）
     • Silero VAD（MIT License）
     • OpenCC（Apache License 2.0）— 簡繁與台灣用語轉換字典
-    • Google ML Kit Text Recognition — 離線文字辨識
+    • Google ML Kit Text Recognition — 離線文字辨識（內建）
+    • PP-OCRv6（Apache License 2.0，百度 PaddlePaddle／PaddleOCR）— 離線文字辨識（另外下載）
     • Anthropic Java SDK（MIT License）— Claude 雲端備援
     • OkHttp（Apache License 2.0）— 其他雲端 AI（Gemini、OpenAI…）
     • Kotlin、Jetpack Compose、CameraX（Apache License 2.0）

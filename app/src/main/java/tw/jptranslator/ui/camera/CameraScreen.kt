@@ -145,12 +145,13 @@ private fun cameraState(ui: CameraUi, holdMode: Boolean): Pair<StateKind, String
         }
         holdMode -> StateKind.IDLE to "對準文字，按住下方按鈕翻譯"
         else -> {
-            val total = ui.liveBlocks.count { it.translatable }
-            val done = ui.liveBlocks.count { it.translatable && it.text in ui.translations }
+            // 只看到一次、還沒確認的字不算進去（晃動時認錯的字下一張就不見了，算進去數字會一直跳）
+            val done = ui.liveItems.count { it.translation(ui.translations) != null }
+            val total = ui.liveItems.count { it.stable || it.translation(ui.translations) != null }
             when {
-                total == 0 -> StateKind.LIVE to "即時翻譯中・對準招牌或菜單"
-                // 即時模式一次最多翻 10 段（大的先翻）
-                done < minOf(total, 10) -> StateKind.BUSY to "翻譯中 $done/$total"
+                ui.liveItems.isEmpty() -> StateKind.LIVE to "即時翻譯中・對準招牌或菜單"
+                total == 0 -> StateKind.BUSY to "辨識文字中…"
+                done < total -> StateKind.BUSY to "翻譯中 $done/$total"
                 else -> StateKind.DONE to "已翻譯 $done 段"
             }
         }
@@ -396,7 +397,8 @@ private fun LiveCamera(vm: CameraViewModel, ui: CameraUi, holdMode: Boolean) {
         if (holdMode) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                delay(800)
+                // 沒有字或剛看到新的字時最密；正在翻、已經翻好時放慢，把 CPU 讓給翻譯
+                delay(vm.liveIntervalMs())
                 val frame = runCatching { previewView.bitmap }.getOrNull()
                 if (frame != null) vm.processLiveFrame(frame)
             }
@@ -405,8 +407,10 @@ private fun LiveCamera(vm: CameraViewModel, ui: CameraUi, holdMode: Boolean) {
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-        val overlays = remember(ui.liveBlocks, ui.translations) {
-            ui.liveBlocks.mapNotNull { b -> ui.translations[b.text]?.let { Overlay(b.box, it) } }
+        val overlays = remember(ui.liveItems, ui.translations) {
+            ui.liveItems.mapNotNull { item ->
+                item.translation(ui.translations)?.let { Overlay(Rect(item.box.left, item.box.top, item.box.right, item.box.bottom), it) }
+            }
         }
         OverlayLayer(overlays, scale = 1f, offsetX = 0f, offsetY = 0f)
         IconButton(

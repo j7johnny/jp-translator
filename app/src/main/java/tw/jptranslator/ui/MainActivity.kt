@@ -247,6 +247,7 @@ internal fun AppRoot(
         AppNav(
             openModels = { settingsPage = SettingsPage.TRANSLATE_MODELS; go(Tab.SETTINGS) },
             openSpeechModels = { settingsPage = SettingsPage.SPEECH_MODELS; go(Tab.SETTINGS) },
+            openOcrModels = { settingsPage = SettingsPage.OCR_MODELS; go(Tab.SETTINGS) },
             openSettings = { settingsPage = SettingsPage.GENERAL; go(Tab.SETTINGS) },
         )
     }

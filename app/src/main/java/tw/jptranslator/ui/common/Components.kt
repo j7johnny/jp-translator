@@ -106,6 +106,8 @@ class AppNav(
     val openModels: () -> Unit = {},
     /** 語音辨識模型的下載與管理 */
     val openSpeechModels: () -> Unit = {},
+    /** 文字辨識引擎（相機、螢幕翻譯用）的選擇與下載 */
+    val openOcrModels: () -> Unit = {},
     /** 一般設定（雲端 AI 的金鑰等） */
     val openSettings: () -> Unit = {},
 )

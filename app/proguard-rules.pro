@@ -8,6 +8,9 @@
 -keep class * implements tw.jptranslator.engine.llm.LlamaNative$RunCallback { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 
+# ── 文字辨識（PP-OCR）的 ONNX Runtime JNI ─────────────────────
+-keep class tw.jptranslator.engine.ocr.OrtNative { *; }
+
 # ── Anthropic Java SDK（用 Jackson 反射序列化）──────────────────
 -keep class com.anthropic.** { *; }
 -keep class com.fasterxml.jackson.** { *; }

@@ -28,8 +28,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.3.1"
+        versionCode = 9
+        versionName = "1.4.0"
 
         ndk {
             // ROG Phone 9（Snapdragon 8 Elite）只需要 64 位元 ARM
@@ -131,6 +131,13 @@ kotlin {
 tasks.withType<Test>().configureEach {
     inputs.files(fileTree("src/main/jniLibs"), rootProject.file("scripts/fetch-native-deps.sh"))
         .withPropertyName("nativeLibs")
+    // 文字辨識（PP-OCR）的實機模型測試（選用）：-PocrLab=<資料夾>，裡面放模型、電腦版的 JNI 函式庫和測試影像。
+    // 沒給就只跑不需要模型的測試。
+    providers.gradleProperty("ocrLab").orNull?.let {
+        systemProperty("ocrLab", it)
+        jvmArgs("-Xcheck:jni")
+        testLogging.showStandardStreams = true
+    }
     if (visualCheck) {
         systemProperty("roborazzi.test.record", "true")
         // 要畫哪一種介面風格（WAFU、STATION、HUD、MAGAZINE），沒指定就是和風

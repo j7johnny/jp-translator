@@ -57,17 +57,19 @@ import tw.jptranslator.App
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager.Companion.formatBytes
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
+import tw.jptranslator.ui.common.NoticeCard
 import tw.jptranslator.ui.common.Pill
 import tw.jptranslator.ui.theme.styleShape
 import tw.jptranslator.ui.theme.InkRule
 import tw.jptranslator.ui.theme.Seal
 import tw.jptranslator.ui.theme.paper
 
-/** 模型管理。[kind]：這一頁列出翻譯模型還是語音辨識模型。 */
+/** 模型管理。[kind]：這一頁列出翻譯模型、語音辨識模型還是文字辨識引擎。 */
 @Composable
 fun ModelsScreen(kind: ModelKind) {
     val context = LocalContext.current
@@ -77,6 +79,8 @@ fun ModelsScreen(kind: ModelKind) {
     val states by g.models.states.collectAsState()
     val settings by g.settings.state.collectAsState()
     val llmStatus by g.llm.status.collectAsState()
+    val ocrError by g.ocr.paddleError.collectAsState()
+    val ocrTiming by g.ocr.lastTiming.collectAsState()
     var importProgress by remember { mutableStateOf<Float?>(null) }
     var confirmDelete by remember { mutableStateOf<ModelSpec?>(null) }
     val free = remember(states) { g.models.freeBytes() }
@@ -111,16 +115,22 @@ fun ModelsScreen(kind: ModelKind) {
     ) {
         item {
             Text(
-                (if (kind == ModelKind.LLM) "選一個當本地翻譯引擎，可以下載多個隨時切換。" else "日文、中文可以分別指定要用哪個模型。") +
+                when (kind) {
+                    ModelKind.LLM -> "選一個當本地翻譯引擎，可以下載多個隨時切換。"
+                    ModelKind.ASR -> "日文、中文可以分別指定要用哪個模型。"
+                    ModelKind.OCR -> "相機和螢幕翻譯用哪一套引擎找出畫面上的字。看漫畫、遊戲這類直排的字建議改用 PP-OCRv6。"
+                } +
                     "下載後完全離線可用。手機剩餘空間：${formatBytes(free)}\n" +
-                    (
-                        if (kind == ModelKind.LLM) {
+                    when (kind) {
+                        ModelKind.LLM ->
                             "「速度」是在開發用的電腦（4 核心）上，用同一組 16 句旅遊對話、一句一句翻量出來的，用來互相比較；" +
                                 "這支手機上的實際速度可以到「一般設定 → 測速」量。"
-                        } else {
+                        ModelKind.ASR ->
                             "「速度」是在開發用的電腦（4 核心）上，用同一批錄音量出來的，用來互相比較，不是這支手機上的數字。"
-                        }
-                        ),
+                        ModelKind.OCR ->
+                            "PP-OCRv6 的「速度」是在開發用的電腦（4 核心）上量的，不是這支手機上的數字；" +
+                                "手機上實際花的時間，用相機或螢幕翻譯辨識一次之後會顯示在這一頁。"
+                    },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -190,6 +200,51 @@ fun ModelsScreen(kind: ModelKind) {
                     }
                 }
             }
+        } else if (kind == ModelKind.OCR) {
+            // 設定選的模型還沒下載（或這次出錯）時，實際用的是內建的
+            val activeOcr = models.firstOrNull {
+                it.kind == ModelKind.OCR && it.id == settings.ocrModelId && states[it.id] == InstallState.Installed && ocrError == null
+            }?.id ?: ModelCatalog.OCR_BUILT_IN
+            ocrError?.let { reason ->
+                item {
+                    NoticeCard(
+                        "原因：$reason",
+                        title = "PP-OCR 這次不能用，已經改用內建的 ML Kit",
+                        actionLabel = "再試一次",
+                        onAction = { g.ocr.retryPaddle() },
+                    )
+                }
+            }
+            ocrTiming?.let { t ->
+                item {
+                    val detail = if (t.detMs > 0 || t.recMs > 0) "（找字 ${seconds(t.detMs)}、讀字 ${seconds(t.recMs)}，${t.lines} 行）" else ""
+                    Text(
+                        "這支手機最近一次辨識：${t.engine}，${seconds(t.totalMs)}$detail",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            }
+            items(models.filter { it.kind == ModelKind.OCR }, key = { it.id }) { spec ->
+                ModelCard(
+                    spec = spec,
+                    state = states[spec.id] ?: InstallState.NotInstalled,
+                    inUse = spec.id == activeOcr,
+                    selectedContent = {
+                        if (spec.id == activeOcr) {
+                            SelectedBadge("使用中")
+                        } else {
+                            OutlinedButton(onClick = {
+                                g.ocr.retryPaddle()
+                                g.settings.update { it.copy(ocrModelId = spec.id) }
+                            }) { Text("改用這個") }
+                        }
+                    },
+                    onDownload = { g.models.download(spec) },
+                    onCancel = { g.models.cancel(spec.id) },
+                    onDelete = { confirmDelete = spec },
+                )
+            }
         } else {
             items(models.filter { it.kind == ModelKind.ASR }, key = { it.id }) { spec ->
                 ModelCard(
@@ -216,8 +271,13 @@ fun ModelsScreen(kind: ModelKind) {
         }
         item {
             Text(
-                "模型都從 Hugging Face 下載；「發布」寫的是原始模型的發布者，語音模型由 k2-fsa sherpa-onnx 專案轉檔。" +
-                    "各模型依其授權條款使用，清單在「一般設定 → 關於」。",
+                (
+                    if (kind == ModelKind.OCR) {
+                        "PP-OCRv6 從 Hugging Face 下載（PaddlePaddle 官方發布的 ONNX 檔）；ML Kit 內建在 App 裡。"
+                    } else {
+                        "模型都從 Hugging Face 下載；「發布」寫的是原始模型的發布者，語音模型由 k2-fsa sherpa-onnx 專案轉檔。"
+                    }
+                    ) + "各模型依其授權條款使用，清單在「一般設定 → 關於」。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.outline,
             )
@@ -235,10 +295,17 @@ fun ModelsScreen(kind: ModelKind) {
                     scope.launch {
                         // 先刪檔案再卸載：反過來的話，排隊中的翻譯會在刪除之前又把它載回來。
                         // 已經載入的模型在卸載之前還能照常用（檔案的內容要等沒人用了才真的消失）。
-                        val wasCurrent = spec.kind != ModelKind.ASR && spec.id == currentLlm?.id
+                        val wasCurrent = spec.kind == ModelKind.LLM && spec.id == currentLlm?.id
                         g.models.delete(spec)
-                        if (spec.kind == ModelKind.ASR) g.asr.releaseAll()
-                        else if (wasCurrent) g.llm.unload()
+                        when (spec.kind) {
+                            ModelKind.ASR -> g.asr.releaseAll()
+                            ModelKind.LLM -> if (wasCurrent) g.llm.unload()
+                            ModelKind.OCR -> {
+                                // 刪掉的是正在用的：改回內建的，並把它佔的記憶體放掉
+                                g.settings.update { if (it.ocrModelId == spec.id) it.copy(ocrModelId = ModelCatalog.OCR_BUILT_IN) else it }
+                                g.ocr.release()
+                            }
+                        }
                     }
                 }) { Text("刪除") }
             },
@@ -246,6 +313,9 @@ fun ModelsScreen(kind: ModelKind) {
         )
     }
 }
+
+/** 1234 → 「1.2 秒」 */
+private fun seconds(ms: Long): String = "${ms / 1000}.${(ms % 1000) / 100} 秒"
 
 @Composable
 private fun SelectedBadge(text: String) {
@@ -279,7 +349,7 @@ private fun ModelCard(
             if (spec.recommended) Seal("推薦", tilt = -5f, style = MaterialTheme.typography.labelMedium)
         }
         Text(
-            "${formatBytes(spec.totalBytes)}・" + spec.languagesLabel,
+            (if (spec.bundled) "內建，不用下載" else formatBytes(spec.totalBytes)) + "・" + spec.languagesLabel,
             style = MaterialTheme.typography.labelMedium,
             color = scheme.outline,
         )
@@ -321,7 +391,8 @@ private fun ModelCard(
             }
             InstallState.Installed -> Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) { selectedContent() }
-                IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "刪除", tint = scheme.onSurfaceVariant) }
+                // 內建的沒有檔案可以刪
+                if (!spec.bundled) IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "刪除", tint = scheme.onSurfaceVariant) }
             }
         }
     }

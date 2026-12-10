@@ -371,6 +371,21 @@ class VisualCheckTest(private val dark: Boolean) {
         shot("5-settings-general") { SettingsTab(SettingsPage.GENERAL) {} }
     }
 
+    /** 文字辨識引擎：PP-OCRv6 已下載並選用。 */
+    @Test
+    fun settingsOcr() {
+        fakeModels("hy-mt3-1.8b", "sensevoice", "pp-ocrv6-small")
+        g.settings.update { it.copy(ocrModelId = "pp-ocrv6-small") }
+        shot("5-settings-ocr") { SettingsTab(SettingsPage.OCR_MODELS) {} }
+    }
+
+    /** 文字辨識引擎：還沒下載 PP-OCRv6，用內建的。 */
+    @Test
+    fun settingsOcrBuiltIn() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("5-settings-ocr-builtin") { SettingsTab(SettingsPage.OCR_MODELS) {} }
+    }
+
     @Test
     fun engineSheet() {
         fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")

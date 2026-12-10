@@ -53,6 +53,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import tw.jptranslator.App
+import tw.jptranslator.ui.common.LocalAppNav
+import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.ui.common.OutlinedButton
 import tw.jptranslator.service.QuickTiles
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.service.ScreenTranslateService
@@ -242,6 +245,27 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                     { on -> App.graph.settings.update { it.copy(mergeVertical = on) } },
                     body = "看漫畫時把同一個對話框的每一欄接成一句再翻。合併錯了可以關掉。",
                 )
+                // 用哪一套引擎找出畫面上的字（相機分頁也是同一套）
+                val states by App.graph.models.states.collectAsState()
+                val ocrError by App.graph.ocr.paddleError.collectAsState()
+                val ocrName = remember(settings.ocrModelId, states, ocrError) { App.graph.ocr.activeName() }
+                val nav = LocalAppNav.current
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("文字辨識引擎：$ocrName", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (settings.ocrModelId == ModelCatalog.OCR_BUILT_IN) {
+                                "直排的漫畫、遊戲文字讀得亂的話，可以換成 PP-OCRv6（要下載 30 MB）。"
+                            } else {
+                                "直排文字比較準；覺得慢或有問題可以換回內建的 ML Kit。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = nav.openOcrModels) { Text("更換") }
+                }
             }
 
             SpeedPanel(showSpeed, { showSpeed = !showSpeed }, running)
@@ -281,10 +305,14 @@ internal fun SpeedPanel(open: Boolean, onToggle: () -> Unit, running: Boolean) {
     val settings by g.settings.state.collectAsState()
     val timing by ScreenTranslateBus.timing.collectAsState()
     val perf by g.llm.perf.collectAsState()
+    val ocrTiming by g.ocr.lastTiming.collectAsState()
     val lines = buildList {
         if (timing.ocrMs > 0) {
             add("看一次畫面" to "${timing.lookMs} 毫秒")
-            add("文字辨識" to "${timing.ocrMs} 毫秒（${timing.blocks} 塊文字）")
+            val engine = ocrTiming?.let { t ->
+                if (t.detMs > 0 || t.recMs > 0) "・${t.engine}：找字 ${t.detMs}、讀字 ${t.recMs} 毫秒" else "・${t.engine}"
+            }.orEmpty()
+            add("文字辨識" to "${timing.ocrMs} 毫秒（${timing.blocks} 塊文字$engine）")
         }
         if (timing.translated > 0) {
             add("翻譯" to "第一句 ${seconds(timing.firstMs)}，${timing.translated} 句共 ${seconds(timing.totalMs)}")

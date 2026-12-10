@@ -3,7 +3,7 @@ package tw.jptranslator.models
 import kotlinx.serialization.Serializable
 import tw.jptranslator.core.Lang
 
-enum class ModelKind { ASR, LLM }
+enum class ModelKind { ASR, LLM, OCR }
 
 /** 語音辨識模型的架構（決定 sherpa-onnx 的設定方式）。 */
 enum class AsrArch { SENSE_VOICE, QWEN3_ASR, TRANSDUCER, MOONSHINE, NEMO_CTC, FIRE_RED_CTC, FIRE_RED_AED, WHISPER, COHERE_TRANSCRIBE }
@@ -52,7 +52,8 @@ data class ModelSpec(
     val released: String = "",
     /**
      * 速度，在開發用的電腦（x86、4 核心）上實測，用來互相比較：
-     * 翻譯模型是同一組 16 句旅遊對話「一句要幾秒」，語音模型是「10 秒的語音要辨識幾秒」。
+     * 翻譯模型是同一組 16 句旅遊對話「一句要幾秒」，語音模型是「10 秒的語音要辨識幾秒」，
+     * 文字辨識是「一張畫面要幾秒」。
      */
     val speed: String = "",
     val languages: Set<Lang> = setOf(Lang.JA, Lang.ZH),
@@ -68,6 +69,9 @@ data class ModelSpec(
     val custom: Boolean = false,
 ) {
     val totalBytes: Long get() = files.sumOf { it.size }
+
+    /** 內建在 App 裡、不用下載也不能刪的（例如 ML Kit 文字辨識）。 */
+    val bundled: Boolean get() = files.isEmpty() && !custom
 
     /** 位置不夠的地方用的短名稱（去掉後面括號裡的說明）。 */
     val shortName: String get() = shortModelName(name)
@@ -97,6 +101,9 @@ object ModelCatalog {
      *           很快 ≤0.3、快 ≤0.6、中等 ≤2、慢 >2。
      *     翻譯：同一組 16 句旅遊對話（日翻中 10 句、中翻日 6 句），寫「中位數（最短～最長）」。
      *           很快 ≤0.4、快 ≤0.9、中等 ≤1.5、偏慢 ≤2、慢 >2。
+     *     文字辨識：同一張手機拍螢幕上漫畫的畫面（1080×1290，二十幾行字），偵測加辨識要幾秒。
+     *           很快 ≤0.2、快 ≤0.5、中等 ≤1、慢 >1。只能在 Android 上跑的（ML Kit）沒辦法在電腦上量，
+     *           改寫手機上看到的時間，並註明來源。
      *   description：能做什麼、適合什麼 → 實測看到的優缺點 → 要注意的事（授權、大小、限制）。
      *     只寫實際測到的結果；換模型檔或改提示格式之後要重新測、重新寫。
      */
@@ -456,7 +463,53 @@ object ModelCatalog {
         ),
     )
 
-    val builtIn: List<ModelSpec> = asr + llm
+    // ── 文字辨識（相機、螢幕翻譯）────────────────────────────────
+
+    /** 內建的文字辨識（ML Kit）的 id，也是設定的預設值。 */
+    const val OCR_BUILT_IN = "mlkit"
+
+    /** PP-OCR 模型資料夾裡的檔名：偵測模型、辨識模型、辨識模型的設定（裡面有字表）。 */
+    const val OCR_DET = "det.onnx"
+    const val OCR_REC = "rec.onnx"
+    const val OCR_KEYS = "rec.yml"
+
+    /** Hugging Face 上固定在某一個版本的檔案（模型和字表要是同一版，不能跟著 main 變）。 */
+    private fun pinned(repo: String, commit: String, remote: String, local: String, size: Long) =
+        ModelFile(local, "https://huggingface.co/$repo/resolve/$commit/$remote", size)
+
+    val ocr: List<ModelSpec> = listOf(
+        ModelSpec(
+            id = OCR_BUILT_IN,
+            kind = ModelKind.OCR,
+            name = "Google ML Kit（內建）",
+            publisher = "美國 Google",
+            released = "2022 年 8 月",
+            speed = "快・手機上一張畫面不到 0.5 秒（從實機錄影估計，沒辦法在電腦上量）",
+            description = "內建在 App 裡，不用下載，適合招牌、菜單、網頁這類橫排的字。" +
+                "實測在 ROG Phone 9 上對著螢幕拍漫畫：按下去不到半秒就辨識完，但直排的對話框常把相鄰的幾欄橫著讀" +
+                "（「各々が／学生として／自覚を持ち」讀成「をとが」「持し」），翻出來是亂的；同一句的兩欄有時也沒合在一起。",
+            files = emptyList(),
+        ),
+        ModelSpec(
+            id = "pp-ocrv6-small",
+            kind = ModelKind.OCR,
+            name = "PP-OCRv6 small（直排漫畫比較準）",
+            publisher = "中國 百度 PaddlePaddle",
+            released = "2026 年 6 月",
+            speed = "中等・一張畫面約 0.7 秒",
+            description = "先把每一行（直排是每一欄）框出來再一行一行讀，適合漫畫、遊戲、小說這類直排的字，橫排也能讀。" +
+                "實測用同一段實機錄影的畫面：ML Kit 讀錯的那幾個對話框每一欄都讀對，連續幾張畫面的結果也一致" +
+                "（即時模式比較不會跳來跳去）；偵測時把畫面縮小一半仍然讀得到。比 ML Kit 慢，手機上的速度和耗電還沒有實測；" +
+                "載入或執行失敗時會自動改回 ML Kit。授權是 Apache-2.0。",
+            files = listOf(
+                pinned("PaddlePaddle/PP-OCRv6_small_det_onnx", "28fe5895c24fd108c19eb3e8479f4ab385fbfc62", "inference.onnx", OCR_DET, 9_880_512),
+                pinned("PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.onnx", OCR_REC, 21_159_378),
+                pinned("PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.yml", OCR_KEYS, 150_579),
+            ),
+        ),
+    )
+
+    val builtIn: List<ModelSpec> = asr + llm + ocr
 
     /**
      * 設定裡選的模型不在（沒選過、或已經刪掉）時改用哪一個：照這個順序找第一個已下載的。
@@ -474,6 +527,8 @@ object ModelCatalog {
         "fire-red-asr2-ctc", "whisper-large-v3-turbo",
         // 1.3.0 新增
         "x-asr-zh-en", "fire-red-asr2-aed", "cohere-transcribe",
+        // 文字辨識：內建的永遠在，排第一
+        OCR_BUILT_IN, "pp-ocrv6-small",
     )
 
     /** 備用順位，數字小的先用；不在清單裡的（自己匯入的模型）排最後。 */

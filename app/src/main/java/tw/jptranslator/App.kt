@@ -72,7 +72,7 @@ class AppGraph(val app: Application) {
     val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
     val asr = AsrEngine(models, settings, openCC, CloudAsr())
     val speech = SpeechPipeline(app.assets, asr)
-    val ocr = OcrEngine()
+    val ocr = OcrEngine(models, settings)
     val speaker = Speaker(app, settings)
 
     private val warmedUp = AtomicBoolean(false)

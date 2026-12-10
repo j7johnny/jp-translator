@@ -37,6 +37,7 @@ import tw.jptranslator.App
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
@@ -64,6 +65,8 @@ internal fun EngineSheetContent(onDismiss: () -> Unit) {
     val installed = remember(models, states) { models.filter { states[it.id] == InstallState.Installed } }
     val llms = installed.filter { it.kind == ModelKind.LLM }
     val asrs = installed.filter { it.kind == ModelKind.ASR }
+    val ocrs = installed.filter { it.kind == ModelKind.OCR }
+    val ocrError by g.ocr.paddleError.collectAsState()
     val currentLlm = remember(settings, states) { g.translator.localModel() }
     val currentJa = remember(settings, states) { g.asr.modelFor(Lang.JA) }
     val currentZh = remember(settings, states) { g.asr.modelFor(Lang.ZH) }
@@ -139,6 +142,26 @@ internal fun EngineSheetContent(onDismiss: () -> Unit) {
             }
             AsrRow("中文", asrs.filter { Lang.ZH in it.languages }, currentZh?.id) { id ->
                 g.settings.update { it.copy(asrZhModelId = id) }
+            }
+        }
+
+        Spacer(Modifier.size(2.dp))
+        GroupLabel("文字辨識引擎（相機、螢幕）")
+        // 設定選的引擎還沒下載、或這次出錯時，實際用的是內建的
+        val activeOcr = ocrs.firstOrNull { it.id == settings.ocrModelId && ocrError == null }?.id ?: ModelCatalog.OCR_BUILT_IN
+        AsrRow("引擎", ocrs, activeOcr) { id ->
+            g.ocr.retryPaddle()
+            g.settings.update { it.copy(ocrModelId = id) }
+        }
+        if (ocrs.size < 2) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "直排的漫畫、遊戲文字可以改用 PP-OCRv6（要下載 30 MB）",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = { onDismiss(); nav.openOcrModels() }) { Text("去下載") }
             }
         }
     }

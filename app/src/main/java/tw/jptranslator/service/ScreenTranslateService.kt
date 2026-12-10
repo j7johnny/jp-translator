@@ -30,7 +30,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -421,7 +420,7 @@ class ScreenTranslateService : LifecycleService() {
         val height = frame.height
         val t1 = SystemClock.elapsedRealtime()
         val blocks = try {
-            g.ocr.recognize(InputImage.fromBitmap(frame, 0), source, g.settings.current.mergeVertical)
+            g.ocr.recognize(frame, source, g.settings.current.mergeVertical)
         } catch (e: CancellationException) {
             // 辨識途中被取消：ML Kit 可能還在讀這張圖，不回收，交給 GC
             throw e
@@ -495,7 +494,7 @@ class ScreenTranslateService : LifecycleService() {
             try {
                 val blocks = withContext(Dispatchers.Default) {
                     try {
-                        g.ocr.recognize(InputImage.fromBitmap(forOcr, 0), source, g.settings.current.mergeVertical).also { forOcr.recycle() }
+                        g.ocr.recognize(forOcr, source, g.settings.current.mergeVertical).also { forOcr.recycle() }
                     } catch (e: CancellationException) {
                         // 辨識途中放開了按鈕：ML Kit 可能還在讀這張圖，不回收，交給 GC
                         throw e

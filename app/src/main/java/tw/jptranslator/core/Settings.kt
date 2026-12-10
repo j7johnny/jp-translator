@@ -84,6 +84,8 @@ data class Settings(
     val holdToTranslate: Boolean = false,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
+    /** 相機與螢幕翻譯用哪一套文字辨識（模型清單的 id）；預設是內建的 ML Kit。 */
+    val ocrModelId: String = "mlkit",
 
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val style: AppStyle = AppStyle.WAFU,
@@ -183,6 +185,7 @@ class SettingsStore(context: Context) {
             subtitleTileAdded = prefs.getBoolean("subtitleTileAdded", d.subtitleTileAdded),
             holdToTranslate = prefs.getBoolean("holdToTranslate", d.holdToTranslate),
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
+            ocrModelId = prefs.getString("ocrModelId", d.ocrModelId)!!,
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
             style = prefs.getString("style", null)
@@ -226,6 +229,7 @@ class SettingsStore(context: Context) {
             .putBoolean("subtitleTileAdded", s.subtitleTileAdded)
             .putBoolean("holdToTranslate", s.holdToTranslate)
             .putBoolean("mergeVertical", s.mergeVertical)
+            .putString("ocrModelId", s.ocrModelId)
             .putString("themeMode", s.themeMode.name)
             .putString("style", s.style.name)
             .putString("lastTab", s.lastTab)

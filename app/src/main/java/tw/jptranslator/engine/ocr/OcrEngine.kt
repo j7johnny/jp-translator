@@ -1,20 +1,47 @@
 package tw.jptranslator.engine.ocr
 
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.util.Log
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.NativeGuard
+import tw.jptranslator.core.SettingsStore
+import tw.jptranslator.engine.ocr.paddle.OcrLine
+import tw.jptranslator.engine.ocr.paddle.OcrModel
+import tw.jptranslator.engine.ocr.paddle.OrtModel
+import tw.jptranslator.engine.ocr.paddle.PaddleKeys
+import tw.jptranslator.engine.ocr.paddle.PaddleOcr
+import tw.jptranslator.engine.ocr.paddle.Pixels
 import tw.jptranslator.engine.vision.Box
+import tw.jptranslator.engine.vision.LooseLine
 import tw.jptranslator.engine.vision.TextGroup
 import tw.jptranslator.engine.vision.TextLayout
 import tw.jptranslator.engine.vision.TextLine
+import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelManager
+import tw.jptranslator.models.ModelSpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** 照片裡的一塊文字。座標是送進辨識的影像上的像素座標（已考慮旋轉）。 */
 data class OcrBlock(
@@ -25,22 +52,85 @@ data class OcrBlock(
     val translatable: Boolean,
 )
 
+/** 最近一次文字辨識花的時間，給「慢在哪裡」的顯示用。 */
+data class OcrTiming(val engine: String, val totalMs: Long, val detMs: Long = 0, val recMs: Long = 0, val lines: Int = 0)
+
 /**
- * 離線文字辨識（Google ML Kit，模型已內建在 App 裡，不需要網路）。
- * 日文模型也認得漢字與英數，在日本幾乎都用它；把中文翻成日文時才用中文模型。
+ * 離線文字辨識。有兩套引擎，在「設定 → 文字辨識」選：
+ * - Google ML Kit：內建在 App 裡，很快，橫排的字很準；直排的漫畫對話框常把相鄰的欄橫著讀。
+ * - PP-OCRv6：要另外下載，一欄一欄框出來再讀，直排準很多。
+ *
+ * PP-OCRv6 載入或執行失敗時，這次開 App 就改回 ML Kit（原因放在 [paddleError]），不會讓翻譯整個停擺。
  */
-class OcrEngine {
+class OcrEngine(private val models: ModelManager, private val settings: SettingsStore) {
 
     private val japanese by lazy { TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build()) }
     private val chinese by lazy { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) }
 
+    private class Loaded(val specId: String, val det: OcrModel, val rec: OcrModel, val ocr: PaddleOcr)
+
+    private val paddleLock = Mutex()
+    private var paddle: Loaded? = null
+
+    private val _paddleError = MutableStateFlow<String?>(null)
+
+    /** PP-OCR 這次開 App 不能用的原因；null 是正常（或還沒用過）。 */
+    val paddleError: StateFlow<String?> = _paddleError.asStateFlow()
+
+    private val _lastTiming = MutableStateFlow<OcrTiming?>(null)
+    val lastTiming: StateFlow<OcrTiming?> = _lastTiming.asStateFlow()
+
+    init {
+        // 上次是在 PP-OCR 的原生程式裡被關掉的：這次先改回內建的，避免一用相機就又閃退
+        if (NativeGuard.interrupted.any { OCR_STEP in it } && settings.current.ocrModelId != ModelCatalog.OCR_BUILT_IN) {
+            Log.w(TAG, "上次在文字辨識時被關閉，改回內建的 ML Kit")
+            settings.update { it.copy(ocrModelId = ModelCatalog.OCR_BUILT_IN) }
+            _paddleError.value = "上次使用時 App 意外關閉，已改回內建的 ML Kit"
+        }
+    }
+
+    /** 目前會用的 PP-OCR 模型；設定選的是內建、模型沒下載、或這次已經失敗過，就是 null。 */
+    private fun paddleSpec(): ModelSpec? {
+        if (_paddleError.value != null) return null
+        return models.spec(settings.current.ocrModelId)
+            ?.takeIf { it.kind == ModelKind.OCR && it.files.isNotEmpty() && models.isInstalled(it) }
+    }
+
+    /** 目前實際會用哪一套引擎（顯示用）。 */
+    fun activeName(): String = paddleSpec()?.shortName ?: ModelCatalog.ocr.first().shortName
+
+    /** 使用者重新選了引擎：之前的失敗紀錄清掉，再給它一次機會。 */
+    fun retryPaddle() {
+        _paddleError.value = null
+    }
+
     /**
+     * 辨識 [bitmap] 上的文字。
      * [mergeVertical]：把直排文字（漫畫對話框）緊鄰的欄合併成一塊再翻譯；只對日文有意義。
      */
-    suspend fun recognize(image: InputImage, source: Lang, mergeVertical: Boolean = true): List<OcrBlock> {
+    suspend fun recognize(bitmap: Bitmap, source: Lang, mergeVertical: Boolean = true): List<OcrBlock> {
+        val merge = mergeVertical && source == Lang.JA
+        paddleSpec()?.let { spec ->
+            // 先把像素複製出來：之後呼叫端回收這張圖也沒關係。這一步出錯（圖已經被回收）不是引擎的問題，照常往外丟
+            val pixels = toPixels(bitmap)
+            try {
+                return recognizePaddle(spec, pixels, merge)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // 包含 Error（找不到原生函式庫、記憶體不足）：記下原因，這次改用內建的
+                Log.e(TAG, "PP-OCR 失敗，改用 ML Kit", t)
+                _paddleError.value = t.message ?: t.javaClass.simpleName
+                // 等其他正在進行的辨識結束再放掉模型（release 會排隊）
+                release()
+            }
+        }
+        val start = System.nanoTime()
         val client = if (source == Lang.ZH) chinese else japanese
-        val result = client.process(image).await()
-        return toBlocks(result, mergeVertical && source == Lang.JA)
+        val result = client.process(InputImage.fromBitmap(bitmap, 0)).await()
+        val blocks = toBlocks(result, merge)
+        _lastTiming.value = OcrTiming(ModelCatalog.ocr.first().shortName, (System.nanoTime() - start) / 1_000_000, lines = blocks.size)
+        return blocks
     }
 
     private fun toBlocks(text: Text, mergeVertical: Boolean): List<OcrBlock> {
@@ -52,18 +142,106 @@ class OcrEngine {
             }
             if (lines.isEmpty()) null else TextGroup(lines)
         }
-        return TextLayout.arrange(groups, mergeVertical).map { group ->
-            val joined = joinLines(group.lines.map { it.text })
-            OcrBlock(
-                text = joined,
-                box = group.box.let { Rect(it.left, it.top, it.right, it.bottom) },
-                lineBoxes = group.lines.map { Rect(it.box.left, it.box.top, it.box.right, it.box.bottom) },
-                translatable = CJK.containsMatchIn(joined) || joined.count { it.isLetter() } >= 3,
-            )
+        return TextLayout.arrange(groups, mergeVertical).map(::toBlock)
+    }
+
+    // ── PP-OCR ──────────────────────────────────────────────────
+
+    private suspend fun recognizePaddle(spec: ModelSpec, pixels: Pixels, merge: Boolean): List<OcrBlock> =
+        paddleLock.withLock {
+            withContext(Dispatchers.Default) {
+                val start = System.nanoTime()
+                val loaded = ensurePaddle(spec)
+                val lines = NativeGuard.step(OCR_SLOT, "$OCR_STEP（${spec.shortName}）") { loaded.ocr.recognize(pixels) }
+                val loose = lines.map { it.toLoose(pixels.width, pixels.height) }.filter { !it.box.isEmpty }
+                val blocks = TextLayout.arrangeLoose(loose, merge).map(::toBlock)
+                val t = loaded.ocr.lastTiming
+                _lastTiming.value = OcrTiming(spec.shortName, (System.nanoTime() - start) / 1_000_000, t?.detMs ?: 0, t?.recMs ?: 0, lines.size)
+                blocks
+            }
+        }
+
+    private fun ensurePaddle(spec: ModelSpec): Loaded {
+        paddle?.let { if (it.specId == spec.id) return it }
+        releasePaddle()
+        return NativeGuard.step(OCR_SLOT, "載入${OCR_STEP}模型（${spec.shortName}）") {
+            OrtNative.load()
+            val keys = PaddleKeys.parse(models.fileOf(spec, spec.files.first { it.path == ModelCatalog.OCR_KEYS }).readText())
+            check(keys.size > 1000) { "字表讀不到（${keys.size} 個字）" }
+            val det = OrtModel(models.fileOf(spec, spec.files.first { it.path == ModelCatalog.OCR_DET }).path, THREADS)
+            val rec = try {
+                OrtModel(models.fileOf(spec, spec.files.first { it.path == ModelCatalog.OCR_REC }).path, THREADS)
+            } catch (t: Throwable) {
+                det.close()
+                throw t
+            }
+            Loaded(spec.id, det, rec, PaddleOcr(det, rec, keys)).also {
+                paddle = it
+                Log.i(TAG, "已載入 ${spec.shortName}（ONNX Runtime ${OrtNative.nativeVersion()}，字表 ${keys.size} 字）")
+            }
         }
     }
 
+    private fun releasePaddle() {
+        paddle?.let {
+            runCatching { it.det.close() }
+            runCatching { it.rec.close() }
+        }
+        paddle = null
+    }
+
+    /** 釋放 PP-OCR 佔的記憶體（模型被刪掉、或改用內建的時候）。 */
+    suspend fun release() = paddleLock.withLock { releasePaddle() }
+
+    private fun toPixels(bitmap: Bitmap): Pixels {
+        // 硬體點陣圖讀不到像素，先複製一份
+        val soft = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        try {
+            val px = IntArray(soft.width * soft.height)
+            soft.getPixels(px, 0, soft.width, 0, 0, soft.width, soft.height)
+            return Pixels(soft.width, soft.height, px)
+        } finally {
+            if (soft !== bitmap) soft.recycle()
+        }
+    }
+
+    private fun toBlock(group: TextGroup): OcrBlock {
+        val joined = joinLines(group.lines.map { it.text })
+        return OcrBlock(
+            text = joined,
+            box = group.box.let { Rect(it.left, it.top, it.right, it.bottom) },
+            lineBoxes = group.lines.map { Rect(it.box.left, it.box.top, it.box.right, it.box.bottom) },
+            translatable = CJK.containsMatchIn(joined) || joined.count { it.isLetter() } >= 3,
+        )
+    }
+
     companion object {
+        private const val TAG = "OcrEngine"
+
+        /** PP-OCR 的一行 → 版面整理用的格式（外框取整數、記下字的大小和走向）。 */
+        fun OcrLine.toLoose(imageWidth: Int, imageHeight: Int): LooseLine {
+            val b = box
+            // 上邊（左上 → 右上）的方向就是這一行的走向
+            val dx = b.xs[1] - b.xs[0]
+            val dy = b.ys[1] - b.ys[0]
+            val len = hypot(dx, dy)
+            return LooseLine(
+                text,
+                Box(b.left.toInt(), b.top.toInt(), b.right.roundToInt(), b.bottom.roundToInt()).clip(imageWidth, imageHeight),
+                vertical,
+                max(1, min(b.width, b.height).roundToInt()),
+                if (len > 0.5f) dx / len else 1f,
+                if (len > 0.5f) dy / len else 0f,
+            )
+        }
+        private const val OCR_SLOT = "ocr"
+
+        /** 寫進「正在執行的原生步驟」的名稱；下次開 App 用它認出上次是不是當在這裡。 */
+        private const val OCR_STEP = "文字辨識"
+
+        /** PP-OCR 用幾條執行緒。翻譯模型同時也在跑，開太多會互搶。 */
+        private const val THREADS = 4
+
         private val CJK = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}]")
 
         /** 日文、中文換行不用加空白；英文才要。 */

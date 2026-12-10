@@ -7,7 +7,6 @@ import android.net.Uri
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +26,9 @@ import tw.jptranslator.engine.cloud.SignResult
 import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.engine.ocr.OcrBlock
 import tw.jptranslator.engine.translate.BlockTranslator
+import tw.jptranslator.engine.vision.Box
+import tw.jptranslator.engine.vision.LiveTextTracker
+import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.engine.translate.Purpose
 import tw.jptranslator.service.ScreenTranslateBus
 import java.io.ByteArrayOutputStream
@@ -44,7 +46,8 @@ data class CameraUi(
     val frozen: Bitmap? = null,
     /** 「按住翻譯」模式下正按著按鈕：畫面暫停中，放開就回到即時畫面 */
     val holding: Boolean = false,
-    val liveBlocks: List<OcrBlock> = emptyList(),
+    /** 即時模式：畫面上追蹤中的每一塊字（位置會跟著畫面更新）。 */
+    val liveItems: List<LiveTextTracker.Item> = emptyList(),
     val frozenBlocks: List<OcrBlock> = emptyList(),
     val translations: Map<String, String> = emptyMap(),
     val analyzing: Boolean = false,
@@ -72,7 +75,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     ) { text, from ->
         g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCache = true).text
     }
-    private var previousTexts: Set<String> = emptySet()
+    /** 即時模式：把前後幾張畫面辨識到的字對起來（辨識結果稍微不同也當成同一塊）。 */
+    private val tracker = LiveTextTracker()
     @Volatile private var liveBusy = false
     private var cloudJob: Job? = null
     private var analyzeJob: Job? = null
@@ -98,8 +102,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         blocks.setSource(lang)
         // 螢幕翻譯（另一個服務）也跟著換方向
         ScreenTranslateBus.source.value = lang
-        previousTexts = emptySet()
-        _ui.update { it.copy(source = lang, translations = emptyMap(), liveBlocks = emptyList(), cloud = null) }
+        tracker.reset()
+        _ui.update { it.copy(source = lang, translations = emptyMap(), liveItems = emptyList(), cloud = null) }
         _ui.value.frozen?.let { analyzeFrozen(it) }
     }
 
@@ -111,10 +115,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private fun onHoldModeChanged() {
         if (_ui.value.holding) unfreeze()
         // 換模式：把即時模式貼在畫面上的譯文清掉
-        previousTexts = emptySet()
+        tracker.reset()
         if (_ui.value.frozen == null) blocks.want(emptyList())
-        _ui.update { it.copy(liveBlocks = emptyList()) }
+        _ui.update { it.copy(liveItems = emptyList()) }
     }
+
+    /** 即時模式：隔多久再取下一張畫面（辨識本身的時間另計）。 */
+    fun liveIntervalMs(): Long = _ui.value.let { LiveTextTracker.nextIntervalMs(it.liveItems, it.translations) }
 
     /** 即時模式：處理一張預覽畫面（座標與預覽畫面相同）。忙碌時直接丟掉這張。 */
     fun processLiveFrame(frame: Bitmap) {
@@ -125,14 +132,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         liveBusy = true
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val found = g.ocr.recognize(InputImage.fromBitmap(frame, 0), _ui.value.source, g.settings.current.mergeVertical)
+                val found = g.ocr.recognize(frame, _ui.value.source, g.settings.current.mergeVertical)
                 if (_ui.value.frozen != null || g.settings.current.holdToTranslate) return@launch
-                // 連續兩張都看到一樣的文字才翻譯，避免鏡頭晃動時一直翻到辨識錯的字
-                val texts = found.map { it.text }.toSet()
-                val stable = found.filter { it.translatable && it.text in previousTexts }
-                previousTexts = texts
-                blocks.want(stable.sortedByDescending { it.box.width() * it.box.height() }.take(10).map { it.text })
-                _ui.update { it.copy(liveBlocks = found) }
+                // 連續兩張都看到（位置差不多、文字大部分相同）才翻譯，避免鏡頭晃動時一直翻到辨識錯的字
+                tracker.update(
+                    found.filter { it.translatable }
+                        .map { ScreenText(Box(it.box.left, it.box.top, it.box.right, it.box.bottom), it.text) },
+                )
+                blocks.want(tracker.wanted(blocks.translations.value, blocks.failedTexts))
+                val items = tracker.items()
+                _ui.update { it.copy(liveItems = items) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -148,7 +157,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // 舊照片不手動 recycle：辨識或雲端精翻可能還在用它，交給 GC 回收
         cloudJob?.cancel()
         _ui.update {
-            it.copy(frozen = bitmap, holding = false, frozenBlocks = emptyList(), liveBlocks = emptyList(), cloud = null)
+            it.copy(frozen = bitmap, holding = false, frozenBlocks = emptyList(), liveItems = emptyList(), cloud = null)
         }
         analyzeFrozen(bitmap)
     }
@@ -158,7 +167,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (bitmap == null || _ui.value.frozen != null) return
         cloudJob?.cancel()
         _ui.update {
-            it.copy(frozen = bitmap, holding = true, frozenBlocks = emptyList(), liveBlocks = emptyList(), cloud = null)
+            it.copy(frozen = bitmap, holding = true, frozenBlocks = emptyList(), liveItems = emptyList(), cloud = null)
         }
         analyzeFrozen(bitmap)
     }
@@ -173,7 +182,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         analyzeJob?.cancel()
         analyzeJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                val found = g.ocr.recognize(InputImage.fromBitmap(bitmap, 0), _ui.value.source, g.settings.current.mergeVertical)
+                val found = g.ocr.recognize(bitmap, _ui.value.source, g.settings.current.mergeVertical)
                 // 由上而下、由左而右排好，清單比較好讀
                 val sorted = found.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
                 _ui.update {
@@ -225,7 +234,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(frozen = null, holding = false, frozenBlocks = emptyList(), analyzing = false, cloud = null, cloudBusy = false)
         }
         blocks.want(emptyList())
-        previousTexts = emptySet()
+        tracker.reset()
     }
 
     /** 把照片送給雲端 AI：一次完成辨識、翻譯與補充說明（菜單、告示特別好用）。 */

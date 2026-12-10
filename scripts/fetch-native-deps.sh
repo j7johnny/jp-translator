@@ -4,6 +4,7 @@
 #   2. sherpa-onnx 預編譯 Android 函式庫（本地語音辨識 / VAD）
 #   3. silero VAD 模型（約 1.8 MB，打包進 APK）
 #   4. OpenCC 簡繁轉換字典（台灣正體 s2twp，打包進 APK）
+#   5. ONNX Runtime 的標頭檔（文字辨識 PP-OCR 的 JNI 用；函式庫本身用 sherpa-onnx 帶的那一份）
 #
 # 用法：在 android/ 目錄執行  ./scripts/fetch-native-deps.sh
 # 已存在的項目會跳過；加 --force 重新下載。
@@ -21,6 +22,11 @@ OPENCC_TAG="ver.1.4.2"
 SHERPA_VERSION="2.0.3"
 SHERPA_GIT_SHA="38016c6e"
 SHERPA_SHA256="2a30b222abae6d5cf544df4a1c27944279449c25dbb9c755097189cb45db1df0"
+
+# ONNX Runtime：只需要標頭檔，版本要和 sherpa-onnx 帶的 libonnxruntime.so 相同。
+# 升級 sherpa-onnx 之後用 `strings libonnxruntime.so | grep VERS_` 看版本，這裡一起改。
+ORT_VERSION="1.28.2"
+ORT_SHA256="d7209b8751b27b862b0c76332c2e20e203396edb5dab700ecf4bb485cf147415"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 THIRD_PARTY="$ROOT/third_party"
@@ -86,6 +92,30 @@ if [[ "$FORCE" == "--force" || ! -f "$APP/assets/opencc/STPhrases.txt" ]]; then
   rm -rf "$TMP"
 else
   echo "✓ OpenCC 字典已存在"
+fi
+
+# ── 5. ONNX Runtime 標頭檔（MIT）──────────────────────────────
+ORT_DIR="$THIRD_PARTY/onnxruntime"
+if [[ "$FORCE" == "--force" || "$(cat "$ORT_DIR/VERSION_NUMBER" 2>/dev/null)" != "$ORT_VERSION" ]]; then
+  echo "▶ 下載 ONNX Runtime $ORT_VERSION 的標頭檔"
+  TMP="$(mktemp -d)"
+  curl -fL --retry 3 -o "$TMP/ort.tgz" \
+    "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+  if ! echo "$ORT_SHA256  $TMP/ort.tgz" | sha256sum -c --quiet -; then
+    echo "✗ ONNX Runtime 檔案的 SHA-256 不符；不使用。" >&2
+    rm -rf "$TMP"; exit 1
+  fi
+  rm -rf "$ORT_DIR"; mkdir -p "$ORT_DIR"
+  tar -xzf "$TMP/ort.tgz" -C "$TMP"
+  cp -r "$TMP/onnxruntime-linux-x64-${ORT_VERSION}/include" "$ORT_DIR/include"
+  cp "$TMP/onnxruntime-linux-x64-${ORT_VERSION}/LICENSE" "$TMP/onnxruntime-linux-x64-${ORT_VERSION}/VERSION_NUMBER" "$ORT_DIR/"
+  rm -rf "$TMP"
+else
+  echo "✓ ONNX Runtime $ORT_VERSION 標頭檔已存在"
+fi
+# 標頭檔和 APK 裡的函式庫要是同一版
+if ! LC_ALL=C grep -qa "VERS_${ORT_VERSION}" "$APP/jniLibs/arm64-v8a/libonnxruntime.so"; then
+  echo "✗ jniLibs 裡的 libonnxruntime.so 不是 $ORT_VERSION；請把 ORT_VERSION 改成和它相同的版本。" >&2; exit 1
 fi
 
 echo "完成。接著可以執行 ./gradlew assembleDebug"

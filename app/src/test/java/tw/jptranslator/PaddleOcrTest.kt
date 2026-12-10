@@ -1,0 +1,333 @@
+package tw.jptranslator
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import tw.jptranslator.engine.ocr.OrtNative
+import tw.jptranslator.engine.ocr.paddle.Ctc
+import tw.jptranslator.engine.ocr.paddle.DbBoxes
+import tw.jptranslator.engine.ocr.paddle.ImageOps
+import tw.jptranslator.engine.ocr.paddle.OcrLine
+import tw.jptranslator.engine.ocr.paddle.OrtModel
+import tw.jptranslator.engine.ocr.paddle.PaddleKeys
+import tw.jptranslator.engine.ocr.paddle.PaddleOcr
+import tw.jptranslator.engine.ocr.paddle.Pixels
+import tw.jptranslator.engine.ocr.paddle.TextBox
+import tw.jptranslator.engine.ocr.OcrEngine
+import tw.jptranslator.engine.vision.Box
+import tw.jptranslator.engine.vision.LooseLine
+import tw.jptranslator.engine.vision.TextLayout
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * PP-OCR 文字辨識流程的測試。前半不需要模型；最後一個要用 -PocrLab=<資料夾> 才會跑，資料夾裡要有：
+ *
+ *   native/libocr-jni.so                          電腦版的 JNI：
+ *       g++ -std=c++17 -O2 -fPIC -shared -I$JAVA_HOME/include -I$JAVA_HOME/include/linux -I<ORT>/include \
+ *           app/src/main/cpp/ocr_jni.cpp -o libocr-jni.so -L<ORT>/lib -lonnxruntime -Wl,-rpath,<ORT>/lib
+ *       （<ORT> 是解開的 onnxruntime-linux-x64-1.28.2.tgz）
+ *   models/PP-OCRv6_small_det_onnx/inference.onnx   從 Hugging Face 的 PaddlePaddle/PP-OCRv6_small_det_onnx 下載
+ *   models/PP-OCRv6_small_rec_onnx/inference.onnx   同上（_rec_onnx）
+ *   models/PP-OCRv6_small_rec_onnx/inference.yml
+ *   models/PP-OCRv6_small_rec_onnx/keys.txt         用 PyYAML 讀 inference.yml 的 character_dict，一行一個字（核對用）
+ *   frames/（任意）.jpg                              要辨識的影像，結果會印出來。
+ *       檔名以 clean 開頭的，會檢查有沒有讀到開發時用的那一頁漫畫上的字（那幾張影像是使用者的錄影，沒有放進版本庫）。
+ */
+class PaddleOcrTest {
+
+    // ── 偵測的後處理 ─────────────────────────────────────────────
+
+    private fun map(w: Int, h: Int, inside: (x: Float, y: Float) -> Boolean) =
+        FloatArray(w * h) { i -> if (inside(i % w + 0.5f, i / w + 0.5f)) 0.9f else 0.02f }
+
+    @Test
+    fun findsUprightBoxAndGrowsItBack() {
+        // 機率圖上一塊 60×12 的橫條（模型學的是縮小一圈的範圍）
+        val prob = map(160, 80) { x, y -> x in 40f..100f && y in 30f..42f }
+        val boxes = DbBoxes.find(prob, 160, 80, 2f, 2f, 320, 160, unclip = 1.6f)
+        assertEquals(1, boxes.size)
+        val b = boxes[0]
+        // 往外放大：每邊多出 面積×1.6÷周長 = 60×12×1.6÷144 = 8，再乘上座標倍率 2
+        assertEquals((40 - 8) * 2f, b.left, 3f)
+        assertEquals((100 + 8) * 2f, b.right, 3f)
+        assertEquals((30 - 8) * 2f, b.top, 3f)
+        assertEquals((42 + 8) * 2f, b.bottom, 3f)
+        assertTrue("橫的框：寬大於高", b.width > b.height * 2)
+        assertTrue(b.score > 0.8f)
+    }
+
+    @Test
+    fun findsTiltedBoxWithoutInflatingIt() {
+        // 斜 20 度的長條：外框要跟著斜，寬高不能因為歪了就變大很多
+        val a = Math.toRadians(20.0)
+        val ux = cos(a).toFloat()
+        val uy = sin(a).toFloat()
+        val prob = map(200, 160) { x, y ->
+            val dx = x - 100
+            val dy = y - 80
+            abs(dx * ux + dy * uy) <= 50 && abs(-dx * uy + dy * ux) <= 8
+        }
+        val boxes = DbBoxes.find(prob, 200, 160, 1f, 1f, 200, 160, unclip = 0f)
+        assertEquals(1, boxes.size)
+        assertEquals(100f, boxes[0].width, 4f)
+        assertEquals(16f, boxes[0].height, 4f)
+    }
+
+    @Test
+    fun separatesNeighbouringColumnsAndDropsWeakOnes() {
+        val prob = FloatArray(120 * 100) { 0.02f }
+        fun fill(x0: Int, x1: Int, y0: Int, y1: Int, v: Float) {
+            for (y in y0 until y1) for (x in x0 until x1) prob[y * 120 + x] = v
+        }
+        fill(20, 28, 10, 80, 0.9f) // 第一欄
+        fill(34, 42, 10, 60, 0.9f) // 第二欄（隔 6 個點）
+        fill(70, 110, 40, 48, 0.32f) // 很淡的一條：平均機率不到門檻
+        fill(5, 7, 90, 92, 0.9f) // 太小，不算文字
+        val boxes = DbBoxes.find(prob, 120, 100, 1f, 1f, 120, 100, unclip = 0f).sortedBy { it.left }
+        assertEquals(2, boxes.size)
+        assertTrue(boxes.all { it.height > it.width * 3 })
+        assertEquals(20f, boxes[0].left, 1.5f)
+        assertEquals(34f, boxes[1].left, 1.5f)
+    }
+
+    // ── 辨識的解碼 ───────────────────────────────────────────────
+
+    @Test
+    fun ctcCollapsesRepeatsAndSkipsBlanks() {
+        val keys = listOf("日", "本", "語")
+        // 位置：0 是空白符號，1～3 是字，4 是空格
+        val steps = intArrayOf(1, 1, 0, 2, 0, 0, 2, 4, 3, 3)
+        val pairs = FloatArray(steps.size * 2) { if (it % 2 == 0) steps[it / 2].toFloat() else 0.8f }
+        val (text, confidence) = Ctc.decode(pairs, 0, steps.size, keys)
+        assertEquals("日本本 語", text)
+        assertEquals(0.8f, confidence, 1e-4f)
+        assertEquals("" to 0f, Ctc.decode(FloatArray(8), 0, 4, keys))
+    }
+
+    @Test
+    fun detSizeKeepsAspectAndUsesMultiplesOf32() {
+        assertEquals(1088 to 1280, PaddleOcr.detSize(1080, 1290, 1600))
+        // 手機的螢幕截圖：較長邊縮到 1600 左右
+        val (w, h) = PaddleOcr.detSize(1080, 2400, 1600)
+        assertEquals(0, w % 32)
+        assertEquals(0, h % 32)
+        assertEquals(1600, h)
+        assertEquals(720f, w.toFloat(), 32f)
+        // 小圖不放大
+        assertEquals(320 to 224, PaddleOcr.detSize(320, 230, 1600))
+    }
+
+    // ── 裁切與轉向 ───────────────────────────────────────────────
+
+    @Test
+    fun verticalCropIsRotatedSoTopBecomesLeft() {
+        // 一張由上到下從紅變藍的直條：轉正之後應該是由左到右從紅變藍
+        val w = 40
+        val h = 200
+        val img = Pixels(w, h, IntArray(w * h) { i ->
+            val t = (i / w) * 255 / (h - 1)
+            (0xFF shl 24) or ((255 - t) shl 16) or t
+        })
+        val box = TextBox(floatArrayOf(0f, w.toFloat(), w.toFloat(), 0f), floatArrayOf(0f, 0f, h.toFloat(), h.toFloat()), 1f)
+        val outW = 240
+        val out = FloatArray(3 * 48 * outW)
+        ImageOps.cropNormalized(img, box, vertical = true, w = outW, h = 48, fullWidth = outW, out = out, offset = 0)
+        val plane = 48 * outW
+        fun blue(x: Int, y: Int) = out[y * outW + x] // 第一面是藍
+        fun red(x: Int, y: Int) = out[2 * plane + y * outW + x]
+        assertTrue("左邊（原本的上面）是紅的", red(2, 24) > 0.8f && blue(2, 24) < -0.8f)
+        assertTrue("右邊（原本的下面）是藍的", blue(outW - 3, 24) > 0.8f && red(outW - 3, 24) < -0.8f)
+        // 同一欄從上到下顏色一樣（原本同一列的顏色相同）
+        assertEquals(red(100, 2), red(100, 45), 0.02f)
+    }
+
+    @Test
+    fun horizontalCropPadsTheRightSideWithZero() {
+        val img = Pixels(100, 20, IntArray(2000) { 0xFFFFFFFF.toInt() })
+        val box = TextBox(floatArrayOf(0f, 100f, 100f, 0f), floatArrayOf(0f, 0f, 20f, 20f), 1f)
+        val out = FloatArray(3 * 48 * 320)
+        ImageOps.cropNormalized(img, box, vertical = false, w = 240, h = 48, fullWidth = 320, out = out, offset = 0)
+        assertEquals(1f, out[10 * 320 + 100], 1e-3f)
+        assertEquals(0f, out[10 * 320 + 300], 0f)
+    }
+
+    // ── 字表 ────────────────────────────────────────────────────
+
+    @Test
+    fun readsCharacterListFromModelConfig() {
+        val yaml = """
+            Global:
+              model_name: PP-OCRv6_small_rec
+            PostProcess:
+              name: CTCLabelDecode
+              character_dict:
+              - '!'
+              - '"'
+              - ${"$"}
+              - ''${"''"}
+              - ':'
+              - \
+              - A
+              - 日
+              - ${'\u3000'}
+              - 🛁
+        """.trimIndent() + "\n"
+        // 全形空白也是字表裡的一個字，不能被當成空白吃掉
+        assertEquals(listOf("!", "\"", "$", "'", ":", "\\", "A", "日", "\u3000", "🛁"), PaddleKeys.parse(yaml))
+        assertEquals(emptyList<String>(), PaddleKeys.parse("Global:\n  model_name: x\n"))
+    }
+
+    // ── 版面：一行一行的結果分成段落 ─────────────────────────────────
+
+    private fun v(text: String, l: Int, t: Int, r: Int, b: Int) = LooseLine(text, Box(l, t, r, b), true, r - l)
+    private fun h(text: String, l: Int, t: Int, r: Int, b: Int) = LooseLine(text, Box(l, t, r, b), false, b - t)
+
+    /** 實機錄影那一頁漫畫，PP-OCRv6 實際讀到的框（座標照抄）。 */
+    private val mangaPage = listOf(
+        h("污污漫畫[絵師たか]付き合った翌日、黒髪巨乳の生徒会長が教師にメス堕ち寝取られ～純愛崩壊", 86, 144, 947, 180),
+        h("NTR~[DL版]", 88, 177, 211, 208),
+        v("生徒諸君", 734, 343, 802, 563),
+        v("学生として", 495, 409, 545, 588),
+        v("自覚を持ち", 457, 410, 502, 586),
+        v("各々が", 539, 411, 587, 522),
+        v("励みながら…", 178, 499, 213, 666),
+        v("勉学に", 208, 499, 242, 583),
+        h("體育館", 738, 698, 856, 743),
+        v("生徒会長", 449, 844, 483, 948),
+        v("話なげ～", 420, 844, 455, 947),
+        v("精神を育み…", 935, 897, 977, 1054),
+        v("健全な", 969, 899, 1006, 979),
+        v("真面目かよ", 219, 926, 254, 1048),
+    )
+
+    private fun texts(lines: List<LooseLine>, merge: Boolean = true) =
+        TextLayout.arrangeLoose(lines, merge).map { g -> OcrEngine.joinLines(g.lines.map { it.text }) }
+
+    @Test
+    fun mangaColumnsBecomeOneSentencePerBubble() {
+        val out = texts(mangaPage)
+        for (want in listOf(
+            "各々が学生として自覚を持ち", "勉学に励みながら…", "生徒会長話なげ～", "健全な精神を育み…",
+            "生徒諸君", "真面目かよ", "體育館",
+        )) {
+            assertTrue("應該有「$want」：$out", want in out)
+        }
+        // 標題折成兩行：合成一段
+        assertTrue(out.toString(), out.any { it.startsWith("污污漫畫") && it.endsWith("NTR~[DL版]") })
+        assertEquals(8, out.size)
+        // 關掉合併：一行一塊
+        assertEquals(mangaPage.size, texts(mangaPage, merge = false).size)
+    }
+
+    @Test
+    fun furiganaBesideAColumnIsDropped() {
+        val lines = listOf(
+            v("勉学に励む", 100, 100, 140, 300),
+            // 右邊貼著一小欄假名（「べんがく」）
+            v("べんがく", 142, 104, 158, 190),
+            // 另一個對話框裡同樣大小的假名，不是讀音
+            v("そうだね", 400, 100, 440, 260),
+        )
+        assertEquals(listOf("勉学に励む", "そうだね"), texts(lines))
+        // 橫排：上面的小字是讀音
+        val horizontal = listOf(h("東京特許許可局", 100, 100, 380, 140), h("とうきょう", 104, 80, 200, 98))
+        assertEquals(listOf("東京特許許可局"), texts(horizontal))
+    }
+
+    @Test
+    fun onlyLinesThatBelongTogetherAreJoined() {
+        // 左右並排的兩塊（選單的兩欄）不是同一段
+        assertEquals(2, texts(listOf(h("ラーメン", 40, 100, 200, 140), h("800円", 320, 100, 420, 140))).size)
+        // 上下隔很遠
+        assertEquals(2, texts(listOf(h("営業時間", 40, 100, 200, 140), h("年中無休", 40, 220, 200, 260))).size)
+        // 字的大小差很多（標題和內文）
+        assertEquals(2, texts(listOf(h("本日のおすすめ", 40, 100, 400, 170), h("季節の野菜天ぷら", 40, 176, 240, 204))).size)
+        // 一句話折成兩行
+        assertEquals(listOf("この先工事中のため通行できません"), texts(listOf(h("この先工事中のため", 40, 100, 330, 140), h("通行できません", 40, 142, 270, 182))))
+        // 置中的兩行（招牌）
+        assertEquals(1, texts(listOf(h("ご自由に", 140, 100, 300, 140), h("お持ち帰りください", 60, 144, 380, 184))).size)
+        // 長標題上面一個沒對齊的小標籤：不是同一段
+        assertEquals(2, texts(listOf(h("翻譯中6/12", 470, 95, 670, 135), h("付き合った翌日、黒髪の生徒会長が教師に", 86, 144, 947, 184))).size)
+        // 手拿著拍，整行歪了 3 度：第二行在左邊，外框的高度和第一行（很長）的左端對得上，中心卻差很多
+        val tilt = Math.toRadians(3.0)
+        val long = LooseLine("付き合った翌日、黒髪の生徒会長が教師に寝取られ", Box(86, 144, 947, 225), false, 36, cos(tilt).toFloat(), sin(tilt).toFloat())
+        val second = LooseLine("NTR~[DL版]", Box(84, 184, 211, 226), false, 34, cos(tilt).toFloat(), sin(tilt).toFloat())
+        assertEquals(1, texts(listOf(long, second)).size)
+        // 直排的句尾「！」被框成另一塊：接回那一欄
+        assertEquals(listOf("やめろ！"), texts(listOf(v("やめろ", 100, 100, 140, 220), h("！", 104, 224, 136, 256))))
+    }
+
+    // ── 用真的模型跑（-PocrLab=資料夾）────────────────────────────
+
+    private val lab: File? = System.getProperty("ocrLab")?.let(::File)?.takeIf { it.isDirectory }
+
+    /** 讀 JPEG／PNG。測試編譯時用的是 Android 的類別庫（沒有 javax.imageio），所以繞過編譯期直接叫電腦上 JDK 的。 */
+    private fun loose(l: OcrLine) = with(OcrEngine) { l.toLoose(100000, 100000) }
+
+    private fun loadImage(file: File): Pixels {
+        val img = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, file)
+        val c = img.javaClass
+        val w = c.getMethod("getWidth").invoke(img) as Int
+        val h = c.getMethod("getHeight").invoke(img) as Int
+        val int = Int::class.javaPrimitiveType
+        val rgb = c.getMethod("getRGB", int, int, int, int, IntArray::class.java, int, int)
+            .invoke(img, 0, 0, w, h, null, 0, w) as IntArray
+        return Pixels(w, h, rgb)
+    }
+
+    @Test
+    fun readsVerticalMangaTextFromRealFrames() {
+        assumeTrue("沒有指定 -PocrLab，略過", lab != null)
+        val dir = lab!!
+        OrtNative.load(File(dir, "native/libocr-jni.so").absolutePath)
+        println("ONNX Runtime ${OrtNative.nativeVersion()}")
+        val detName = System.getProperty("ocrDet") ?: "PP-OCRv6_small_det_onnx"
+        val recName = System.getProperty("ocrRec") ?: "PP-OCRv6_small_rec_onnx"
+        val keys = PaddleKeys.parse(File(dir, "models/$recName/inference.yml").readText())
+        // 和 PyYAML 讀出來的字表逐字相同
+        assertEquals(File(dir, "models/$recName/keys.txt").readLines().filter { it.isNotEmpty() }, keys)
+        OrtModel(File(dir, "models/$detName/inference.onnx").path, 4).use { det ->
+            OrtModel(File(dir, "models/$recName/inference.onnx").path, 4).use { rec ->
+                val ocr = PaddleOcr(det, rec, keys)
+                for (file in File(dir, "frames").listFiles { f -> f.extension == "jpg" || f.extension == "png" }!!.sortedBy { it.name }) {
+                    val image = loadImage(file)
+                    ocr.recognize(image) // 第一次比較慢（配置記憶體），不算時間
+                    // 偵測時縮小一點會快多少、還讀不讀得到（辨識一律用原圖裁）
+                    for (side in listOf(1280, 960, 860, 640)) {
+                        val small = ocr.recognize(image, side)
+                        val st = ocr.lastTiming!!
+                        val (dw, dh) = PaddleOcr.detSize(image.width, image.height, side)
+                        println("   maxSide=$side（${dw}x$dh）偵測 ${st.detMs} ms 辨識 ${st.recMs} ms：" + small.filter { it.vertical }.joinToString("｜") { it.text })
+                    }
+                    val lines = ocr.recognize(image)
+                    val t = ocr.lastTiming!!
+                    println("== ${file.name} ${image.width}x${image.height} 偵測 ${t.detMs} ms 辨識 ${t.recMs} ms 框 ${t.boxes}")
+                    for (l in lines) {
+                        println("  [%4d,%4d,%4d,%4d] %s %.2f %s".format(l.box.left.toInt(), l.box.top.toInt(), l.box.right.toInt(), l.box.bottom.toInt(), if (l.vertical) "V" else "H", l.confidence, l.text))
+                    }
+                    if (!file.name.startsWith("clean")) {
+                        println("   合併後：" + texts(lines.map(::loose)).joinToString("｜"))
+                    }
+                    if (file.name.startsWith("clean")) {
+                        val texts = lines.map { it.text }
+                        for (want in listOf("生徒諸君", "各々が", "学生として", "自覚を持ち", "勉学に", "生徒会長", "真面目かよ", "健全な")) {
+                            assertTrue("${file.name} 應該讀到「$want」，實際：$texts", want in texts)
+                        }
+                        assertTrue("體育館", texts.any { "育館" in it })
+                        assertTrue(lines.filter { it.text in setOf("各々が", "学生として", "自覚を持ち") }.all { it.vertical })
+                        val blocks = texts(lines.map(::loose))
+                        println("   合併後：" + blocks.joinToString("｜"))
+                        for (want in listOf("各々が学生として自覚を持ち", "生徒会長話なげ～", "生徒諸君", "真面目かよ")) {
+                            assertTrue("${file.name} 合併後應該有「$want」：$blocks", want in blocks)
+                        }
+                        assertTrue(blocks.any { it.startsWith("勉学に励みながら") } && blocks.any { it.startsWith("健全な精神を育み") })
+                    }
+                }
+            }
+        }
+    }
+}
