@@ -19,6 +19,21 @@ enum class EngineMode(val label: String, val description: String) {
     CLOUD_ONLY("只用雲端", "一律用雲端 AI（需要網路與 API Key）"),
 }
 
+/** 螢幕翻譯的方式（浮動按鈕「譯」怎麼用）。 */
+enum class ScreenMode(val label: String, val blurb: String) {
+    LIVE("即時翻譯", "畫面一停下來就自動翻"),
+    TAP("點一下翻譯", "翻目前的畫面，畫面一動就清掉"),
+    HOLD("按住翻譯", "按著時暫停畫面看譯文，放開就收起"),
+    TAP_HOLD("點一下＋按住", "點一下翻目前的畫面；按住暫停畫面看譯文"),
+    ;
+
+    /** 點一下浮動按鈕就翻目前的畫面。 */
+    val taps: Boolean get() = this == TAP || this == TAP_HOLD
+
+    /** 按住浮動按鈕時暫停畫面並翻譯。 */
+    val holds: Boolean get() = this == HOLD || this == TAP_HOLD
+}
+
 /** 介面的深淺色。 */
 enum class ThemeMode(val label: String) {
     SYSTEM("跟隨系統"),
@@ -88,10 +103,12 @@ data class Settings(
     val subtitleTileAdded: Boolean = false,
 
     /**
-     * 相機與螢幕翻譯的方式：false = 即時（畫面上的文字自動翻譯），
+     * 相機翻譯的方式：false = 即時（畫面上的文字自動翻譯），
      * true = 按住按鈕才暫停畫面並翻譯，放開就回到即時畫面。
      */
     val holdToTranslate: Boolean = false,
+    /** 螢幕翻譯的方式。 */
+    val screenMode: ScreenMode = ScreenMode.LIVE,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
 
@@ -201,6 +218,10 @@ class SettingsStore(context: Context) {
             screenTileAdded = prefs.getBoolean("screenTileAdded", d.screenTileAdded),
             subtitleTileAdded = prefs.getBoolean("subtitleTileAdded", d.subtitleTileAdded),
             holdToTranslate = prefs.getBoolean("holdToTranslate", d.holdToTranslate),
+            // 舊版相機和螢幕共用 holdToTranslate：第一次照它決定
+            screenMode = prefs.getString("screenMode", null)
+                ?.let { runCatching { ScreenMode.valueOf(it) }.getOrNull() }
+                ?: if (prefs.getBoolean("holdToTranslate", false)) ScreenMode.HOLD else d.screenMode,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
@@ -275,6 +296,7 @@ class SettingsStore(context: Context) {
             .putBoolean("screenTileAdded", s.screenTileAdded)
             .putBoolean("subtitleTileAdded", s.subtitleTileAdded)
             .putBoolean("holdToTranslate", s.holdToTranslate)
+            .putString("screenMode", s.screenMode.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
             .putString("style", s.style.name)

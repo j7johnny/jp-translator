@@ -28,9 +28,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.AdsClick
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +55,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import tw.jptranslator.App
+import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.ui.common.LocalAppNav
 import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.UseCase
@@ -93,7 +96,7 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
     val context = LocalContext.current
     val ui by vm.ui.collectAsState()
     val settings by App.graph.settings.state.collectAsState()
-    val holdMode = settings.holdToTranslate
+    val mode = settings.screenMode
     val running by ScreenTranslateBus.running.collectAsState()
     val status by ScreenTranslateBus.status.collectAsState()
     val subtitlesRunning by SubtitleBus.running.collectAsState()
@@ -180,10 +183,16 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
             when {
                 // 服務回報的狀態不是平常那幾句，就是出了問題（例如翻譯失敗）
                 running && status.startsWith("即時翻譯已暫停") -> StatePill(StateKind.IDLE, "已暫停・點一下浮動按鈕繼續")
-                running && (status.isBlank() || status.startsWith("按住") || status.startsWith("即時翻譯中")) -> StatePill(
-                    StateKind.LIVE,
-                    if (holdMode) "執行中・切到其他 App，按住浮動按鈕「譯」翻譯" else "執行中・切到其他 App，文字會自動翻譯",
-                )
+                running && (status.isBlank() || status.startsWith("按住") || status.startsWith("點一下") || status.startsWith("即時翻譯中")) ->
+                    StatePill(
+                        StateKind.LIVE,
+                        when (mode) {
+                            ScreenMode.LIVE -> "執行中・切到其他 App，文字會自動翻譯"
+                            ScreenMode.TAP -> "執行中・切到其他 App，點一下浮動按鈕「譯」翻譯"
+                            ScreenMode.HOLD -> "執行中・切到其他 App，按住浮動按鈕「譯」翻譯"
+                            ScreenMode.TAP_HOLD -> "執行中・點一下「譯」翻譯，按住暫停畫面"
+                        },
+                    )
                 status.isNotBlank() -> StatePill(StateKind.ERROR, status)
                 running -> StatePill(StateKind.LIVE, "執行中")
                 else -> Text(
@@ -193,22 +202,41 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 )
             }
 
-            GroupLabel(if (running) "翻譯方式（把浮動按鈕拖到下方的 ⇄ 也能換）" else "翻譯方式")
+            GroupLabel(if (running) "翻譯方式（浮動按鈕的選單也能換）" else "翻譯方式")
+            fun pick(m: ScreenMode) = App.graph.settings.update { it.copy(screenMode = m) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ChoiceCard(
                     Icons.Outlined.Bolt,
-                    "即時翻譯",
+                    ScreenMode.LIVE.label,
                     "畫面一停下來就自動翻，譯文蓋在原文上。適合網頁、漫畫、訂位 App。",
-                    selected = !holdMode,
-                    onClick = { vm.setHoldToTranslate(false) },
+                    selected = mode == ScreenMode.LIVE,
+                    onClick = { pick(ScreenMode.LIVE) },
                     modifier = Modifier.weight(1f),
                 )
                 ChoiceCard(
+                    Icons.Outlined.AdsClick,
+                    ScreenMode.TAP.label,
+                    "點一下「譯」翻目前的畫面；一捲動、換頁就收起來。適合聊天、選單，也省電。",
+                    selected = mode == ScreenMode.TAP,
+                    onClick = { pick(ScreenMode.TAP) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ChoiceCard(
                     Icons.Outlined.TouchApp,
-                    "按住翻譯",
-                    "按住浮動按鈕才暫停畫面並翻譯，放開繼續。適合遊戲、影片，也比較省電。",
-                    selected = holdMode,
-                    onClick = { vm.setHoldToTranslate(true) },
+                    ScreenMode.HOLD.label,
+                    "按住「譯」暫停畫面並翻譯，放開繼續。適合遊戲、影片。",
+                    selected = mode == ScreenMode.HOLD,
+                    onClick = { pick(ScreenMode.HOLD) },
+                    modifier = Modifier.weight(1f),
+                )
+                ChoiceCard(
+                    Icons.Outlined.Gesture,
+                    ScreenMode.TAP_HOLD.label,
+                    "點一下翻目前的畫面；按住則暫停畫面看譯文。兩種都想用時選這個。",
+                    selected = mode == ScreenMode.TAP_HOLD,
+                    onClick = { pick(ScreenMode.TAP_HOLD) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -374,10 +402,13 @@ private fun seconds(ms: Long): String = "%.1f 秒".format(ms / 1000.0)
 private val NOTES = listOf(
     "開始時系統會問是否允許擷取螢幕，請選「整個螢幕」。",
     "畫面只在手機上辨識文字；只有設定使用雲端翻譯時，辨識出來的文字才會送到雲端。",
-    "浮動按鈕「譯」可以拖曳，放開會靠到左邊或右邊。拖曳時下方會出現 ⇄ 和 ✕：拖到 ⇄ 換翻譯方式、拖到 ✕ 結束。通知列也有「停止」。",
-    "即時翻譯時按鈕外圈是進度：轉圈＝正在找字；一圈慢慢填滿＝翻好幾句了，旁邊的小數字是還剩幾句。",
-    "即時翻譯的譯文是半透明的（Android 的規定，這樣才能照常點下面的 App），底下會隱約看到原文。",
-    "譯文顯示時，有些 App 的付款、確認按鈕會點不動：先點一下「譯」暫停再操作。",
+    "浮動按鈕「譯」平常坐在螢幕左邊或右邊的底座上。可以拖曳，放開會吸到比較近的那一邊；拖曳時下方會出現 ✕，拖到上面就結束。",
+    "長按「譯」、或把它往畫面內側甩一下，會叫出選單：換翻譯方式、結束。按住翻譯、點一下＋按住時長按是翻譯，請用甩的。通知列也有「停止」。",
+    "翻譯時按鈕外圈是進度：轉圈＝正在找字；一圈慢慢填滿＝翻好幾句了，旁邊的小數字是還剩幾句。",
+    "譯文直接用原文的底色和字色蓋在原文的位置（和系統「畫圈搜尋」的翻譯一樣），不另外加框。",
+    "即時翻譯、點一下翻譯的譯文最多只能 80% 不透明（Android 的規定，這樣才能照常點下面的 App），底下會隱約看到原文；按住翻譯是暫停的畫面，看不到原文。",
+    "譯文顯示時，有些 App 的付款、確認按鈕會點不動：即時翻譯先點一下「譯」暫停，點一下翻譯就再點一下「譯」收起來，再操作。",
+    "相機分頁的「按住翻譯」是另外的設定，和這裡的翻譯方式分開。",
     "有版權保護的 App（部分影音串流、銀行）擷取到的畫面是黑的，無法翻譯。",
     "鎖定螢幕後系統會結束螢幕擷取，要再開始一次。",
 )

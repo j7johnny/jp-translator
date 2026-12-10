@@ -1,7 +1,7 @@
 package tw.jptranslator.engine.vision
 
-/** 畫面上辨識到的一塊文字。 */
-data class ScreenText(val box: Box, val text: String)
+/** 畫面上辨識到的一塊文字；[ink] 是原本的底色和字色（譯文照這個顏色畫），不知道就是 null。 */
+data class ScreenText(val box: Box, val text: String, val ink: TextInk? = null)
 
 /**
  * 螢幕「即時翻譯」的狀態：哪些譯文已經貼在螢幕上、哪些文字在等翻譯。
@@ -24,7 +24,14 @@ class ScreenLiveTracker(
      * [moving]：原文在一直動的背景上（影片字幕、動態背景上的對話），透出來的背景本來就一直在變，
      * 所以貼上去之後至少留 [MOVING_MIN_SHOW_MS]，不然會一貼上就被拿掉、一直閃。
      */
-    class Shown(val box: Box, val text: String, val translation: String, val moving: Boolean = false, val placedAt: Long = 0) {
+    class Shown(
+        val box: Box,
+        val text: String,
+        val translation: String,
+        val moving: Boolean = false,
+        val placedAt: Long = 0,
+        val ink: TextInk? = null,
+    ) {
         var ref: IntArray? = null
     }
 
@@ -78,7 +85,7 @@ class ScreenLiveTracker(
             // 一直動的背景上的字幕例外：下次辨識在同一個地方又看到一樣的字，就馬上貼回去（譯文已經有了），不用再等第二次
             candidates = candidates.filter { c -> removed.none { it.box.intersects(c.box) } }
             lastBlocks = lastBlocks.filter { c -> removed.none { it.box.intersects(c.box) } } +
-                removed.filter { it.moving }.map { ScreenText(it.box, it.text) }
+                removed.filter { it.moving }.map { ScreenText(it.box, it.text, it.ink) }
         }
         return removed
     }
@@ -159,7 +166,7 @@ class ScreenLiveTracker(
                 // 譯文和原文一樣（例如手機介面本來就是中文）：不用蓋一塊一樣的字上去
                 t.trim() == c.text.trim() -> {}
                 else -> {
-                    _shown += Shown(c.box, c.text, t, moving = c in seenTwice, placedAt = now)
+                    _shown += Shown(c.box, c.text, t, moving = c in seenTwice, placedAt = now, ink = c.ink)
                     changed = true
                 }
             }

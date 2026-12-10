@@ -19,18 +19,24 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import tw.jptranslator.engine.vision.ScreenLiveTracker
+import tw.jptranslator.engine.vision.TextInk
 
-/** 畫在螢幕上的一塊譯文。座標是整個螢幕的像素座標（和擷取到的畫面相同）。 */
-data class OverlayItem(val box: Rect, val text: String)
+/**
+ * 畫在螢幕上的一塊譯文。座標是整個螢幕的像素座標（和擷取到的畫面相同）。
+ * [ink] 是原文的底色和字色：譯文用同樣的底色蓋住原文、用同樣顏色的字寫上去；不知道就用米白底黑字。
+ */
+data class OverlayItem(val box: Rect, val text: String, val ink: TextInk? = null)
 
 /**
  * 把譯文畫在螢幕上對應的位置；[background] 不是 null 時先畫上暫停的畫面（按住翻譯）。
+ * 和系統「畫圈搜尋」的翻譯一樣，直接用原文的底色和字色把原文換成譯文，不另外加框。
  * 用一般的 View 自己畫，避免在 Service 裡處理 Compose 的生命週期。
  */
 @SuppressLint("ViewConstructor")
 class ScreenOverlayView(context: Context) : View(context) {
 
-    private class Laid(val box: Rect, val layout: StaticLayout, val dy: Float)
+    private class Laid(val box: Rect, val layout: StaticLayout, val dy: Float, val ink: TextInk?)
 
     /** 排版結果的快取：按住翻譯時每翻好一塊就會重畫一次，已經排過的不用重排。 */
     private data class FitKey(val text: String, val width: Int, val height: Int)
@@ -46,15 +52,11 @@ class ScreenOverlayView(context: Context) : View(context) {
     private val boxRect = RectF()
     private val hintRect = RectF()
 
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(253, 250, 242) }
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dpScale
-        color = Color.argb(170, 194, 59, 34)
-    }
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(24, 20, 16)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        color = INK_DEFAULT
+        // 和一般 App 的內文差不多粗，比粗體自然
+        typeface = Typeface.create(Typeface.DEFAULT, 500, false)
     }
     private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(225, 22, 35, 61) }
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -74,16 +76,16 @@ class ScreenOverlayView(context: Context) : View(context) {
             val key = FitKey(item.text, w, item.box.height())
             val layout = fitted[key] ?: fit(item.text, w, item.box.height())
             next[key] = layout
-            Laid(item.box, layout, ((item.box.height() - layout.height) / 2f).coerceAtLeast(0f))
+            Laid(item.box, layout, ((item.box.height() - layout.height) / 2f).coerceAtLeast(0f), item.ink)
         }
         fitted = next
         invalidate()
     }
 
-    /** 找出放得進框裡的最大字級。 */
+    /** 找出放得進框裡的最大字級（大約和原文一樣大）。 */
     private fun fit(text: String, width: Int, height: Int): StaticLayout {
         var lo = 7f * dpScale
-        var hi = (30f * dpScale).coerceAtMost(height.toFloat()).coerceAtLeast(lo)
+        var hi = (36f * dpScale).coerceAtMost(height.toFloat()).coerceAtLeast(lo)
         var best = build(text, width, lo)
         repeat(6) {
             val mid = (lo + hi) / 2
@@ -113,12 +115,17 @@ class ScreenOverlayView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(-location[0].toFloat(), -location[1].toFloat())
         background?.takeIf { !it.isRecycled }?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-        val radius = 4 * dpScale
+        val radius = 3 * dpScale
         val pad = 2 * dpScale
         for (l in laid) {
+            // 用原文的底色蓋住原文（稍微大一點，蓋掉字的邊緣），不加框。
+            // 只能大一點點：辨識、比對畫面時遮掉的範圍只比框大 MASK_MARGIN，超出去會被當成畫面變了
             boxRect.set(l.box)
+            boxRect.inset(-COVER_PX, -COVER_PX)
+            boxPaint.color = l.ink?.background ?: PAPER_DEFAULT
             canvas.drawRoundRect(boxRect, radius, radius, boxPaint)
-            canvas.drawRoundRect(boxRect, radius, radius, borderPaint)
+            // 字的顏色跟著原文；StaticLayout 用建立時的那支筆，畫之前把顏色換掉
+            l.layout.paint.color = l.ink?.text ?: INK_DEFAULT
             canvas.save()
             canvas.clipRect(boxRect)
             canvas.translate(l.box.left + pad, l.box.top + l.dy)
@@ -138,6 +145,12 @@ class ScreenOverlayView(context: Context) : View(context) {
             val fm = hintPaint.fontMetrics
             canvas.drawText(hint, cx, top + h / 2 - (fm.ascent + fm.descent) / 2, hintPaint)
         }
+    }
+
+    private companion object {
+        val COVER_PX = (ScreenLiveTracker.MASK_MARGIN - 1).toFloat()
+        val PAPER_DEFAULT = Color.rgb(253, 250, 242)
+        val INK_DEFAULT = Color.rgb(24, 20, 16)
     }
 }
 
