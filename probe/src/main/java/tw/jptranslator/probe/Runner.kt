@@ -523,6 +523,7 @@ class Runner(
         if (o.systemAi) {
             val wavArgs = Bundle().apply { putString("wav", Models.file(context, Models.senseVoice[2]).path) }
             run(Job("vendor-ai", "5c", "手機上的 AI 相關 App 盤點（ASUS／Google／Qualcomm；只讀）", "vendor-ai", Bundle(), 5))
+            run(Job("live-caption", "5c", "Android 即時字幕（System Intelligence）：用無障礙服務讀字幕文字", "live-caption", wavArgs, 3, top = useTop))
             run(Job("android-asr", "5c", "Android 系統語音辨識（SpeechRecognizer，餵測試錄音）", "android-asr", wavArgs, 5))
             run(Job("mlkit-asr", "5c", "ML Kit GenAI 語音辨識：基本／進階（Gemini Nano）", "mlkit-asr", wavArgs, 40))
             run(Job("mlkit-speech-translate", "5c", "ML Kit GenAI 語音翻譯（alpha）：日語語音 → 中文", "mlkit-speech-translate", wavArgs, 40))
@@ -648,7 +649,7 @@ class Runner(
         const val COOL_C = 38.0
         val BG_JOBS = setOf("geniex-llm", "geniex-info", "geniex-pull", "asr", "ort-asr", "ort-info", "qnn",
             "vendor-ai", "android-asr", "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt", "power-idle",
-            "tr-geniex", "tr-mlkit", "tr-android", "fetch")
+            "tr-geniex", "tr-mlkit", "tr-android", "fetch", "live-caption")
         const val HELP = "指令（在 issue 或草稿 PR 留言，開頭是 /probe）：\n" +
             "- `/probe status`：目前進度\n" +
             "- `/probe stop`：停止全部測試（會寫出結果檔）\n" +
@@ -726,6 +727,7 @@ class Runner(
             "tr-cpu", "tr-geniex" -> a.getInt("minutes").let { if (it > 0) it * 60 + 30 else if (job.args.getString("runtime") == "qairt") 60 else 45 }
             "tr-mlkit" -> 60
             "fetch" -> 120
+            "live-caption" -> 35
             "tr-android" -> 30
             "android-asr" -> 40
             "mlkit-asr", "mlkit-speech-translate", "mlkit-prompt" -> 120

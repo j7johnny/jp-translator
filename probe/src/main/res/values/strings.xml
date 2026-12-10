@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">推論探測</string>
+    <string name="caption_service_desc">推論探測的測試項目「即時字幕」用：只在測試進行的那幾秒，讀 Android 即時字幕（Android System Intelligence）視窗上的文字，量辨識速度與內容。不讀其他 App 的內容。</string>
 </resources>

@@ -1,5 +1,5 @@
 {
-  "note": "0.9 第三輪（補跑）：ML Kit（翻譯、語音辨識、語音翻譯、Gemini Nano）在子行程初始化修好後重跑；系統語音辨識；Hy-MT3 NPU 改用 2 條 CPU 執行緒看會不會省電。請不接電源、不開旁路充電，耗電才準。",
+  "note": "0.9 第三輪（補跑）：Android 即時字幕（System Intelligence，用無障礙服務讀字幕）；ML Kit（翻譯、語音辨識、語音翻譯、Gemini Nano）初始化修好後重跑；系統語音辨識（ASI 開啟後）；Hy-MT3 NPU 改用 2 條 CPU 執行緒看會不會省電。請不接電源、不開旁路充電，耗電才準。",
   "options": {
     "sustained": false,
     "cpuBench": false,
@@ -16,6 +16,7 @@
   },
   "only": [
     "power-idle",
+    "live-caption",
     "android-asr",
     "mlkit-*",
     "tr-mlkit",

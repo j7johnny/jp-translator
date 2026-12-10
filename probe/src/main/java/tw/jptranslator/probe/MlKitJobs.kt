@@ -530,6 +530,72 @@ object MlKitJobs {
         else -> "代碼 $e"
     }
 
+    // ── v0.9.5：Android 即時字幕（Android System Intelligence）──
+
+    /**
+     * 即時字幕沒有給其他 App 呼叫的介面，所以用無障礙服務（[CaptionService]）讀它顯示在螢幕上的文字：
+     * 在 App 裡播放日文測試錄音（重複 3 次），記錄字幕每次變化的時間與內容。
+     * 需要使用者自己：開啟「即時字幕」、在「設定 → 無障礙」開啟「推論探測」的服務。
+     */
+    fun liveCaption(context: Context, args: Bundle, out: Out, result: Bundle) {
+        val cr = context.contentResolver
+        val odi = runCatching { android.provider.Settings.Secure.getString(cr, "odi_captions_enabled") }.getOrNull()
+        out.line("即時字幕設定（odi_captions_enabled）：${odi ?: "讀不到"}（1＝開）")
+        val asi = runCatching { context.packageManager.getApplicationInfo("com.google.android.as", 0).enabled }.getOrNull()
+        out.line("Android System Intelligence：${when (asi) { true -> "已啟用"; false -> "已停用"; null -> "沒有安裝" }}")
+        if (!CaptionService.enabled(context)) {
+            out.line("!! 推論探測的無障礙服務沒有開：請到「設定 → 無障礙 → 已下載的應用程式（或已安裝的服務）→ 推論探測」開啟，再重跑這一項")
+            return
+        }
+        val am = context.getSystemService(android.media.AudioManager::class.java)
+        out.line("媒體音量：${am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)}/${am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)}")
+        val wav = args.getString("wav")!!
+        val log = File(context.filesDir, CaptionService.LOG_FILE).apply { delete() }
+        val arm = File(context.filesDir, CaptionService.ARM_FILE).apply { writeText("1") }
+        val starts = mutableListOf<Long>()
+        try {
+            Thread.sleep(1500)
+            repeat(3) {
+                val mp = android.media.MediaPlayer()
+                try {
+                    mp.setAudioAttributes(android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    mp.setDataSource(wav)
+                    mp.prepare()
+                    starts += System.currentTimeMillis()
+                    mp.start()
+                    val until = System.currentTimeMillis() + 15_000
+                    while (mp.isPlaying && System.currentTimeMillis() < until) Thread.sleep(50)
+                } finally {
+                    runCatching { mp.release() }
+                }
+                Thread.sleep(1500)
+            }
+            Thread.sleep(3000)
+        } finally {
+            arm.delete()
+        }
+        val t0 = starts.firstOrNull() ?: return
+        val lines = runCatching { log.readLines() }.getOrDefault(emptyList())
+        out.line("播放 3 次測試錄音（${File(wav).name}，每次 7.2 秒），開始時間（秒）：${starts.joinToString { "%.1f".format((it - t0) / 1000.0) }}")
+        val windows = lines.filter { it.split('\t').getOrNull(1) == "#window" }.map { it.split('\t')[2] }
+        out.line("測試期間螢幕上的視窗（只記套件名稱）：${windows.joinToString().ifEmpty { "（沒有）" }}")
+        val caps = lines.filter { it.split('\t').getOrNull(1) != "#window" }
+        if (caps.isEmpty()) {
+            out.line("!! 沒有讀到即時字幕的文字（即時字幕沒開？或字幕視窗不是 com.google.android.as 的？上面列了當時的視窗）")
+            return
+        }
+        out.line("字幕變化（距離第一次開始播放的秒數｜文字）：")
+        caps.take(120).forEach { l ->
+            val p = l.split('\t')
+            out.line("  %5.2f｜%s".format((p[0].toLong() - t0) / 1000.0, p.getOrElse(2) { "" }.take(200)))
+        }
+        val first = (caps.first().split('\t')[0].toLong() - t0) / 1000.0
+        out.line("第一段字幕出現：播放後 %.2f 秒；共 %d 次變化；最後的字幕：%s".format(first, caps.size, caps.last().split('\t').getOrElse(2) { "" }.take(300)))
+        result.putBoolean(Jobs.R_OK, true)
+    }
+
     // ── 廠商 AI 盤點（只讀）──
 
     private val INTEREST = Regex("asus|aicore|android\\.as$|google\\.android\\.as|tts|speech|caption|transcri|translat|recorder|qti|qualcomm|snpe|llm|genie|nnapi|aiservice|ai\\.|\\.ai", RegexOption.IGNORE_CASE)

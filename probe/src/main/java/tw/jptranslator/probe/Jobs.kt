@@ -77,6 +77,7 @@ object Jobs {
             "mlkit-speech-translate" -> MlKitJobs.speechTranslate(context, args, out, result)
             "mlkit-prompt" -> MlKitJobs.prompt(context, args, out, result)
             "vendor-ai" -> MlKitJobs.vendorAi(context, args, out, result)
+            "live-caption" -> MlKitJobs.liveCaption(context, args, out, result)
             "tr-cpu" -> TranslateJobs.cpu(context, args, out, result)
             "tr-geniex" -> TranslateJobs.geniex(context, args, out, result)
             "tr-mlkit" -> MlKitJobs.translateClassic(context, args, out, result)
