@@ -36,6 +36,26 @@ jobs:
       - name: 下載 llama.cpp、sherpa-onnx、OpenCL／Vulkan／SPIR-V 標頭檔與 OpenCL loader
         run: ./probe/scripts/fetch-probe-deps.sh
 
+      # 用 repo secrets 裡正式版的金鑰簽章：每一版簽章相同，手機才能直接覆蓋安裝（不用先移除、模型和設定會保留）
+      - name: 準備簽章金鑰
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::沒有設定 ANDROID_KEYSTORE_BASE64，探測 APK 用臨時的 debug 金鑰簽章（不能覆蓋安裝舊版）"
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/probe.jks"
+          {
+            echo "PROBE_STORE_FILE=$RUNNER_TEMP/probe.jks"
+            echo "PROBE_STORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "PROBE_KEY_ALIAS=${KEY_ALIAS:-jptranslator}"
+            echo "PROBE_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          } >> "$GITHUB_ENV"
+
       - name: 建置探測 APK
         run: ./gradlew --no-daemon -p probe assembleRelease
 

@@ -132,8 +132,8 @@ android {
         applicationId = "tw.jptranslator.probe"
         minSdk = 33
         targetSdk = 35
-        versionCode = 9
-        versionName = "probe-0.8.0"
+        versionCode = 10
+        versionName = "probe-0.8.1"
 
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
@@ -166,14 +166,28 @@ android {
         }
     }
 
+    // 0.8.1：CI 用 repo secrets 裡正式版的金鑰簽章（環境變數 PROBE_STORE_FILE 等）。之前用 debug 金鑰，
+    // CI 每次建置都是新的金鑰，簽章不同就不能覆蓋安裝，只能先移除（模型和設定也一起被刪）。
+    // 本機沒有設定時照舊用 debug 金鑰。
+    val probeStore = System.getenv("PROBE_STORE_FILE")?.takeIf { it.isNotBlank() && file(it).exists() }
+    signingConfigs {
+        if (probeStore != null) create("probe") {
+            storeFile = file(probeStore)
+            storePassword = System.getenv("PROBE_STORE_PASSWORD")
+            keyAlias = System.getenv("PROBE_KEY_ALIAS")
+            keyPassword = System.getenv("PROBE_KEY_PASSWORD")
+        }
+    }
+    val probeSigning = signingConfigs.findByName("probe") ?: signingConfigs.getByName("debug")
+
     buildTypes {
         debug {
             externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release" } }
+            signingConfig = probeSigning
         }
         release {
             isMinifyEnabled = false
-            // 探測工具不需要正式簽章：用 debug 金鑰簽，直接可以安裝
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = probeSigning
         }
     }
 
