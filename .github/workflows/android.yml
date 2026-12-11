@@ -77,6 +77,15 @@ jobs:
       - name: 單元測試
         run: ./gradlew --no-daemon :app:testDebugUnitTest ${{ steps.beta.outputs.args }}
 
+      # 測試版：在電腦上模擬啟動（Robolectric 建立 App、打開主畫面），抓 Java／Kotlin 層的啟動錯誤。
+      # 失敗不擋發佈（原生函式庫在電腦上不會載入，有些錯誤只在手機上出現），結果看這一步的記錄
+      - name: 啟動檢查（測試版）
+        if: steps.beta.outputs.args != ''
+        continue-on-error: true
+        run: |
+          ./gradlew --no-daemon :app:testDebugUnitTest -PvisualCheck -PbetaApp=true --tests '*StartupCheckTest*' \
+            || { for f in app/build/test-results/testDebugUnitTest/*Startup*.xml; do cat "$f"; done; exit 1; }
+
       - name: 建置 APK
         run: ./gradlew --no-daemon :app:assembleRelease ${{ steps.beta.outputs.args }}
 

@@ -29,7 +29,14 @@ object CrashReporter {
 
     data class Report(val time: Long, val title: String, val text: String)
 
+    @Volatile
+    private var installed = false
+
+    /** 可以重複呼叫（[EarlyInitProvider] 先裝一次，App.onCreate 再叫一次也不會重複）。 */
+    @Synchronized
     fun install(context: Context) {
+        if (installed) return
+        installed = true
         val d = File(context.filesDir, "crash").apply { mkdirs() }
         dir = d
         val previous = Thread.getDefaultUncaughtExceptionHandler()

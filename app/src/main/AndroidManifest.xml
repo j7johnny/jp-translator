@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -23,8 +24,8 @@
         android:name=".App"
         android:allowBackup="false"
         android:extractNativeLibs="true"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:icon="${appIcon}"
+        android:roundIcon="${appIcon}"
         android:label="${appLabel}"
         android:largeHeap="true"
         android:supportsRtl="true"
@@ -126,5 +127,24 @@
             android:name=".models.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 最早執行（initOrder 最大）：先裝好當機紀錄、啟動保護（core/StartupGuard.kt） -->
+        <provider
+            android:name=".core.EarlyInitProvider"
+            android:authorities="${applicationId}.early-init"
+            android:exported="false"
+            android:initOrder="10000" />
+
+        <!-- ONNX Runtime 的 AAR 在啟動時載入原生函式庫、並把使用統計傳給 Microsoft：不需要，拿掉 -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+
+        <!-- ML Kit 改在 App.onCreate 裡初始化（失敗也不會讓 App 打不開） -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
     </application>
 </manifest>

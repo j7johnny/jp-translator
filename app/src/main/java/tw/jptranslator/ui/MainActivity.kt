@@ -3,6 +3,7 @@ package tw.jptranslator.ui
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import tw.jptranslator.core.StartupGuard
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -124,6 +125,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 上次一打開就閃退（或這次建立元件失敗）：只顯示原因
+        if (StartupGuard.safeMode) {
+            SafeMode.show(this)
+            return
+        }
         enableEdgeToEdge()
         // 有畫面了才開始在背景載入模型（見 App.onCreate 的說明）
         App.graph.warmUp()
@@ -150,6 +156,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        if (StartupGuard.safeMode) {
+            super.onNewIntent(intent)
+            return
+        }
         super.onNewIntent(intent)
         handleIntent(intent)
     }

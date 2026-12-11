@@ -26,6 +26,7 @@ import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
+import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.AccelAsrs
 import tw.jptranslator.engine.asr.CloudAsr
@@ -62,8 +63,22 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReporter.install(this)
+        // 正常情況下 EarlyInitProvider 已經叫過了；這裡保險再叫一次（重複呼叫沒關係）
+        StartupGuard.begin(this)
+        // 上次一打開就閃退：這次什麼都不載入，只顯示原因（MainActivity 會換成安全模式的畫面）
+        if (StartupGuard.safeMode) return
         NativeGuard.init(this)
-        graph = AppGraph(this)
+        // ML Kit 原本由它自己的 ContentProvider 在啟動時初始化（manifest 裡拿掉了）：
+        // 改在這裡做，失敗也不會讓 App 打不開
+        runCatching { com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(this) }
+            .onFailure { Log.e("App", "ML Kit 初始化失敗", it) }
+        try {
+            graph = AppGraph(this)
+        } catch (t: Throwable) {
+            Log.e("App", "建立 App 元件失敗", t)
+            StartupGuard.failed(t)
+            return
+        }
         // 這裡不預先載入模型：行程也可能只是為了快速設定面板的方塊而啟動，
         // 那時載入 1 GB 以上的模型只會拖慢正在用的其他 App。等有畫面或服務時才 warmUp()
         QuickTiles.watch(this, graph.scope)
