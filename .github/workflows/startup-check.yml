@@ -13,6 +13,8 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 截圖放到 screens-beta Release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -40,3 +42,19 @@ jobs:
           name: screens
           path: app/build/visual/*.png
           if-no-files-found: warn
+      # 也放到 screens-beta 預先發行版（artifact 的下載網址在某些環境連不到）
+      - name: 截圖放到 Release
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls app/build/visual/*.png > /dev/null 2>&1 || exit 0
+          cd app/build/visual && zip -q ../../../screens.zip *.png && cd -
+          tag=screens-beta
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" screens.zip --clobber
+          else
+            gh release create "$tag" screens.zip --prerelease --target "$GITHUB_SHA" --title "測試版畫面截圖" \
+              --notes "claude/npu-integration 分支 CI 產生的畫面截圖（Robolectric），檢查版面用。"
+          fi
