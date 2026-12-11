@@ -1,0 +1,52 @@
+# 推論探測用的衍生模型（probe-models/ 的腳本產生），發佈到「probe-models」預先發行 Release，手機直接下載。
+# SenseVoice：原模型的 LayerNorm 拆成 Pow 等小運算，在 QNN HTP（fp16）下溢位、輸出變空白；
+# 這裡產生兩種修正版：-ln（融合成 LayerNormalization，opset 17）與 -scaled（Pow 前先縮小，數學上等價）。
+name: Build probe models
+
+on:
+  push:
+    paths:
+      - "probe-models/**"
+      - ".github/workflows/probe-models.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 建立／更新 Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安裝套件（版本固定，輸出才會和探測 App 裡記的 SHA-256 一樣）
+        run: pip install onnx==1.23.2 numpy==2.5.3 protobuf==7.36.1
+
+      - name: 下載 SenseVoice fp32 原模型
+        run: |
+          mkdir -p out
+          curl -sSL -o model.onnx https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.onnx
+          echo "977016bd9c79f9eb343430b5cc305e07ab64d5212dff41b0dcfa1694bee9a8cb  model.onnx" | sha256sum -c
+
+      - name: 產生修正版
+        run: |
+          python probe-models/sensevoice_fix.py model.onnx ln out/sensevoice-ln.onnx
+          python probe-models/sensevoice_fix.py model.onnx scale out/sensevoice-scaled.onnx probe-models/sensevoice_maxabs.json
+          rm model.onnx
+          cd out && sha256sum *.onnx | tee SHA256SUMS && ls -l
+
+      - name: 發佈成 Release（預先發行）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=probe-models
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" out/* --clobber
+          else
+            gh release create "$tag" out/* --prerelease --target "$GITHUB_SHA" \
+              --title "推論探測用的衍生模型" \
+              --notes "probe-models/ 的腳本產生（SenseVoice LayerNorm 在 QNN HTP fp16 下溢位的兩種修正版）。給推論探測 App 下載用。"
+          fi

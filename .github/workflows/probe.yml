@@ -1,0 +1,89 @@
+# 建置「推論探測」測試 App（probe/，和正式版分開）。
+# 只在 probe/ 或這個檔案有變動時建置；APK 放在 Actions 頁面的 Artifacts，
+# 並發佈成「預先發行」的 Release（tag：probe-<versionName 去掉 probe- 的部分>），手機可以不用登入直接下載。
+# 同一個版本號再建置時，只更新 Release 上的 APK。
+name: Build probe APK
+
+on:
+  push:
+    paths:
+      - "probe/**"
+      - ".github/workflows/probe.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 建立／更新 Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: 安裝 NDK 與 CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" \
+            "ndk;28.2.13676358" "cmake;3.31.6"
+
+      - name: 下載 llama.cpp、sherpa-onnx、OpenCL／Vulkan／SPIR-V 標頭檔與 OpenCL loader
+        run: ./probe/scripts/fetch-probe-deps.sh
+
+      # 用 repo secrets 裡正式版的金鑰簽章：每一版簽章相同，手機才能直接覆蓋安裝（不用先移除、模型和設定會保留）
+      - name: 準備簽章金鑰
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::沒有設定 ANDROID_KEYSTORE_BASE64，探測 APK 用臨時的 debug 金鑰簽章（不能覆蓋安裝舊版）"
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/probe.jks"
+          {
+            echo "PROBE_STORE_FILE=$RUNNER_TEMP/probe.jks"
+            echo "PROBE_STORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "PROBE_KEY_ALIAS=${KEY_ALIAS:-jptranslator}"
+            echo "PROBE_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          } >> "$GITHUB_ENV"
+
+      - name: 建置探測 APK
+        run: ./gradlew --no-daemon -p probe assembleRelease
+
+      - name: 整理檔名
+        run: cp probe/build/outputs/apk/release/JpTranslatorProbe-release.apk "jp-translator-probe-${GITHUB_SHA::7}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jp-translator-probe
+          path: jp-translator-probe-*.apk
+          if-no-files-found: error
+
+      - name: 發佈成 Release（預先發行）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=$(sed -n 's/.*versionName = "probe-\(.*\)".*/\1/p' probe/build.gradle.kts)
+          test -n "$ver"
+          tag="probe-$ver"
+          apk="JpTranslatorProbe-$ver.apk"
+          cp probe/build/outputs/apk/release/JpTranslatorProbe-release.apk "$apk"
+          notes="推論探測 App（tw.jptranslator.probe）$ver：技術探測工具，可和正式版同時安裝，不是翻譯 App 的新版本。
+          建置來源：${GITHUB_SHA::7}（分支 ${GITHUB_REF_NAME}）。說明見 probe/README.md。"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+            gh release edit "$tag" --notes "$notes"
+          else
+            gh release create "$tag" "$apk" --prerelease --target "$GITHUB_SHA" \
+              --title "推論探測 App probe-$ver" --notes "$notes"
+          fi
+          echo "下載連結：https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/$apk"
