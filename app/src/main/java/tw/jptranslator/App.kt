@@ -27,6 +27,7 @@ import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.engine.asr.AsrEngine
+import tw.jptranslator.engine.asr.AccelAsrs
 import tw.jptranslator.engine.asr.CloudAsr
 import tw.jptranslator.engine.asr.MlKitAsr
 import tw.jptranslator.engine.asr.SystemAsr
@@ -153,7 +154,10 @@ class AppGraph(val app: Application) {
     val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC) { glossary.activeTerms() }
     val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
     private val systemAsr = SystemAsr(app)
-    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app)).also {
+    /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
+    private val accelAsr = AccelAsrs.create(app)
+    val accelAsrBundled: Boolean get() = accelAsr != null
+    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app), accelAsr).also {
         // 手機內建的語音辨識要有 Android System Intelligence（被停用時不列為可用）；查一次要問套件管理員，30 秒內沿用
         var checkedAt = 0L
         var systemOk = false
@@ -224,7 +228,7 @@ class AppGraph(val app: Application) {
                     u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu, s.llmDevice,
                     if (needsAsr) asr.modelFor(Lang.JA, u)?.id else null,
                     if (needsAsr) asr.modelFor(Lang.ZH, u)?.id else null,
-                    s.asrThreads,
+                    s.asrThreads, s.asrAccel,
                 )
             }
                 .distinctUntilChanged()

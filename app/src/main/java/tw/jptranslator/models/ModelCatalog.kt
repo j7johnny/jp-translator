@@ -12,6 +12,8 @@ enum class AsrArch {
     SYSTEM,
     /** Google ML Kit 的裝置上語音辨識（基本模式）；不是 sherpa-onnx。 */
     MLKIT,
+    /** SenseVoice 的固定形狀版，用 ONNX Runtime（QNN 版）跑在 NPU／GPU 上；不是 sherpa-onnx。 */
+    SENSE_VOICE_ACCEL,
 }
 
 /**
@@ -143,6 +145,28 @@ object ModelCatalog {
             // 用 2024-07-17 原版：實測 2025-09-09 版是粵語加強版，日文、國語都會被判成粵語而辨識錯誤
             files = listOf(
                 hf(SENSE_VOICE, "model.int8.onnx", 239_233_841),
+                hf(SENSE_VOICE, "tokens.txt", 315_894),
+            ),
+        ),
+        ModelSpec(
+            id = ASR_SENSE_VOICE_NPU,
+            kind = ModelKind.ASR,
+            name = "SenseVoice Small（NPU／GPU 版）",
+            publisher = "中國 阿里巴巴 FunAudioLLM",
+            released = "2024 年 7 月",
+            speed = "很快・10 秒語音約 0.06 秒（ROG Phone 9 實機，NPU）",
+            description = "和上面的 SenseVoice 是同一個模型，改成能在 Snapdragon 的 NPU、GPU 上跑的版本" +
+                "（LayerNorm 改寫、輸入固定 15 秒；探測時 NPU 辨識結果和 CPU 每一幀都相同）。" +
+                "實測 7.2 秒日文 NPU 0.043 秒、GPU 0.19 秒，比 CPU 快五倍左右。" +
+                "第一次用 NPU 要在手機上編譯約 2 分鐘（只有第一次）。檔案是未量化的原始精度，比較大。" +
+                "在哪裡算可以在「設定 → SenseVoice NPU 版的執行位置」選。",
+            asrArch = AsrArch.SENSE_VOICE_ACCEL,
+            files = listOf(
+                ModelFile(
+                    "sensevoice-npu-15s.onnx",
+                    "https://github.com/j7johnny/jp-translator/releases/download/npu-models/sensevoice-npu-15s.onnx",
+                    937_411_963,
+                ),
                 hf(SENSE_VOICE, "tokens.txt", 315_894),
             ),
         ),
@@ -314,6 +338,9 @@ object ModelCatalog {
             ),
         ),
     )
+
+    /** SenseVoice NPU／GPU 版的 id。 */
+    const val ASR_SENSE_VOICE_NPU = "sensevoice-npu"
 
     /** 手機內建的語音辨識的 id。 */
     const val ASR_SYSTEM = "android-asr"
@@ -598,6 +625,8 @@ object ModelCatalog {
         "fire-red-asr2-ctc", "whisper-large-v3-turbo",
         // 1.3.0 新增
         "x-asr-zh-en", "fire-red-asr2-aed", "cohere-transcribe",
+        // 1.8.0 新增
+        ASR_SENSE_VOICE_NPU,
         // 1.8.0 新增：不用下載的（排在所有下載的後面）
         ASR_SYSTEM, ASR_MLKIT,
         // 文字辨識：內建的永遠在，排第一

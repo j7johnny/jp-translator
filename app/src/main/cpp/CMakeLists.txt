@@ -60,19 +60,17 @@ target_link_libraries(llama-jni
         log)
 
 # ── 文字辨識（PP-OCR）的 ONNX 推論橋接層：libocr-jni.so ─────────────
-# 連到 sherpa-onnx 帶進 APK 的同一份 libonnxruntime.so，不另外打包一份。
+# 用 APK 裡的那一份 libonnxruntime.so（sherpa-onnx 帶的 1.28.2，或 NPU 版本的 ONNX Runtime QNN 版 1.29），
+# 不另外打包一份。手機上不直接連結它，執行時用 dlopen／dlsym 拿 OrtGetApiBase：
+# 連結的話會綁死符號版本（VERS_1.28.2），換成 1.29 的函式庫就載入不了。
 # 標頭檔由 scripts/fetch-native-deps.sh 下載到 third_party/onnxruntime/include。
 set(ORT_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../third_party/onnxruntime/include")
 get_filename_component(ORT_INCLUDE_DIR "${ORT_INCLUDE_DIR}" ABSOLUTE)
-set(ORT_LIBRARY "${CMAKE_CURRENT_LIST_DIR}/../jniLibs/${ANDROID_ABI}/libonnxruntime.so")
-if(NOT EXISTS "${ORT_INCLUDE_DIR}/onnxruntime_c_api.h" OR NOT EXISTS "${ORT_LIBRARY}")
-    message(FATAL_ERROR "找不到 ONNX Runtime 的標頭檔或函式庫。請先執行 ./scripts/fetch-native-deps.sh")
+if(NOT EXISTS "${ORT_INCLUDE_DIR}/onnxruntime_c_api.h")
+    message(FATAL_ERROR "找不到 ONNX Runtime 的標頭檔。請先執行 ./scripts/fetch-native-deps.sh")
 endif()
-
-add_library(onnxruntime SHARED IMPORTED)
-set_target_properties(onnxruntime PROPERTIES IMPORTED_LOCATION "${ORT_LIBRARY}")
 
 add_library(ocr-jni SHARED ocr_jni.cpp)
 target_include_directories(ocr-jni PRIVATE "${ORT_INCLUDE_DIR}")
 target_compile_options(ocr-jni PRIVATE -Wall -Wextra)
-target_link_libraries(ocr-jni onnxruntime log)
+target_link_libraries(ocr-jni log dl)

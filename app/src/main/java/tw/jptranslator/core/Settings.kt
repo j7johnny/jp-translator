@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import tw.jptranslator.engine.asr.AsrAccel
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelCatalog
@@ -93,6 +94,8 @@ data class Settings(
     val llmGpu: Boolean = false,
     /** 本地翻譯模型的執行位置（自動／NPU／CPU）。 */
     val llmDevice: LlmDevice = LlmDevice.AUTO,
+    /** SenseVoice NPU／GPU 版的執行位置。 */
+    val asrAccel: AsrAccel = AsrAccel.AUTO,
     val asrThreads: Int = 4,
     /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
     val forceTaiwanChinese: Boolean = true,
@@ -225,6 +228,7 @@ class SettingsStore(context: Context) {
             llmParallel = prefs.getInt("llmParallel", d.llmParallel),
             llmGpu = prefs.getBoolean("llmGpu", d.llmGpu),
             llmDevice = prefs.getString("llmDevice", null)?.let { v -> LlmDevice.entries.firstOrNull { it.name == v } } ?: d.llmDevice,
+            asrAccel = prefs.getString("asrAccel", null)?.let { v -> AsrAccel.entries.firstOrNull { it.name == v } } ?: d.asrAccel,
             asrThreads = prefs.getInt("asrThreads", d.asrThreads),
             forceTaiwanChinese = prefs.getBoolean("forceTaiwanChinese", d.forceTaiwanChinese),
             cloudProvider = CloudProvider.fromName(prefs.getString("cloudProvider", null)),
@@ -322,6 +326,7 @@ class SettingsStore(context: Context) {
             .putInt("llmParallel", s.llmParallel)
             .putBoolean("llmGpu", s.llmGpu)
             .putString("llmDevice", s.llmDevice.name)
+            .putString("asrAccel", s.asrAccel.name)
             .putInt("asrThreads", s.asrThreads)
             .putBoolean("forceTaiwanChinese", s.forceTaiwanChinese)
             .putString("cloudProvider", s.cloudProvider.name)

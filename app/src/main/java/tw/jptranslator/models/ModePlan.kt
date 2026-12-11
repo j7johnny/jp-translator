@@ -85,20 +85,20 @@ object ModePlan {
         ModelSlot.ASR_JA -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "whisper-large-v3-turbo", "parakeet-tdt-ctc-0.6b-ja", "cohere-transcribe", "reazonspeech-k2-v2",
-                "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                "qwen3-asr-0.6b", "sensevoice-npu", "sensevoice", "moonshine-base-ja", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
-                "parakeet-tdt-ctc-0.6b-ja", "reazonspeech-k2-v2", "sensevoice", "moonshine-base-ja",
+                "parakeet-tdt-ctc-0.6b-ja", "reazonspeech-k2-v2", "sensevoice-npu", "sensevoice", "moonshine-base-ja",
                 "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }
         ModelSlot.ASR_ZH -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "fire-red-asr2-aed", "qwen3-asr-0.6b", "fire-red-asr2-ctc", "whisper-large-v3-turbo",
-                "cohere-transcribe", "x-asr-zh-en", "sensevoice", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                "cohere-transcribe", "x-asr-zh-en", "sensevoice-npu", "sensevoice", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
-                "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "fire-red-asr2-ctc",
+                "sensevoice-npu", "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "fire-red-asr2-ctc",
                 "whisper-large-v3-turbo", "cohere-transcribe", "fire-red-asr2-aed", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }

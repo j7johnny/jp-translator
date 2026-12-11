@@ -18,6 +18,7 @@ import tw.jptranslator.engine.cloud.CloudService
 import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LlmPerf
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelChooser
@@ -263,7 +264,8 @@ class TranslationService(
         // 小模型有時把人名照抄成原文：換成名詞表的譯文
         val out = Glossaries.enforce(finish(raw, to), terms)
         if (out.isBlank()) throw TranslateException("本地模型沒有產生譯文")
-        return Translation(out, "本地・${spec.name}", local = true)
+        val where = if (llm.lastDevice == LlmDevice.NPU) "（NPU）" else ""
+        return Translation(out, "本地・${spec.name}$where", local = true)
     }
 
     /**

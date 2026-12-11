@@ -140,8 +140,8 @@ class LogicTest {
                     else -> "慢"
                 }
             } else if (m.kind == ModelKind.ASR) {
-                // 不用下載的（手機內建、ML Kit）電腦上不能跑，寫實機的時間並註明
-                val pattern = if (m.bundled) "^10 秒語音約 ([\\d.]+) 秒（.*實機）$" else "^10 秒語音約 ([\\d.]+) 秒$"
+                // 電腦上不能跑的（手機內建、ML Kit、NPU 版）寫實機的時間並註明
+                val pattern = "^10 秒語音約 ([\\d.]+) 秒(（.*實機.*）)?$"
                 val sec = Regex(pattern).find(detail)?.groupValues?.get(1)?.toDouble()
                 assertTrue("${m.id} 速度寫法：${m.speed}", sec != null)
                 when {

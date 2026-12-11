@@ -410,6 +410,11 @@ class LocalLlm(
 
     private fun loadArgs(cfg: LlmConfig) = cfg.threads.coerceIn(1, 16)
 
+    /** 最近一趟翻譯在哪裡算（顯示在譯文下方：自動模式下 NPU 失敗會改用 CPU）。 */
+    @Volatile
+    var lastDevice: LlmDevice = LlmDevice.CPU
+        private set
+
     /** 記錄、狀態上標示這個模型在哪裡算。 */
     private fun mark(s: Session): String = when {
         backend.placement(s.handle) == LlmDevice.NPU -> NPU_MARK
@@ -679,6 +684,7 @@ class LocalLlm(
             }
         }
 
+        lastDevice = backend.placement(h)
         val label = "用 ${session.model.name} 翻譯${mark(session)}"
         val rc = NativeGuard.step("llm", label) { backend.run(h, slots, params, stats, callback) }
         // 正常情況下每一格都已經回報結束；保險起見，還留著的一律以錯誤結束，呼叫端才不會一直等

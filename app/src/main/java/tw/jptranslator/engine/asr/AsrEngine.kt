@@ -71,6 +71,8 @@ class AsrEngine(
     private val systemAsr: SystemAsr? = null,
     /** ML Kit 語音辨識（[AsrArch.MLKIT]）；單元測試沒有。 */
     private val mlKitAsr: MlKitAsr? = null,
+    /** SenseVoice NPU／GPU 版（[AsrArch.SENSE_VOICE_ACCEL]）；沒有打包 ONNX Runtime QNN 版時是 null。 */
+    private val accelAsr: AccelAsr? = null,
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "asr").apply { priority = Thread.MAX_PRIORITY - 1 }
@@ -120,6 +122,10 @@ class AsrEngine(
     suspend fun warmUp(lang: Lang?, useCase: UseCase = UseCase.CONVERSATION) {
         val spec = modelFor(lang, useCase) ?: return
         if (spec.asrArch.external) return
+        if (spec.asrArch == AsrArch.SENSE_VOICE_ACCEL) {
+            runCatching { withContext(dispatcher) { loadAccel(spec) } }
+            return
+        }
         runCatching { withContext(dispatcher) { recognizer(spec) } }
     }
 
@@ -136,6 +142,10 @@ class AsrEngine(
         val local = modelFor(lang, useCase)
         // 慢的模型（例如 Whisper）不做即時預覽，免得預覽卡住整句的正式辨識
         if (partial && local != null && !local.livePreview) return AsrResult("", lang ?: Lang.JA, "", 0)
+        // NPU 版還沒載入（第一次要編譯約 2 分鐘）：即時預覽先跳過，不要為了預覽卡住
+        if (partial && local?.asrArch == AsrArch.SENSE_VOICE_ACCEL && accelAsr?.isLoaded(models.fileOf(local, local.files.first()), settings.current.asrAccel) != true) {
+            return AsrResult("", lang ?: Lang.JA, "", 0)
+        }
         val useCloudFirst = !partial && cloudEnabled() &&
             (s.engineMode == EngineMode.CLOUD_FIRST || s.engineMode == EngineMode.CLOUD_ONLY || local == null)
 
@@ -206,8 +216,51 @@ class AsrEngine(
         return AsrResult(finish(raw, l), l, "本地・${spec.shortName}", System.currentTimeMillis() - t0)
     }
 
+    /** 這次 NPU 版實際用的執行位置（顯示在辨識結果的來源上）。 */
+    @Volatile
+    private var accelUsed: AsrAccel? = null
+
+    /** 在 [dispatcher] 上呼叫：載入 SenseVoice NPU 版（第一次用 NPU 要編譯約 2 分鐘，狀態顯示「載入中」）。 */
+    private fun loadAccel(spec: ModelSpec): AccelAsr {
+        val accel = accelAsr ?: throw AsrException("這個版本沒有 NPU／GPU 語音辨識")
+        val model = models.fileOf(spec, spec.files.first { it.path.endsWith(".onnx") })
+        val tokens = models.fileOf(spec, spec.files.first { it.path == "tokens.txt" })
+        val want = settings.current.asrAccel
+        if (accel.isLoaded(model, want)) return accel
+        val t0 = System.currentTimeMillis()
+        _status.value = AsrStatus.Loading(spec.name, t0)
+        try {
+            val used = NativeGuard.step("asr", "載入語音模型 ${spec.name}（${want.label}）") {
+                accel.load(model, tokens, want, settings.current.asrThreads.coerceIn(1, 8)) {
+                    _status.value = AsrStatus.Loading("${spec.shortName}（第一次在 NPU 上編譯，約 2 分鐘）", t0)
+                }
+            }
+            accelUsed = used
+            val now = System.currentTimeMillis()
+            _status.value = AsrStatus.Ready("${spec.shortName}（${used.label}）", now - t0, now)
+            return accel
+        } catch (e: Throwable) {
+            _status.value = AsrStatus.Error(e.message ?: "無法載入 ${spec.name}")
+            if (e is AsrException) throw e
+            throw AsrException("無法載入 ${spec.name}（${e.javaClass.simpleName}: ${e.message}）")
+        }
+    }
+
+    private suspend fun transcribeAccel(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult =
+        withContext(dispatcher) {
+            val accel = loadAccel(spec)
+            val t0 = System.currentTimeMillis()
+            val (raw, found) = NativeGuard.step("asr", "用 ${spec.name}（${accelUsed?.label ?: ""}）辨識語音") {
+                accel.transcribe(samples, lang)
+            }
+            val detected = lang ?: found ?: Lang.detect(raw)
+            AsrResult(finish(raw, detected), detected, "本地・SenseVoice（${accelUsed?.label ?: "NPU 版"}）", System.currentTimeMillis() - t0)
+        }
+
     private suspend fun transcribeLocal(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult =
-        if (spec.asrArch.external) transcribeExternal(spec, samples, lang) else withContext(dispatcher) {
+        if (spec.asrArch.external) transcribeExternal(spec, samples, lang)
+        else if (spec.asrArch == AsrArch.SENSE_VOICE_ACCEL) transcribeAccel(spec, samples, lang)
+        else withContext(dispatcher) {
             val loaded = recognizer(spec)
             val rec = loaded.recognizer
             // SenseVoice、Whisper 的語言設定在辨識時才讀取，可以直接換；空字串 = 自動判斷
@@ -374,7 +427,7 @@ class AsrEngine(
                 tokens = path(spec.files.first { it.path.endsWith("tokens.txt") }.path),
                 modelType = "whisper",
             )
-            AsrArch.SYSTEM, AsrArch.MLKIT, null -> throw AsrException("${spec.name} 不是 sherpa-onnx 的語音辨識模型")
+            AsrArch.SYSTEM, AsrArch.MLKIT, AsrArch.SENSE_VOICE_ACCEL, null -> throw AsrException("${spec.name} 不是 sherpa-onnx 的語音辨識模型")
         }.apply {
             numThreads = threads
             provider = "cpu"
@@ -390,6 +443,7 @@ class AsrEngine(
     suspend fun releaseAll() = withContext(dispatcher) {
         recognizers.values.forEach { it.recognizer.release() }
         recognizers.clear()
+        accelAsr?.release()
         _status.value = AsrStatus.Idle
     }
 

@@ -2,7 +2,8 @@
 # - 每次推送：跑單元測試、建置 APK，可在 Actions 頁面下載
 # - 推到 main（或手動執行）且 app/build.gradle.kts 的 versionName 還沒發佈過：
 #   建立 v<versionName> 標籤與 Release，附上簽好的 APK
-# - 推到整合測試分支 claude/npu-integration：同樣照 versionName 發佈，但標成「預先發行版」（測試版）
+# - 推到整合測試分支 claude/npu-integration：建置成另一個獨立的「測試版」App（tw.jptranslator.beta，-PbetaApp=true），
+#   照 versionName 發佈成「預先發行版」，可以和正式版同時裝
 # - 推送 v* 標籤（例如 v1.1.0）：建置並發佈（或覆蓋）該 Release 的 APK
 # 發佈需要簽章金鑰 secrets（見下面「準備簽章金鑰」），沒有就只建置不發佈
 name: Build Android APK
@@ -64,11 +65,20 @@ jobs:
           } > keystore.properties
           echo "has_key=true" >> "$GITHUB_OUTPUT"
 
+      - name: 是不是測試版
+        id: beta
+        run: |
+          if [[ "$GITHUB_REF" == refs/heads/claude/npu-integration ]]; then
+            echo "args=-PbetaApp=true" >> "$GITHUB_OUTPUT"; echo "prefix=jp-translator-beta" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"; echo "prefix=jp-translator" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 單元測試
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:testDebugUnitTest ${{ steps.beta.outputs.args }}
 
       - name: 建置 APK
-        run: ./gradlew --no-daemon :app:assembleRelease
+        run: ./gradlew --no-daemon :app:assembleRelease ${{ steps.beta.outputs.args }}
 
       - name: 決定版本
         id: ver
@@ -82,7 +92,7 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          name="jp-translator-${tag:-${GITHUB_SHA::7}}.apk"
+          name="${{ steps.beta.outputs.prefix }}-${tag:-${GITHUB_SHA::7}}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$name"
           echo "file=$name" >> "$GITHUB_OUTPUT"
 

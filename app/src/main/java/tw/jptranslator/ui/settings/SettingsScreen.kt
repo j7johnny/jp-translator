@@ -60,6 +60,7 @@ import tw.jptranslator.BuildConfig
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.ThemeMode
+import tw.jptranslator.engine.asr.AsrAccel
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.common.GroupLabel
@@ -140,6 +141,19 @@ fun SettingsScreen() {
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
+                }
+            }
+        }
+
+        if (g.accelAsrBundled) item {
+            Section("SenseVoice NPU 版的執行位置") {
+                Text(
+                    "只影響「SenseVoice Small（NPU／GPU 版）」這個語音模型（在模型頁下載，約 940 MB）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AsrAccel.entries.forEach { a ->
+                    OptionRow(a.label, s.asrAccel == a, { g.settings.update { it.copy(asrAccel = a) } }, body = a.blurb)
                 }
             }
         }
@@ -268,7 +282,8 @@ private val LICENSES = """
     • llama.cpp（MIT License）— 本地翻譯模型推論
     • Qualcomm GenieX（BSD-3-Clause＋Qualcomm 條款）— NPU 上的翻譯模型推論（內含 llama.cpp Hexagon 版）
     • sherpa-onnx（Apache License 2.0）— 本地語音辨識與 VAD
-    • ONNX Runtime（MIT License）
+    • ONNX Runtime（MIT License）— 含 QNN 執行方式（NPU／GPU 語音辨識）
+    • Qualcomm AI Engine Direct（QNN）執行函式庫（Qualcomm 條款）— NPU／GPU 語音辨識
     • Silero VAD（MIT License）
     • OpenCC（Apache License 2.0）— 簡繁與台灣用語轉換字典
     • Google ML Kit Text Recognition — 離線文字辨識（內建）
