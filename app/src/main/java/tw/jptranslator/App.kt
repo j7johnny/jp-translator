@@ -28,9 +28,15 @@ import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.CloudAsr
+import tw.jptranslator.engine.asr.MlKitAsr
+import tw.jptranslator.engine.asr.SystemAsr
 import tw.jptranslator.engine.audio.SpeechPipeline
 import tw.jptranslator.engine.cloud.CloudService
+import tw.jptranslator.core.Settings
+import tw.jptranslator.engine.llm.NpuBackends
 import tw.jptranslator.engine.llm.JniLlmBackend
+import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.engine.llm.RoutingLlmBackend
 import tw.jptranslator.engine.llm.LlamaNative
 import tw.jptranslator.engine.llm.LlmBudget
 import tw.jptranslator.engine.llm.LlmConfig
@@ -40,6 +46,7 @@ import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelKind
@@ -101,7 +108,11 @@ class AppGraph(val app: Application) {
         info.totalMem
     }.getOrDefault(8L shl 30)
 
-    val llm = LocalLlm(
+    /**
+     * 翻譯模型的執行位置：CPU（正式版的 llama.cpp）或 NPU（GenieX）。
+     * 沒有打包 GenieX 的版本（-Pnpu=false）只有 CPU。
+     */
+    val llmBackend = RoutingLlmBackend(
         JniLlmBackend {
             LlamaNative.init(
                 app.applicationInfo.nativeLibraryDir,
@@ -109,9 +120,30 @@ class AppGraph(val app: Application) {
                 File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
             )
         },
+        NpuBackends.create(app),
+    )
+
+    /**
+     * 上次是在 NPU 上載入或翻譯時被關掉的：這次「自動」先用 CPU，避免一打開就又閃退。
+     * （使用者明確選了 NPU 就照選的。）
+     */
+    val npuCrashedLastTime: Boolean = NativeGuard.interrupted.any { LocalLlm.NPU_MARK in it }
+
+    /** 這次實際用的執行位置。 */
+    fun llmDevice(s: Settings = settings.current): LlmDevice = when {
+        !llmBackend.npuBundled -> LlmDevice.CPU
+        s.llmDevice == LlmDevice.AUTO && npuCrashedLastTime -> LlmDevice.CPU
+        else -> s.llmDevice
+    }
+
+    val llm = LocalLlm(
+        llmBackend,
         config = {
             val s = settings.current
-            LlmConfig(nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0)
+            LlmConfig(
+                nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0,
+                device = llmDevice(s),
+            )
         },
         budget = { LlmBudget.forDevice(totalMemBytes, settings.current.llmKeepLoaded) },
     )
@@ -120,7 +152,22 @@ class AppGraph(val app: Application) {
     val thermal = ThermalWatch(app)
     val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC) { glossary.activeTerms() }
     val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
-    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr())
+    private val systemAsr = SystemAsr(app)
+    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app)).also {
+        // 手機內建的語音辨識要有 Android System Intelligence（被停用時不列為可用）；查一次要問套件管理員，30 秒內沿用
+        var checkedAt = 0L
+        var systemOk = false
+        models.builtInAvailable = { spec ->
+            if (spec.id != ModelCatalog.ASR_SYSTEM) true else {
+                val now = System.currentTimeMillis()
+                if (now - checkedAt > 30_000) {
+                    systemOk = systemAsr.available()
+                    checkedAt = now
+                }
+                systemOk
+            }
+        }
+    }
     val speech = SpeechPipeline(app.assets, asr)
     val ocr = OcrEngine(models, chooser)
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
@@ -174,7 +221,7 @@ class AppGraph(val app: Application) {
                 val llmId = if (s.engineMode == EngineMode.CLOUD_ONLY) null else translator.localModel(u, from)?.id
                 val needsAsr = ModePlan.slots(u).any { it.kind == ModelKind.ASR }
                 listOf(
-                    u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu,
+                    u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu, s.llmDevice,
                     if (needsAsr) asr.modelFor(Lang.JA, u)?.id else null,
                     if (needsAsr) asr.modelFor(Lang.ZH, u)?.id else null,
                     s.asrThreads,
@@ -186,8 +233,8 @@ class AppGraph(val app: Application) {
                     if (key == null) return@collect
                     val u = key[0] as UseCase
                     translator.prepare(u, key[1] as Lang?)
-                    if (key[6] != null) asr.warmUp(Lang.JA, u)
-                    if (key[7] != null && key[7] != key[6]) asr.warmUp(Lang.ZH, u)
+                    if (key[7] != null) asr.warmUp(Lang.JA, u)
+                    if (key[8] != null && key[8] != key[7]) asr.warmUp(Lang.ZH, u)
                 }
         }
     }

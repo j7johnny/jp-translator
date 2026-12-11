@@ -42,6 +42,9 @@ set(LLAMA_SUBPROCESS OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 
 add_subdirectory("${LLAMA_CPP_DIR}" build-llama)
+# 改名成 libp*.so，才能和 GenieX 內附的 llama.cpp 放在同一個 APK（見 llama_rename.cmake）
+include("${CMAKE_CURRENT_LIST_DIR}/llama_rename.cmake")
+rename_llama_libs("${LLAMA_CPP_DIR}")
 
 add_library(llama-jni SHARED llama_jni.cpp)
 

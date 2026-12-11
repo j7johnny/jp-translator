@@ -60,6 +60,7 @@ import tw.jptranslator.BuildConfig
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.ThemeMode
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.common.GroupLabel
 import tw.jptranslator.ui.common.OptionRow
@@ -102,6 +103,43 @@ fun SettingsScreen() {
             Section("翻譯模式") {
                 EngineMode.entries.forEach { mode ->
                     OptionRow(mode.label, s.engineMode == mode, { g.settings.update { it.copy(engineMode = mode) } }, body = mode.description)
+                }
+            }
+        }
+
+        item {
+            Section("本地翻譯的執行位置") {
+                val npuError by g.llmBackend.npuError.collectAsState()
+                if (!g.llmBackend.npuBundled) {
+                    Text(
+                        "這個版本只有 CPU。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LlmDevice.entries.forEach { d ->
+                        OptionRow(d.label, s.llmDevice == d, { g.settings.update { it.copy(llmDevice = d) } }, body = d.blurb)
+                    }
+                    Text(
+                        "模型檔不變，不用重新下載；換了之後下次翻譯時自動重新載入。ROG Phone 9 實測一句：CPU 約 0.6 秒、NPU 約 0.4 秒；" +
+                            "NPU 第一個字比較慢（約 0.25 秒）、比較耗電（約 13 W 對 10 W）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (g.npuCrashedLastTime && s.llmDevice == LlmDevice.AUTO) {
+                        Text(
+                            "上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU。重新開 App 會再試 NPU。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    npuError?.let {
+                        Text(
+                            (if (s.llmDevice == LlmDevice.AUTO) "NPU 不能用，已改用 CPU：" else "NPU 不能用：") + it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
@@ -228,6 +266,7 @@ fun SettingsScreen() {
 
 private val LICENSES = """
     • llama.cpp（MIT License）— 本地翻譯模型推論
+    • Qualcomm GenieX（BSD-3-Clause＋Qualcomm 條款）— NPU 上的翻譯模型推論（內含 llama.cpp Hexagon 版）
     • sherpa-onnx（Apache License 2.0）— 本地語音辨識與 VAD
     • ONNX Runtime（MIT License）
     • Silero VAD（MIT License）

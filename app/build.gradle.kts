@@ -12,6 +12,11 @@ plugins {
 // 會把各個畫面畫成 PNG 放在 app/build/visual/。平常建置與 CI 不會用到這些相依套件。
 val visualCheck = providers.gradleProperty("visualCheck").isPresent
 
+// NPU（Snapdragon Hexagon）上的翻譯：Qualcomm GenieX（預編譯的 llama.cpp＋Hexagon 後端）。預設打包；
+// -Pnpu=false 不打包（APK 小一些，只剩 CPU）。
+val withNpu = providers.gradleProperty("npu").orNull != "false"
+val geniexVersion = "0.12.0"
+
 // 發行版簽章（選用）：在專案根目錄的 keystore.properties 填 storeFile、storePassword、keyAlias、keyPassword
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -28,8 +33,10 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.7.0"
+        versionCode = 16
+        versionName = "1.8.0-beta1"
+
+        buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 
         ndk {
             // ROG Phone 9（Snapdragon 8 Elite）只需要 64 位元 ARM
@@ -96,6 +103,24 @@ android {
             // ggml 會在執行時從 nativeLibraryDir 載入最適合這顆 CPU 的後端 .so，
             // 所以原生函式庫要解壓到檔案系統，不能留在 APK 裡
             useLegacyPackaging = true
+            // GenieX 附的東西，這裡只用到 llama.cpp（含 Hexagon NPU 後端）和它的 JNI：
+            excludes += listOf(
+                // QAIRT（AI Hub 預編譯模型）執行環境：實測沒有適合的翻譯模型，不用
+                "**/libgeniex_plugin_qairt.so",
+                "**/libgeniex_vlm.so",
+                "**/libgeniex_core.so",
+                "**/libgeniex-proc.so",
+                "**/libgeniex-proc-vision.so",
+                // QNN 執行函式庫（QAIRT 用；llama.cpp 的 Hexagon 後端不需要）
+                "**/libQnn*.so",
+                "**/libhta_hexagon_runtime_*.so",
+                "**/libPlatformValidatorShared.so",
+                "**/libCalculator_skel.so",
+                "**/libcalculator.so",
+                // 沒有人用的 OpenMP（GenieX 的 llama.cpp 不連結它）。
+                // Hexagon 後端各代（libggml-htp-v73～v85，各約 1 MB）都留著，其他 Snapdragon 手機才能用
+                "**/libomp.so",
+            )
         }
         resources {
             excludes += listOf(
@@ -114,6 +139,9 @@ android {
         // 模型與字典不要再壓縮，讀取比較快
         noCompress += listOf("onnx", "txt")
     }
+
+    // NPU 後端只在打包 GenieX 時編譯（src/npu）；不打包時換成回傳 null 的版本（src/noNpu）
+    sourceSets["main"].java.srcDir(if (withNpu) "src/npu/java" else "src/noNpu/java")
 
     if (visualCheck) {
         sourceSets["test"].java.srcDir("src/visualTest/java")
@@ -187,11 +215,19 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
+    // 語音辨識的備用方式：Google ML Kit 的裝置上語音辨識（基本模式，靠 Google Play 服務）
+    implementation("com.google.mlkit:genai-speech-recognition:1.0.0-beta1")
+
     // 模型下載
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // 雲端備援：Claude API
     implementation("com.anthropic:anthropic-java:3.17.0")
+
+    if (withNpu) {
+        // Qualcomm GenieX（BSD-3-Clause＋Qualcomm 條款）：NPU 上跑同一個 GGUF。見 engine/llm/GenieXLlmBackend.kt
+        implementation("com.qualcomm.qti:geniex-android:$geniexVersion")
+    }
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

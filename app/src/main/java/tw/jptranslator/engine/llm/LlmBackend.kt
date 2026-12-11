@@ -13,6 +13,14 @@ interface LlmBackend {
 
     /** 載入模型，回傳代號；失敗回傳 0。 */
     fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int): Long
+
+    /** 照 [device] 載入（只有 [RoutingLlmBackend] 會分給 CPU／NPU；其他後端都照 [load]）。 */
+    fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int, device: LlmDevice): Long =
+        load(path, nCtx, threads, threadsBatch, slots, gpuLayers)
+
+    /** [handle] 實際在哪裡算（顯示用）。 */
+    fun placement(handle: Long): LlmDevice = LlmDevice.CPU
+
     fun free(handle: Long)
     fun setThreads(handle: Long, threads: Int, threadsBatch: Int)
     fun modelInfo(handle: Long): String

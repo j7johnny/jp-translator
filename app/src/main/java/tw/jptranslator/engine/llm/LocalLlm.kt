@@ -46,6 +46,8 @@ data class LlmConfig(
     val parallel: Int = 4,
     /** 放到 GPU 的層數；0 = 只用 CPU。 */
     val gpuLayers: Int = 0,
+    /** 在 CPU 還是 NPU 上算（見 [LlmDevice]；後端不支援 NPU 時一律是 CPU）。 */
+    val device: LlmDevice = LlmDevice.CPU,
 )
 
 /**
@@ -288,7 +290,7 @@ class LocalLlm(
         queue.offer(Wake)
     }
 
-    private fun keyOf(model: LlmModel, cfg: LlmConfig = config()): String = "${model.file.path}|${cfg.nCtx}|${cfg.gpuLayers}"
+    private fun keyOf(model: LlmModel, cfg: LlmConfig = config()): String = "${model.file.path}|${cfg.nCtx}|${cfg.gpuLayers}|${cfg.device}"
 
     private fun sizeOf(model: LlmModel): Long = runCatching { model.file.length() }.getOrDefault(0L)
 
@@ -408,6 +410,13 @@ class LocalLlm(
 
     private fun loadArgs(cfg: LlmConfig) = cfg.threads.coerceIn(1, 16)
 
+    /** 記錄、狀態上標示這個模型在哪裡算。 */
+    private fun mark(s: Session): String = when {
+        backend.placement(s.handle) == LlmDevice.NPU -> NPU_MARK
+        s.gpu -> GPU_MARK
+        else -> ""
+    }
+
     /** 載入（在翻譯執行緒上，等它載完）。已經載入就直接回傳。 */
     private fun sessionFor(model: LlmModel): Session {
         val cfg = config()
@@ -429,8 +438,9 @@ class LocalLlm(
         makeRoom(model, key, bytes)
         val gpu = cfg.gpuLayers > 0
         val threads = loadArgs(cfg)
-        val h = NativeGuard.step("llm", "載入翻譯模型 ${model.name}${if (gpu) GPU_MARK else ""}") {
-            backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers)
+        val where = if (cfg.device.wantsNpu) NPU_MARK else if (gpu) GPU_MARK else ""
+        val h = NativeGuard.step("llm", "載入翻譯模型 ${model.name}$where") {
+            backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers, cfg.device)
         }
         if (h == 0L) {
             _status.value = LlmStatus.Error("無法載入 ${model.name}", model.name)
@@ -484,8 +494,8 @@ class LocalLlm(
         val threads = loadArgs(cfg)
         loader.execute {
             val h = try {
-                NativeGuard.step("llm-load", "背景載入翻譯模型 ${model.name}") {
-                    backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers)
+                NativeGuard.step("llm-load", "背景載入翻譯模型 ${model.name}${if (cfg.device.wantsNpu) NPU_MARK else ""}") {
+                    backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers, cfg.device)
                 }
             } catch (t: Throwable) {
                 logE("背景載入 ${model.name} 失敗", t)
@@ -669,7 +679,7 @@ class LocalLlm(
             }
         }
 
-        val label = "用 ${session.model.name} 翻譯${if (session.gpu) GPU_MARK else ""}"
+        val label = "用 ${session.model.name} 翻譯${mark(session)}"
         val rc = NativeGuard.step("llm", label) { backend.run(h, slots, params, stats, callback) }
         // 正常情況下每一格都已經回報結束；保險起見，還留著的一律以錯誤結束，呼叫端才不會一直等
         for (r in running) r?.job?.fail(LlmException("本地模型產生失敗（錯誤碼 $rc）"))
@@ -741,6 +751,7 @@ class LocalLlm(
 
         /** 寫在「正在執行的步驟」紀錄裡：上次是在用 GPU 時閃退的話，下次啟動會自動關掉 GPU。 */
         const val GPU_MARK = "（GPU）"
+        const val NPU_MARK = "（NPU）"
 
         /** 這麼久之內翻譯過的模型算「有人正在用」：背景載入別的模型時不會為了騰位置卸掉它。 */
         const val BUSY_MS = 20_000L
