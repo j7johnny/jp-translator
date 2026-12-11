@@ -5,6 +5,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.ui.MainActivity
 
 /** 啟動檢查：建立 App（AppGraph）並打開主畫面，看會不會在 Java／Kotlin 層就出錯（原生函式庫在電腦上不會載入）。 */
@@ -14,6 +15,8 @@ class StartupCheckTest {
     @Test
     fun appAndMainActivityStart() {
         Robolectric.buildActivity(MainActivity::class.java).setup()
-        println("啟動成功：設定頁 ${App.graph.settings.current.llmDevice}")
+        StartupGuard.startupError?.let { throw AssertionError("建立 App 元件失敗：$it", it) }
+        check(!StartupGuard.safeMode) { "進了安全模式（沒有錯誤紀錄）" }
+        println("啟動成功：執行位置 ${App.graph.settings.current.llmDevice}")
     }
 }
