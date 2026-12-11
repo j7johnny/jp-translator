@@ -125,6 +125,12 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
 
     val hasActiveDownloads: Boolean get() = jobs.isNotEmpty()
 
+    /** [ids] 裡還沒下載好的模型（不用下載的、自己匯入的不算）。 */
+    fun missing(ids: List<String>): List<ModelSpec> = ids.mapNotNull(::spec).filter { !it.bundled && !it.custom && !isInstalled(it) }
+
+    /** 一鍵下載：[ids] 裡還沒下載的全部開始下載（已經在下載的不會重複）。 */
+    fun downloadAll(ids: List<String>) = missing(ids).forEach(::download)
+
     fun freeBytes(): Long = runCatching { StatFs(rootDir.path).availableBytes }.getOrDefault(0L)
 
     // ── 下載 ────────────────────────────────────────────────────

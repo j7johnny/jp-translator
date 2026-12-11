@@ -151,13 +151,24 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 `claude/npu-integration` 分支的 CI 用 `-PbetaApp=true` 建置成另一個獨立的 App（`tw.jptranslator.beta`，「旅日翻譯 測試版」），
 發佈成預先發行版，可以和正式版同時裝；設定、模型各自分開。確認沒問題才合併到 main。
 
-### 翻譯在哪裡算（CPU／NPU）🆕
+### 建議組合與翻譯在哪裡算（CPU／NPU）🆕
 
-「設定 → 本地翻譯的執行位置」：**自動**（預設，有 NPU 就用、載入失敗改用 CPU）、**NPU**、**CPU**。模型檔一樣，不用重新下載。
+「設定 → 用途」最上面是**建議組合**，可以一鍵下載全部建議模型（約 3.9 GB）；每個用法的卡片也能單獨一鍵下載、改回建議。
+每張卡片寫出用什麼模型、什麼推論（llama.cpp、sherpa-onnx、ONNX Runtime（QNN）…）、在哪個硬體上算（CPU、NPU、GPU）。
+
+| 用法 | 翻譯 | 語音（日／中） | 文字辨識 | 為什麼 |
+|---|---|---|---|---|
+| 對話 | Hy-MT3 1.8B・NPU | SenseVoice NPU 版・NPU | — | 一次一句、要快；NPU 首字 0.04 秒 |
+| 相機 | Hy-MT3 1.8B・CPU | — | PP-OCRv6 漫畫版 | 一次很多塊字，CPU 同時翻好幾句 |
+| 螢幕翻譯 | Hy-MT3 1.8B・CPU | — | PP-OCRv6 漫畫版 | 同上 |
+| 即時字幕 | PLaMo 0.8B・NPU | SenseVoice NPU 版・NPU | — | 越快越好（一句約 0.1 秒） |
+| 影片轉字幕 | Hy-MT3 1.8B・NPU | Whisper turbo・CPU／SenseVoice NPU 版 | — | 準確優先 |
+
+ROG Phone 9 實測（16 句、Hy-MT3 1.8B）：一句 CPU 0.54 秒、NPU 0.37 秒；第一個字 **NPU 0.04 秒、CPU 0.23 秒**（NPU 讀入提示快 6～8 倍）；
+耗電 CPU 約 10 W、NPU 約 13 W（每句的能量差不多）；兩邊譯文幾乎一樣。NPU 一次只翻一句。
+在「用途」點卡片可以改模型、改執行位置；其他選項會寫出和建議的差別（速度、大小、特點）。
 NPU 用的是 Qualcomm GenieX 內附的 llama.cpp（Hexagon 後端）；正式版自己的 llama.cpp 改名成 `libp*.so` 才能和它放在同一個 APK。
-ROG Phone 9 實測（16 句、Hy-MT3 1.8B）：一句 CPU 0.54～0.62 秒、NPU 0.37～0.43 秒；第一個字 CPU 0.04 秒、NPU 0.25 秒；耗電 CPU 約 10 W、NPU 約 13 W；
-兩邊譯文幾乎一樣。NPU 一次只翻一句（CPU 可以同時翻好幾句，整頁的漫畫可能還是 CPU 快）。上次在 NPU 上被關掉的話，這次自動模式先用 CPU。
-實測細節見探測分支的 `docs/手機推論實測報告.md`。
+上次在 NPU 上被關掉的話，這次照建議的先用 CPU。實測細節見探測分支的 `docs/手機推論實測報告.md`。
 
 ### 每種用法用哪個模型
 

@@ -52,6 +52,8 @@ class TranslationService(
     private val openCC: OpenCC,
     /** 名詞表：開著的名詞表裡的詞（角色名、地名的固定翻法）。 */
     private val glossary: () -> List<Term> = { emptyList() },
+    /** 各種用法的翻譯模型在哪裡算（CPU／NPU，見 AppGraph.llmDevice）。 */
+    private val deviceFor: (UseCase) -> LlmDevice = { LlmDevice.CPU },
 ) {
     /** 相機與螢幕翻譯會反覆看到同樣的文字，翻過的直接拿快取。 */
     private val cache = LruCache<String, Translation>(500)
@@ -73,7 +75,8 @@ class TranslationService(
     fun localModel(useCase: UseCase, from: Lang? = null): ModelSpec? =
         chooser.choose(useCase, ModelSlot.LLM) { from == null || canTranslateFrom(it, from) }.spec
 
-    fun llmModel(spec: ModelSpec) = LlmModel(models.primaryFile(spec), spec.name)
+    /** [spec] 用在 [useCase] 時的模型（同一個模型在不同用法可能一個跑 NPU、一個跑 CPU，各自算一份）。 */
+    fun llmModel(spec: ModelSpec, useCase: UseCase) = LlmModel(models.primaryFile(spec), spec.name, deviceFor(useCase))
 
     /**
      * 這一句實際要用的本地模型。[standIn]：不是這個用法最適合的，只是先借用已經載入的；
@@ -92,25 +95,25 @@ class TranslationService(
      */
     private fun pickLocal(useCase: UseCase, from: Lang): Pick? {
         val best = localModel(useCase, from) ?: return null
-        val bestModel = llmModel(best)
+        val bestModel = llmModel(best, useCase)
         if (llm.isReady(bestModel)) return Pick(best, false)
         val order = ModePlan.preference(useCase, ModelSlot.LLM)
         val installed = models.installedModels(ModelKind.LLM)
         // 已經載入、會這個方向的，照這個用法的偏好排
         val ready = installed
-            .filter { it.id != best.id && canTranslateFrom(it, from) && llm.isReady(llmModel(it)) }
+            .filter { it.id != best.id && canTranslateFrom(it, from) && llm.isReady(llmModel(it, useCase)) }
             .sortedBy { order.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
-        val busy = installed.filter { llm.isBusy(llmModel(it)) }
+        val busy = installed.filter { llm.isBusy(llmModel(it, useCase)) }
         val pick = decideLocal(
             best = best,
             ready = ready,
             busy = busy,
-            fitsWithBusy = busy.isEmpty() || llm.fits(bestModel, busy.map(::llmModel)),
+            fitsWithBusy = busy.isEmpty() || llm.fits(bestModel, busy.map { llmModel(it, useCase) }),
             waitForBest = useCase == UseCase.VIDEO_SUBTITLE || !settings.current.llmBackgroundLoad || !llm.backgroundLoadSupported(),
-            canKeepTogether = { llm.canKeepTogether(llmModel(it), bestModel) },
+            canKeepTogether = { llm.canKeepTogether(llmModel(it, useCase), bestModel) },
         )
         // 每一句都會走到這裡：已經在載入就不要再叫一次
-        if (pick.prefetchBest && !llm.isLoading(bestModel)) llm.prefetch(bestModel, keep = llmModel(pick.spec))
+        if (pick.prefetchBest && !llm.isLoading(bestModel)) llm.prefetch(bestModel, keep = llmModel(pick.spec, useCase))
         return pick
     }
 
@@ -121,7 +124,7 @@ class TranslationService(
     fun prepare(useCase: UseCase, from: Lang? = null) {
         if (settings.current.engineMode == EngineMode.CLOUD_ONLY) return
         val spec = localModel(useCase, from) ?: return
-        val model = llmModel(spec)
+        val model = llmModel(spec, useCase)
         if (!llm.isReady(model) && !llm.isLoading(model)) llm.prefetch(model)
     }
 
@@ -205,7 +208,7 @@ class TranslationService(
         for (useLocal in order) {
             try {
                 val result = if (useLocal) {
-                    translateLocal(local!!, input, from, to, contextLines, purpose, terms, onPartial)
+                    translateLocal(local!!, useCase, input, from, to, contextLines, purpose, terms, onPartial)
                 } else {
                     translateCloud(input, from, to, contextLines, purpose, terms, onPartial)
                 }
@@ -234,6 +237,7 @@ class TranslationService(
 
     private suspend fun translateLocal(
         spec: ModelSpec,
+        useCase: UseCase,
         text: String,
         from: Lang,
         to: Lang,
@@ -251,7 +255,7 @@ class TranslationService(
         // 譯文長度大約和原文相當；留足空間但避免小模型停不下來
         val maxTokens = (text.length * 3 + 48).coerceIn(64, 768)
         val raw = llm.generate(
-            model = llmModel(spec),
+            model = llmModel(spec, useCase),
             sampling = spec.sampling,
             maxTokens = maxTokens,
             onText = { partial -> onPartial(Glossaries.enforce(finish(partial, to), terms)) },
@@ -274,7 +278,7 @@ class TranslationService(
     suspend fun benchmark(threads: Int, parallel: Int): LlmPerf {
         val spec = localModel(UseCase.CONVERSATION, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型")
         return llm.benchmark(
-            model = llmModel(spec),
+            model = llmModel(spec, UseCase.CONVERSATION),
             sampling = spec.sampling,
             threads = threads,
             parallel = parallel,

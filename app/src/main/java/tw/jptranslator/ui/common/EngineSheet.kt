@@ -32,6 +32,10 @@ import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.UseCase
+import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.models.Hardware
+import tw.jptranslator.models.ModelFacts
+import tw.jptranslator.models.Recommended
 
 /**
  * 快速切換面板：點任何一頁左上角的引擎狀態就會出現，只管「這一頁的用法」要用哪些模型。
@@ -122,10 +126,11 @@ internal fun EngineSheetContent(useCase: UseCase, onDismiss: () -> Unit) {
 }
 
 /**
- * 一種用法裡的一樣（翻譯模型、日文語音、中文語音、文字辨識）：「自動」加上每個已下載、適用的模型。
- * 自動會挑哪一個直接寫在「自動」上；這個用法最建議的模型還沒下載時，在下面提一下。
+ * 一種用法裡的一樣（翻譯模型、日文語音、中文語音、文字辨識）。
+ * 最上面寫這個用法的建議（模型・推論・硬體），還沒下載時可以直接下載；
+ * 下面是「自動」和每個已下載、適用的模型：每一個都寫用什麼推論、在哪個硬體上算，以及和建議的差在哪裡。
+ * 翻譯模型另外可以選在哪裡算（照建議／NPU／CPU）。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SlotPicker(useCase: UseCase, slot: ModelSlot, onDismiss: () -> Unit) {
     val g = App.graph
@@ -133,10 +138,13 @@ internal fun SlotPicker(useCase: UseCase, slot: ModelSlot, onDismiss: () -> Unit
     val settings by g.settings.state.collectAsState()
     val models by g.models.models.collectAsState()
     val states by g.models.states.collectAsState()
+    @Suppress("UNUSED_VARIABLE")
+    val placements by g.llm.placements.collectAsState()
     val choice = remember(settings, states, useCase, slot) { g.chooser.choose(useCase, slot) }
     val options = remember(models, states, slot) {
         models.filter { it.kind == slot.kind && states[it.id] == InstallState.Installed && (slot.lang == null || slot.lang in it.languages) }
     }
+    val rec = remember(models, useCase, slot) { EngineInfo.recommended(useCase, slot) }
     val openModels = {
         onDismiss()
         when (slot.kind) {
@@ -146,29 +154,77 @@ internal fun SlotPicker(useCase: UseCase, slot: ModelSlot, onDismiss: () -> Unit
         }
     }
     fun pin(id: String?) = g.settings.update { it.withPinned(useCase, slot, id) }
+    val scheme = MaterialTheme.colorScheme
 
     GroupLabel(slot.label)
+    // 建議的組合（還沒下載時可以直接下載）
+    if (rec != null) {
+        val recState = states[rec.id] ?: InstallState.NotInstalled
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "建議：${rec.shortName}・${EngineInfo.runtimeAndHardware(rec, useCase)}" +
+                    when (recState) {
+                        is InstallState.Downloading -> "（下載中 ${(recState.fraction * 100).toInt()}%）"
+                        InstallState.Installed -> ""
+                        else -> "（還沒下載，${ModelManager.formatBytes(rec.totalBytes)}）"
+                    },
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            if (recState == InstallState.NotInstalled && !rec.bundled) TextButton(onClick = { g.models.download(rec) }) { Text("下載") }
+        }
+    }
     if (options.isEmpty()) {
         NoticeCard("還沒有下載${slot.label}的模型", actionLabel = "去下載", onAction = openModels)
         return
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val auto = if (!choice.pinned) choice.spec?.let { "自動・${it.shortName}" } ?: "自動" else "自動"
-        Pill(auto, !choice.pinned, { pin(null) })
-        options.forEach { spec ->
-            Pill(optionLabel(spec), choice.pinned && choice.spec?.id == spec.id, { pin(spec.id) })
+    val auto = choice.spec.takeIf { !choice.pinned }
+    OptionRow(
+        if (auto != null) "自動：${auto.shortName}" else "自動",
+        !choice.pinned,
+        { pin(null) },
+        body = if (auto != null) {
+            EngineInfo.runtimeAndHardware(auto, useCase) + if (auto.id == rec?.id) "（建議）" else "（建議的還沒下載，先用這個）"
+        } else "照這個用法的建議；建議的還沒下載時，用已下載裡最適合的",
+    )
+    options.forEach { spec ->
+        val body = buildString {
+            append(EngineInfo.runtimeAndHardware(spec, useCase))
+            if (spec.id == rec?.id) append("（建議）")
+            EngineInfo.diffFromRecommended(spec, useCase, slot)?.let { append('\n').append(it) }
         }
+        OptionRow(optionLabel(spec), choice.pinned && choice.spec?.id == spec.id, { pin(spec.id) }, body = body)
     }
-    choice.better?.let { better ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "這個用法最建議 ${better.shortName}（${ModelManager.formatBytes(better.totalBytes)}），還沒下載",
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = openModels) { Text("去下載") }
-        }
+    if (slot.kind == ModelKind.LLM && g.llmBackend.npuBundled) {
+        choice.spec?.let { spec -> DevicePicker(useCase, spec) }
+    }
+}
+
+/** 翻譯模型在哪裡算：照建議／NPU／CPU，各自寫出這個模型在手機上的速度和差別。 */
+@Composable
+private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
+    val g = App.graph
+    val settings by g.settings.state.collectAsState()
+    val pinned = settings.pinnedDevice(useCase)
+    val rec = Recommended.llmDevice(useCase)
+    fun set(d: LlmDevice?) = g.settings.update { it.withDevice(useCase, d) }
+    fun speed(hw: Hardware) = ModelFacts.phoneSec(spec, hw)?.let { "一句約 $it 秒（手機實測）、" } ?: ""
+    val npu = "${speed(Hardware.NPU)}讀入提示快、第一個字約 ${ModelFacts.FIRST_TOKEN_NPU} 秒；一次只翻一句"
+    val cpu = "${speed(Hardware.CPU)}第一個字約 ${ModelFacts.FIRST_TOKEN_CPU} 秒；可以同時翻好幾句（整頁字多時比較快）"
+    Spacer(Modifier.size(2.dp))
+    Text("${spec.shortName} 在哪裡算", style = MaterialTheme.typography.labelLarge)
+    OptionRow(
+        "照建議（${if (rec == LlmDevice.CPU) "CPU" else "NPU"}）",
+        pinned == null,
+        { set(null) },
+        body = (if (rec == LlmDevice.CPU) cpu else npu + "。NPU 不能用時自動改用 CPU") +
+            if (g.npuCrashedLastTime && rec != LlmDevice.CPU) "\n上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU" else "",
+    )
+    OptionRow("NPU", pinned == LlmDevice.NPU, { set(LlmDevice.NPU) }, body = npu + if (rec == LlmDevice.NPU) "" else "（和建議不同）")
+    OptionRow("CPU", pinned == LlmDevice.CPU, { set(LlmDevice.CPU) }, body = cpu + if (rec == LlmDevice.CPU) "" else "（和建議不同）")
+    g.llmBackend.npuError.collectAsState().value?.let {
+        Text("NPU 最近一次的錯誤：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
 

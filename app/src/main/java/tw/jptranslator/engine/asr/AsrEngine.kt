@@ -216,9 +216,10 @@ class AsrEngine(
         return AsrResult(finish(raw, l), l, "本地・${spec.shortName}", System.currentTimeMillis() - t0)
     }
 
-    /** 這次 NPU 版實際用的執行位置（顯示在辨識結果的來源上）。 */
+    /** SenseVoice NPU 版實際用的執行位置（還沒載入是 null）。 */
     @Volatile
-    private var accelUsed: AsrAccel? = null
+    var accelUsed: AsrAccel? = null
+        private set
 
     /** 在 [dispatcher] 上呼叫：載入 SenseVoice NPU 版（第一次用 NPU 要編譯約 2 分鐘，狀態顯示「載入中」）。 */
     private fun loadAccel(spec: ModelSpec): AccelAsr {

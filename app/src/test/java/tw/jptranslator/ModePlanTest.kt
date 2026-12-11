@@ -54,20 +54,26 @@ class ModePlanTest {
             assertEquals(u.name, "hy-mt3-1.8b", c.spec?.id)
             assertFalse(c.pinned)
         }
-        // 對話最適合的就是它：不提建議；看漫畫最建議的是 GalTransl，提一下
-        assertNull(pick(UseCase.CONVERSATION, ModelSlot.LLM, only).better)
-        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, only).better?.id)
-        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, only).better?.id)
+        // 對話、相機、螢幕、影片的建議組合就是它：不提建議；即時字幕建議的是 PLaMo 0.8B，提一下
+        for (u in listOf(UseCase.CONVERSATION, UseCase.CAMERA, UseCase.SCREEN, UseCase.VIDEO_SUBTITLE)) {
+            assertNull(u.name, pick(u, ModelSlot.LLM, only).better)
+        }
+        assertEquals("plamo-3-translate-0.8b", pick(UseCase.LIVE_SUBTITLE, ModelSlot.LLM, only).better?.id)
     }
 
     @Test
     fun eachUseCaseGetsItsOwnBestModel() {
+        // 建議組合（Recommended）優先：即時字幕用最快的 PLaMo 0.8B，其他用 Hy-MT3 1.8B
         val many = setOf("hy-mt3-1.8b", "plamo-3-translate-0.8b", "galtransl-v4-4b", "gemma-4-e4b")
         assertEquals("hy-mt3-1.8b", pick(UseCase.CONVERSATION, ModelSlot.LLM, many).spec?.id)
         assertEquals("hy-mt3-1.8b", pick(UseCase.CAMERA, ModelSlot.LLM, many).spec?.id)
-        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, many).spec?.id)
+        assertEquals("hy-mt3-1.8b", pick(UseCase.SCREEN, ModelSlot.LLM, many).spec?.id)
         assertEquals("plamo-3-translate-0.8b", pick(UseCase.LIVE_SUBTITLE, ModelSlot.LLM, many).spec?.id)
-        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, many).spec?.id)
+        assertEquals("hy-mt3-1.8b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, many).spec?.id)
+        // 建議的沒下載時，照原本的偏好挑：螢幕是 GalTransl、影片是 Gemma 4 E4B
+        val noHy = many - "hy-mt3-1.8b"
+        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, noHy).spec?.id)
+        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, noHy).spec?.id)
         // 都已經是最適合的：沒有建議
         assertTrue(UseCase.entries.all { pick(it, ModelSlot.LLM, many).better == null })
     }
@@ -153,6 +159,33 @@ class ModePlanTest {
         assertEquals("custom-1", ModePlan.choose(UseCase.CONVERSATION, ModelSlot.LLM, withCustom, installed, "custom-1").spec?.id)
         assertEquals("custom-1", ModePlan.choose(UseCase.CONVERSATION, ModelSlot.LLM, withCustom, { it.id == "custom-1" }).spec?.id)
     }
+
+    @Test
+    fun recommendedCombosAreConsistent() {
+        // 每個建議的模型都在清單裡，而且就是那個用法「自動」排第一的
+        for (u in UseCase.entries) for (slot in ModePlan.slots(u)) {
+            val id = tw.jptranslator.models.Recommended.model(u, slot)
+            assertTrue("$u $slot", id != null && ModelCatalog.builtIn.any { it.id == id })
+            assertEquals("$u $slot", id, ModePlan.preference(u, slot).first())
+        }
+        // 一次很多塊字的用 CPU，其他用 NPU
+        assertEquals(tw.jptranslator.engine.llm.LlmDevice.CPU, tw.jptranslator.models.Recommended.llmDevice(UseCase.SCREEN))
+        assertEquals(tw.jptranslator.engine.llm.LlmDevice.NPU, tw.jptranslator.models.Recommended.llmDevice(UseCase.CONVERSATION))
+    }
+
+    @Test
+    fun diffAgainstRecommendedUsesPhoneNumbersWhenKnown() {
+        val hy = ModelCatalog.llm.first { it.id == "hy-mt3-1.8b" }
+        val plamo = ModelCatalog.llm.first { it.id == "plamo-3-translate-0.8b" }
+        val gal = ModelCatalog.llm.first { it.id == "galtransl-v4-4b" }
+        val npu = tw.jptranslator.models.Hardware.NPU
+        val cpu = tw.jptranslator.models.Hardware.CPU
+        // 兩個都有手機實測：PLaMo 0.8B 在 NPU 0.11 秒、Hy-MT3 0.37 秒
+        assertTrue(tw.jptranslator.models.ModelFacts.diff(plamo, npu, hy, npu), "快約 3.4 倍（手機實測）" in tw.jptranslator.models.ModelFacts.diff(plamo, npu, hy, npu))
+        // 只有電腦的數字、兩邊都在 CPU：用電腦的比；只會一個方向要寫出來
+        val d = tw.jptranslator.models.ModelFacts.diff(gal, cpu, hy, cpu)
+        assertTrue(d, "慢約 2." in d && "（電腦實測）" in d && "只會日本語翻中文" in d && "多 " in d)
+    }
 }
 
 /** 最適合的翻譯模型還沒載入時，這一句用哪個模型（[TranslationService.decideLocal]）。 */
@@ -196,4 +229,5 @@ class StandInTest {
         assertEquals(plamo, TranslationService.decideLocal(hy, ready = listOf(plamo), busy = listOf(gal), fitsWithBusy = false, waitForBest = false) { false }.spec)
         assertEquals(TranslationService.Pick(hy, false), TranslationService.decideLocal(hy, ready = emptyList(), busy = listOf(gal), fitsWithBusy = false, waitForBest = false) { false })
     }
+
 }

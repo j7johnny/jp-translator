@@ -61,7 +61,6 @@ import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.ThemeMode
 import tw.jptranslator.engine.asr.AsrAccel
-import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.common.GroupLabel
 import tw.jptranslator.ui.common.OptionRow
@@ -109,38 +108,25 @@ fun SettingsScreen() {
         }
 
         item {
-            Section("本地翻譯的執行位置") {
+            Section("本地翻譯的執行位置（NPU／CPU）") {
                 val npuError by g.llmBackend.npuError.collectAsState()
-                if (!g.llmBackend.npuBundled) {
+                Text(
+                    if (!g.llmBackend.npuBundled) "這個版本只有 CPU。"
+                    else "每一種用法各自選，在「用途」那一頁點用法的卡片 → 翻譯模型下面。預設照建議組合：" +
+                        "對話、字幕放 NPU（ROG Phone 9 實測一句 0.37 秒、第一個字 0.04 秒；CPU 0.54 秒、0.23 秒），" +
+                        "相機、螢幕用 CPU 同時翻好幾句。NPU 不能用時自動改用 CPU。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (g.npuCrashedLastTime) {
                     Text(
-                        "這個版本只有 CPU。",
+                        "上次在 NPU 上翻譯時 App 被關閉，這次照建議的先用 CPU。重新開 App 會再試 NPU。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.error,
                     )
-                } else {
-                    LlmDevice.entries.forEach { d ->
-                        OptionRow(d.label, s.llmDevice == d, { g.settings.update { it.copy(llmDevice = d) } }, body = d.blurb)
-                    }
-                    Text(
-                        "模型檔不變，不用重新下載；換了之後下次翻譯時自動重新載入。ROG Phone 9 實測一句：CPU 約 0.6 秒、NPU 約 0.4 秒；" +
-                            "NPU 第一個字比較慢（約 0.25 秒）、比較耗電（約 13 W 對 10 W）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (g.npuCrashedLastTime && s.llmDevice == LlmDevice.AUTO) {
-                        Text(
-                            "上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU。重新開 App 會再試 NPU。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    npuError?.let {
-                        Text(
-                            (if (s.llmDevice == LlmDevice.AUTO) "NPU 不能用，已改用 CPU：" else "NPU 不能用：") + it,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
+                }
+                npuError?.let {
+                    Text("NPU 最近一次的錯誤（照建議的已改用 CPU）：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         }

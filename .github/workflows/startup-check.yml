@@ -26,3 +26,17 @@ jobs:
         run: |
           ./gradlew --no-daemon :app:testDebugUnitTest -PvisualCheck -PbetaApp=true --tests '*StartupCheckTest*' \
             || { for f in app/build/test-results/testDebugUnitTest/*Startup*.xml; do cat "$f"; done; exit 1; }
+      # 改到的畫面截圖（Robolectric），上傳成 artifact 看版面
+      - name: 畫面截圖
+        if: always()
+        continue-on-error: true
+        run: |
+          ./gradlew --no-daemon :app:testDebugUnitTest -PvisualCheck -PbetaApp=true \
+            --tests '*VisualCheckTest.settingsUses*' --tests '*VisualCheckTest.engineSheet*' --tests '*VisualCheckTest.settingsModels*' \
+            --tests '*VisualCheckTest.settingsSpeech*' --tests '*VisualCheckTest.settingsGeneral*'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: app/build/visual/*.png
+          if-no-files-found: warn

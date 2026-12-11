@@ -34,8 +34,11 @@ sealed interface LlmStatus {
 
 class LlmException(message: String) : Exception(message)
 
-/** 要用的模型檔。 */
-data class LlmModel(val file: File, val name: String)
+/**
+ * 要用的模型檔。[device]：在哪裡算（null＝照 [LlmConfig.device]）。同一個檔案在 CPU、NPU 上各算一份
+ * （例如對話用 NPU、相機用 CPU 同時翻好幾句）。
+ */
+data class LlmModel(val file: File, val name: String, val device: LlmDevice? = null)
 
 /** 載入與執行的設定（由設定頁決定）。 */
 data class LlmConfig(
@@ -219,6 +222,11 @@ class LocalLlm(
     /** 記憶體裡的模型名稱（最近用過的排在前面）。 */
     val loaded: StateFlow<List<String>> = _loaded.asStateFlow()
 
+    private val _placements = MutableStateFlow<Map<String, Set<LlmDevice>>>(emptyMap())
+
+    /** 記憶體裡的模型各在哪裡算（模型名稱 → CPU／NPU；自動模式下 NPU 失敗改用 CPU 的會寫 CPU）。 */
+    val placements: StateFlow<Map<String, Set<LlmDevice>>> = _placements.asStateFlow()
+
     private val _perf = MutableStateFlow<LlmPerf?>(null)
 
     /** 最近一趟翻譯的速度。 */
@@ -290,12 +298,21 @@ class LocalLlm(
         queue.offer(Wake)
     }
 
-    private fun keyOf(model: LlmModel, cfg: LlmConfig = config()): String = "${model.file.path}|${cfg.nCtx}|${cfg.gpuLayers}|${cfg.device}"
+    private fun keyOf(model: LlmModel, cfg: LlmConfig = config()): String =
+        "${model.file.path}|${cfg.nCtx}|${cfg.gpuLayers}|${deviceOf(model, cfg)}"
+
+    private fun deviceOf(model: LlmModel, cfg: LlmConfig): LlmDevice = model.device ?: cfg.device
 
     private fun sizeOf(model: LlmModel): Long = runCatching { model.file.length() }.getOrDefault(0L)
 
     /** 這個模型已經載入、可以馬上用（任何執行緒都可以呼叫）。 */
     fun isReady(model: LlmModel): Boolean = keyOf(model) in readyKeys
+
+    /** [model] 已經載入的話，實際在哪裡算（自動模式下 NPU 失敗會是 CPU）；還沒載入是 null。 */
+    fun placementOf(model: LlmModel): LlmDevice? = placementKeys[keyOf(model)]
+
+    @Volatile
+    private var placementKeys: Map<String, LlmDevice> = emptyMap()
 
     /** 這個模型正在背景載入。 */
     fun isLoading(model: LlmModel): Boolean = keyOf(model) in loadingKeys
@@ -360,7 +377,9 @@ class LocalLlm(
         loadingKeys = (pending.keys - cancelledPending).toSet()
         usedAt = sessions.mapValues { it.value.lastUsed }
         loadedBytes = sessions.mapValues { it.value.bytes }
-        _loaded.value = sessions.values.map { it.model.name }.asReversed()
+        _loaded.value = sessions.values.map { it.model.name }.distinct().asReversed()
+        placementKeys = sessions.mapValues { backend.placement(it.value.handle) }
+        _placements.value = sessions.values.groupBy({ it.model.name }, { backend.placement(it.handle) }).mapValues { it.value.toSet() }
     }
 
     private fun freeSession(key: String) {
@@ -383,7 +402,10 @@ class LocalLlm(
      * [protect] 裡的不卸；只卸 [protect] 以外的也騰不出位置時回傳 false（什麼都不卸）。
      */
     private fun makeRoom(model: LlmModel, key: String, bytes: Long, protect: Set<String> = emptySet()): Boolean {
-        sessions.keys.filter { it != key && it.startsWith("${model.file.path}|") && it !in protect }.forEach(::freeSession)
+        // 同一個模型、舊設定（內容長度等）的那一份卸掉；在另一個硬體上的那一份（例如 CPU 版、NPU 版）留著
+        val device = key.substringAfterLast('|')
+        sessions.keys.filter { it != key && it.startsWith("${model.file.path}|") && it.endsWith("|$device") && it !in protect }
+            .forEach(::freeSession)
         if (protect.isNotEmpty()) {
             // 先算算看：卸掉所有沒保護的，夠不夠
             val bgt = budget()
@@ -443,9 +465,10 @@ class LocalLlm(
         makeRoom(model, key, bytes)
         val gpu = cfg.gpuLayers > 0
         val threads = loadArgs(cfg)
-        val where = if (cfg.device.wantsNpu) NPU_MARK else if (gpu) GPU_MARK else ""
+        val dev = deviceOf(model, cfg)
+        val where = if (dev.wantsNpu) NPU_MARK else if (gpu) GPU_MARK else ""
         val h = NativeGuard.step("llm", "載入翻譯模型 ${model.name}$where") {
-            backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers, cfg.device)
+            backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers, dev)
         }
         if (h == 0L) {
             _status.value = LlmStatus.Error("無法載入 ${model.name}", model.name)
@@ -499,8 +522,8 @@ class LocalLlm(
         val threads = loadArgs(cfg)
         loader.execute {
             val h = try {
-                NativeGuard.step("llm-load", "背景載入翻譯模型 ${model.name}${if (cfg.device.wantsNpu) NPU_MARK else ""}") {
-                    backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers, cfg.device)
+                NativeGuard.step("llm-load", "背景載入翻譯模型 ${model.name}${if (deviceOf(model, cfg).wantsNpu) NPU_MARK else ""}") {
+                    backend.load(model.file.path, cfg.nCtx, threads, threads, LlamaNative.MAX_SLOTS, cfg.gpuLayers, deviceOf(model, cfg))
                 }
             } catch (t: Throwable) {
                 logE("背景載入 ${model.name} 失敗", t)

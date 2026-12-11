@@ -464,6 +464,20 @@ class VisualCheckTest(private val dark: Boolean) {
         shot("5-settings-ocr-builtin") { SettingsTab(SettingsPage.OCR_MODELS) {} }
     }
 
+    /** 用途頁：最上面的建議組合（一鍵下載），每張卡片寫模型・推論・硬體。 */
+    @Test
+    fun settingsUses() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("5-settings-uses") { SettingsTab(SettingsPage.USES) {} }
+    }
+
+    /** 即時字幕的引擎：建議的、其他選項和建議的差別、翻譯在哪裡算。 */
+    @Test
+    fun engineSheetLive() {
+        fakeModels("hy-mt3-1.8b", "plamo-3-translate-0.8b", "sensevoice-npu", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
+        shot("6-engine-sheet-live") { EngineSheetContent(UseCase.LIVE_SUBTITLE) {} }
+    }
+
     @Test
     fun engineSheet() {
         fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")

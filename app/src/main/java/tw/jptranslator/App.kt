@@ -49,6 +49,7 @@ import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelKind
@@ -145,11 +146,18 @@ class AppGraph(val app: Application) {
      */
     val npuCrashedLastTime: Boolean = NativeGuard.interrupted.any { LocalLlm.NPU_MARK in it }
 
-    /** 這次實際用的執行位置。 */
-    fun llmDevice(s: Settings = settings.current): LlmDevice = when {
-        !llmBackend.npuBundled -> LlmDevice.CPU
-        s.llmDevice == LlmDevice.AUTO && npuCrashedLastTime -> LlmDevice.CPU
-        else -> s.llmDevice
+    /**
+     * [useCase] 的翻譯模型要在哪裡算（交給 LocalLlm）。使用者指定的照指定；沒指定就照建議組合（[Recommended.llmDevice]），
+     * 建議 NPU 的用 [LlmDevice.AUTO]：NPU 載入失敗自動改用 CPU。上次在 NPU 上被關掉的話，這次照建議的先用 CPU。
+     */
+    fun llmDevice(useCase: UseCase, s: Settings = settings.current): LlmDevice {
+        if (!llmBackend.npuBundled) return LlmDevice.CPU
+        s.pinnedDevice(useCase)?.let { return it }
+        return when {
+            Recommended.llmDevice(useCase) == LlmDevice.CPU -> LlmDevice.CPU
+            npuCrashedLastTime -> LlmDevice.CPU
+            else -> LlmDevice.AUTO
+        }
     }
 
     val llm = LocalLlm(
@@ -158,7 +166,6 @@ class AppGraph(val app: Application) {
             val s = settings.current
             LlmConfig(
                 nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0,
-                device = llmDevice(s),
             )
         },
         budget = { LlmBudget.forDevice(totalMemBytes, settings.current.llmKeepLoaded) },
@@ -166,7 +173,7 @@ class AppGraph(val app: Application) {
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
     val thermal = ThermalWatch(app)
-    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC) { glossary.activeTerms() }
+    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() }) { u -> llmDevice(u) }
     val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
     private val systemAsr = SystemAsr(app)
     /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
@@ -240,7 +247,7 @@ class AppGraph(val app: Application) {
                 val llmId = if (s.engineMode == EngineMode.CLOUD_ONLY) null else translator.localModel(u, from)?.id
                 val needsAsr = ModePlan.slots(u).any { it.kind == ModelKind.ASR }
                 listOf(
-                    u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu, s.llmDevice,
+                    u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu, s.modeDevices,
                     if (needsAsr) asr.modelFor(Lang.JA, u)?.id else null,
                     if (needsAsr) asr.modelFor(Lang.ZH, u)?.id else null,
                     s.asrThreads, s.asrAccel,

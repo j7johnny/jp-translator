@@ -138,7 +138,7 @@ fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) 
     val local = remember(settings, states, useCase, screenSource) {
         g.translator.localModel(useCase, g.preloadDirection(useCase, screenSource))
     }
-    val localReady = remember(local, loadedNames) { local != null && g.llm.isReady(g.translator.llmModel(local)) }
+    val localReady = remember(local, loadedNames) { local != null && g.llm.isReady(g.translator.llmModel(local, useCase)) }
     // 這一頁的模型還沒載好時，先拿來翻的那個（已經載入的其他模型）
     val standIn = if (local != null && !localReady) loadedNames.firstOrNull { it != local.name } else null
     val cloudOk = settings.cloudReady
@@ -179,9 +179,10 @@ fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) 
                 // 只會一個方向的模型要標出來（放前面，字太長被截掉時還看得到），不然看起來像兩個方向都能翻
                 val lead = local.promptStyle.onlyFrom?.let { "只${it.short}→${it.other.short}" } ?: "本地"
                 Icons.Outlined.Memory to when {
-                    localReady -> "$lead・${local.shortName}"
+                    // 寫出在哪個硬體上算（NPU 不能用、自動改 CPU 時也寫出來）
+                    localReady -> "$lead・${local.shortName}・${EngineInfo.hardwareLabel(local, useCase)}"
                     // 還沒載入（例如上次閃退後暫停自動載入）：第一次翻譯時才會載入
-                    else -> "$lead・${local.shortName}（尚未載入）"
+                    else -> "$lead・${local.shortName}・${EngineInfo.hardwareLabel(local, useCase)}（尚未載入）"
                 }
             }
         }
