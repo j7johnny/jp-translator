@@ -1,0 +1,50 @@
+# App 的 NPU／GPU 語音辨識要用的模型（models-npu/ 的腳本產生），發佈到「npu-models」預先發行 Release，App 直接下載。
+# SenseVoice：探測時做的 LayerNorm 融合版（probe-models Release 的 sensevoice-ln.onnx）→ 固定 15 秒輸入的版本。
+name: Build NPU models
+
+on:
+  push:
+    paths:
+      - "models-npu/**"
+      - ".github/workflows/npu-models.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 建立／更新 Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安裝套件（版本固定，輸出才會每次都一樣）
+        run: pip install onnx==1.23.2 numpy==2.5.3 protobuf==7.36.1
+
+      - name: 下載 LayerNorm 融合版 SenseVoice
+        run: |
+          mkdir -p out
+          curl -sSL -o ln.onnx https://github.com/${{ github.repository }}/releases/download/probe-models/sensevoice-ln.onnx
+          echo "f7685c6e77702d29cf0f03d918520e5b6b4d9c786340573fe31550b0e3d33c0f  ln.onnx" | sha256sum -c
+
+      - name: 產生固定形狀版
+        run: |
+          python models-npu/sensevoice_static.py ln.onnx out/sensevoice-npu-15s.onnx 15
+          rm ln.onnx
+          cd out && sha256sum *.onnx | tee SHA256SUMS && ls -l
+
+      - name: 發佈成 Release（預先發行）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=npu-models
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" out/* --clobber
+          else
+            gh release create "$tag" out/* --prerelease --target "$GITHUB_SHA" \
+              --title "NPU／GPU 語音辨識用的模型" \
+              --notes "models-npu/ 的腳本產生：SenseVoice Small（LayerNorm 融合、固定 15 秒輸入），給旅日翻譯測試版的「SenseVoice NPU 版」下載用。"
+          fi
