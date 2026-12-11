@@ -91,7 +91,14 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     /** 主要的模型檔（GGUF 只有一個檔案）。 */
     fun primaryFile(spec: ModelSpec): File = fileOf(spec, spec.files.first())
 
-    fun isInstalled(spec: ModelSpec): Boolean = spec.files.all { f ->
+    /**
+     * 不用下載的模型這支手機能不能用（例如手機內建的語音辨識要有 Android System Intelligence）。
+     * 由 AppGraph 設定；預設都能用。
+     */
+    @Volatile
+    var builtInAvailable: (ModelSpec) -> Boolean = { true }
+
+    fun isInstalled(spec: ModelSpec): Boolean = if (spec.bundled) builtInAvailable(spec) else spec.files.all { f ->
         val file = fileOf(spec, f)
         file.exists() && (f.size <= 0 || file.length() == f.size)
     }

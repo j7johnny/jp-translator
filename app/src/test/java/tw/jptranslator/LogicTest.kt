@@ -140,7 +140,9 @@ class LogicTest {
                     else -> "慢"
                 }
             } else if (m.kind == ModelKind.ASR) {
-                val sec = Regex("^10 秒語音約 ([\\d.]+) 秒$").find(detail)?.groupValues?.get(1)?.toDouble()
+                // 不用下載的（手機內建、ML Kit）電腦上不能跑，寫實機的時間並註明
+                val pattern = if (m.bundled) "^10 秒語音約 ([\\d.]+) 秒（.*實機）$" else "^10 秒語音約 ([\\d.]+) 秒$"
+                val sec = Regex(pattern).find(detail)?.groupValues?.get(1)?.toDouble()
                 assertTrue("${m.id} 速度寫法：${m.speed}", sec != null)
                 when {
                     sec!! <= 0.3 -> "很快"
@@ -223,8 +225,10 @@ class LogicTest {
                 assertTrue(m.id, m.bundled || m.files.all { it.size > 0 && Regex("^https://huggingface\\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/.+").matches(it.url) })
                 continue
             }
-            assertTrue(m.id, m.files.isNotEmpty() && m.files.all { it.size > 0 && it.url.endsWith(it.path) })
             if (m.kind == ModelKind.ASR) assertTrue(m.id, m.asrArch != null)
+            // 不用下載的語音辨識（手機內建、ML Kit）沒有檔案
+            if (m.bundled && m.kind == ModelKind.ASR) continue
+            assertTrue(m.id, m.files.isNotEmpty() && m.files.all { it.size > 0 && it.url.endsWith(it.path) })
         }
         assertEquals(1, ModelCatalog.llm.count { it.recommended })
         // 內建的文字辨識一定在，而且是設定的預設值

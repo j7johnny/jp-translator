@@ -67,6 +67,10 @@ class AsrEngine(
     private val settings: SettingsStore,
     private val openCC: OpenCC,
     private val cloudAsr: CloudAsr,
+    /** 手機內建的語音辨識（[AsrArch.SYSTEM]）；單元測試沒有。 */
+    private val systemAsr: SystemAsr? = null,
+    /** ML Kit 語音辨識（[AsrArch.MLKIT]）；單元測試沒有。 */
+    private val mlKitAsr: MlKitAsr? = null,
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "asr").apply { priority = Thread.MAX_PRIORITY - 1 }
@@ -115,6 +119,7 @@ class AsrEngine(
     /** 預先載入常用的辨識模型，第一次說話時就不用等。 */
     suspend fun warmUp(lang: Lang?, useCase: UseCase = UseCase.CONVERSATION) {
         val spec = modelFor(lang, useCase) ?: return
+        if (spec.asrArch.external) return
         runCatching { withContext(dispatcher) { recognizer(spec) } }
     }
 
@@ -186,8 +191,23 @@ class AsrEngine(
         return AsrResult(finish(raw, detected), detected, "雲端・${s.cloudAsrModel}", System.currentTimeMillis() - t0)
     }
 
+    /** 不是 sherpa-onnx 的辨識方式（手機內建、ML Kit）：各自有自己的執行緒，不佔用 [dispatcher]。 */
+    private val AsrArch?.external: Boolean get() = this == AsrArch.SYSTEM || this == AsrArch.MLKIT
+
+    private suspend fun transcribeExternal(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult {
+        // 這兩種都不會自己判斷語言：沒指定時（不該發生：modelFor(null) 不會選它們）當作日文
+        val l = lang ?: Lang.JA
+        val t0 = System.currentTimeMillis()
+        val raw = when (spec.asrArch) {
+            AsrArch.SYSTEM -> (systemAsr ?: throw AsrException("這個版本沒有內建語音辨識")).transcribe(samples, l)
+            AsrArch.MLKIT -> (mlKitAsr ?: throw AsrException("這個版本沒有 ML Kit 語音辨識")).transcribe(samples, l)
+            else -> throw AsrException("${spec.name} 不是這種辨識方式")
+        }
+        return AsrResult(finish(raw, l), l, "本地・${spec.shortName}", System.currentTimeMillis() - t0)
+    }
+
     private suspend fun transcribeLocal(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult =
-        withContext(dispatcher) {
+        if (spec.asrArch.external) transcribeExternal(spec, samples, lang) else withContext(dispatcher) {
             val loaded = recognizer(spec)
             val rec = loaded.recognizer
             // SenseVoice、Whisper 的語言設定在辨識時才讀取，可以直接換；空字串 = 自動判斷
@@ -354,7 +374,7 @@ class AsrEngine(
                 tokens = path(spec.files.first { it.path.endsWith("tokens.txt") }.path),
                 modelType = "whisper",
             )
-            null -> throw AsrException("${spec.name} 不是語音辨識模型")
+            AsrArch.SYSTEM, AsrArch.MLKIT, null -> throw AsrException("${spec.name} 不是 sherpa-onnx 的語音辨識模型")
         }.apply {
             numThreads = threads
             provider = "cpu"

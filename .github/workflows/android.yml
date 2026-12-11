@@ -2,13 +2,14 @@
 # - 每次推送：跑單元測試、建置 APK，可在 Actions 頁面下載
 # - 推到 main（或手動執行）且 app/build.gradle.kts 的 versionName 還沒發佈過：
 #   建立 v<versionName> 標籤與 Release，附上簽好的 APK
+# - 推到整合測試分支 claude/npu-integration：同樣照 versionName 發佈，但標成「預先發行版」（測試版）
 # - 推送 v* 標籤（例如 v1.1.0）：建置並發佈（或覆蓋）該 Release 的 APK
 # 發佈需要簽章金鑰 secrets（見下面「準備簽章金鑰」），沒有就只建置不發佈
 name: Build Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/npu-integration]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -74,7 +75,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME"; mode=tag
-          elif [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" != pull_request ]]; then
+          elif [[ ("$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/heads/claude/npu-integration) && "$GITHUB_EVENT_NAME" != pull_request ]]; then
             tag="v$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)"; mode=version
           else
             tag=""; mode=none
@@ -120,4 +121,7 @@ jobs:
             echo "旅日翻譯 $TAG" > "$notes"
           fi
           printf '\nAPK SHA-256：`%s`\n' "$(sha256sum "$APK" | cut -d' ' -f1)" >> "$notes"
-          gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$notes"
+          # 版本名稱有「-」（例如 1.8.0-beta1）的是測試版：標成預先發行版，不會變成「最新版本」
+          pre=""
+          if [[ "$TAG" == *-* ]]; then pre="--prerelease"; fi
+          gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$notes" $pre

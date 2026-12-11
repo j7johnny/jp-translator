@@ -54,6 +54,8 @@ object ModePlan {
      * - 日文：Parakeet 又快又有標點；影片轉字幕用最準的 Whisper turbo。
      * - 中文：平常用 SenseVoice／X-ASR（快）；影片轉字幕用最準的 FireRedASR2 完整版、Qwen3-ASR。
      *
+     * 不用下載的語音辨識（手機內建、ML Kit）排在最後：都沒下載語音模型時還是能用。
+     *
      * 文字辨識：PP-OCRv6 漫畫版在漫畫頁、菜單照片、告示、App 畫面上都比官方版準、也比較快，所以相機、螢幕都排第一；
      * 都沒下載就用內建的 ML Kit。
      */
@@ -83,21 +85,21 @@ object ModePlan {
         ModelSlot.ASR_JA -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "whisper-large-v3-turbo", "parakeet-tdt-ctc-0.6b-ja", "cohere-transcribe", "reazonspeech-k2-v2",
-                "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja",
+                "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
                 "parakeet-tdt-ctc-0.6b-ja", "reazonspeech-k2-v2", "sensevoice", "moonshine-base-ja",
-                "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe",
+                "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }
         ModelSlot.ASR_ZH -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "fire-red-asr2-aed", "qwen3-asr-0.6b", "fire-red-asr2-ctc", "whisper-large-v3-turbo",
-                "cohere-transcribe", "x-asr-zh-en", "sensevoice",
+                "cohere-transcribe", "x-asr-zh-en", "sensevoice", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
                 "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "fire-red-asr2-ctc",
-                "whisper-large-v3-turbo", "cohere-transcribe", "fire-red-asr2-aed",
+                "whisper-large-v3-turbo", "cohere-transcribe", "fire-red-asr2-aed", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }
         ModelSlot.OCR -> listOf(ModelCatalog.OCR_MANGA, "pp-ocrv6-small", ModelCatalog.OCR_BUILT_IN)

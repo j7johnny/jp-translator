@@ -430,7 +430,14 @@ private fun ModelCard(
         }
         Spacer(Modifier.height(10.dp))
         when (state) {
-            InstallState.NotInstalled -> FilledTonalButton(onClick = onDownload) {
+            // 不用下載、但這支手機現在不能用的（例如手機內建語音辨識，Android System Intelligence 被停用時）
+            InstallState.NotInstalled -> if (spec.bundled) {
+                Text(
+                    "這支手機目前不能用（請確認「Android System Intelligence」沒有被停用）",
+                    color = scheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else FilledTonalButton(onClick = onDownload) {
                 Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("下載")
