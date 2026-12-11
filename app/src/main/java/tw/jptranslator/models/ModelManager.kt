@@ -54,6 +54,14 @@ data class CustomModel(
  */
 class ModelManager(private val context: Context, private val scope: CoroutineScope) {
 
+    /**
+     * 不用下載的模型這支手機能不能用（例如手機內建的語音辨識要有 Android System Intelligence）。
+     * 由 AppGraph 設定；預設都能用。
+     * 要宣告在最前面：建構時的 init 就會呼叫 [isInstalled]（宣告在後面的話那時還是 null，App 一打開就閃退）。
+     */
+    @Volatile
+    var builtInAvailable: (ModelSpec) -> Boolean = { true }
+
     val rootDir: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "models").apply { mkdirs() }
 
     private val customIndex = File(rootDir, "custom-models.json")
@@ -90,13 +98,6 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
 
     /** 主要的模型檔（GGUF 只有一個檔案）。 */
     fun primaryFile(spec: ModelSpec): File = fileOf(spec, spec.files.first())
-
-    /**
-     * 不用下載的模型這支手機能不能用（例如手機內建的語音辨識要有 Android System Intelligence）。
-     * 由 AppGraph 設定；預設都能用。
-     */
-    @Volatile
-    var builtInAvailable: (ModelSpec) -> Boolean = { true }
 
     fun isInstalled(spec: ModelSpec): Boolean = if (spec.bundled) builtInAvailable(spec) else spec.files.all { f ->
         val file = fileOf(spec, f)
