@@ -128,7 +128,7 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | X-ASR 中英 🆕 | 168 MB | 中（可夾英文） | X-ASR 專案（上海交大等）・2026-05 | 很快・0.2 秒 | 中英夾雜最漂亮、有標點；「開放時間」聽成「開飯時間」 |
 | FireRedASR2 精簡版 | 740 MB | 中 | 小紅書 FireRedTeam・2026-02 | 中等・1.7 秒 | 國語比 SenseVoice 準；夾雜的英文會拼錯 |
 | FireRedASR2 完整版 🆕 | 1.15 GB | 中 | 小紅書 FireRedTeam・2026-02 | 慢・3 秒 | **中文 4 段全對**（含英文），是中文最準的；沒有標點 |
-| SenseVoice Small（NPU／GPU 版）🆕 | 894 MB | 中、日（自動判斷） | 阿里巴巴 FunAudioLLM・2024-07 | 很快・0.06 秒（ROG Phone 9 實機，NPU） | 同一個模型改成能在 NPU／GPU 跑（LayerNorm 改寫、輸入固定 15 秒，`models-npu/`）；第一次在 NPU 上編譯約 2 分鐘。「設定 → SenseVoice NPU 版的執行位置」選自動／NPU／GPU／CPU |
+| SenseVoice Small NPU 版 🆕 | 894 MB | 中、日（自動判斷） | 阿里巴巴 FunAudioLLM・2024-07 | 很快・0.06 秒（ROG Phone 9 實機，NPU） | 同一個模型改成能在 NPU／GPU 跑（LayerNorm 改寫、輸入固定 15 秒，`models-npu/`）；第一次在 NPU 上編譯約 2 分鐘。「設定 → SenseVoice NPU 版的執行位置」選自動／NPU／GPU／CPU |
 | 手機內建語音辨識 🆕 | 不用下載 | 中、日（要指定） | Google（Android System Intelligence） | 中等・約 1.5 秒（ROG Phone 9 實機） | 系統的離線辨識，把錄音直接交給它（不讀畫面）；7.2 秒日文錯一個字。第一次用某語言時手機自己下載語言包 |
 | Google ML Kit 語音辨識 🆕 | 不用下載 | 中、日（要指定） | Google ML Kit・2026-01 | 中等・約 1.6 秒（ROG Phone 9 實機） | Google Play 服務的裝置上辨識，有標點；第一次用要下載語言模型 |
 

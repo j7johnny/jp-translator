@@ -141,7 +141,8 @@ object ModelCatalog {
                 "實測日文偶爾聽錯（雪崩、ヤンバルクイナ、測ります），中文把「開放時間」聽成「開飯時間」；" +
                 "想更準可以改用下面的專用模型。",
             asrArch = AsrArch.SENSE_VOICE,
-            recommended = true,
+            // 有 NPU 執行環境的版本推薦 NPU 版
+            recommended = !tw.jptranslator.BuildConfig.WITH_NPU,
             // 用 2024-07-17 原版：實測 2025-09-09 版是粵語加強版，日文、國語都會被判成粵語而辨識錯誤
             files = listOf(
                 hf(SENSE_VOICE, "model.int8.onnx", 239_233_841),
@@ -151,7 +152,7 @@ object ModelCatalog {
         ModelSpec(
             id = ASR_SENSE_VOICE_NPU,
             kind = ModelKind.ASR,
-            name = "SenseVoice Small（NPU／GPU 版）",
+            name = "SenseVoice Small NPU 版（NPU／GPU 都能跑）",
             publisher = "中國 阿里巴巴 FunAudioLLM",
             released = "2024 年 7 月",
             speed = "很快・10 秒語音約 0.06 秒（ROG Phone 9 實機，NPU）",
@@ -161,6 +162,7 @@ object ModelCatalog {
                 "第一次用 NPU 要在手機上編譯約 2 分鐘（只有第一次）。檔案是未量化的原始精度，比較大。" +
                 "在哪裡算可以在「設定 → SenseVoice NPU 版的執行位置」選。",
             asrArch = AsrArch.SENSE_VOICE_ACCEL,
+            recommended = tw.jptranslator.BuildConfig.WITH_NPU,
             files = listOf(
                 ModelFile(
                     "sensevoice-npu-15s.onnx",

@@ -110,9 +110,15 @@ object ModelFacts {
         ModelCatalog.ASR_MLKIT to mapOf(Hardware.SERVICE to 1.6),
     )
 
-    /** 翻譯模型首字時間（秒），Hy-MT3 1.8B 實測。 */
-    const val FIRST_TOKEN_CPU = 0.23
-    const val FIRST_TOKEN_NPU = 0.04
+    /** 翻譯模型第一個字出來要幾秒（手機實測；CPU 只量了 Hy-MT3 1.8B）。 */
+    private val firstToken: Map<String, Map<Hardware, Double>> = mapOf(
+        "hy-mt3-1.8b" to mapOf(Hardware.NPU to 0.04, Hardware.CPU to 0.23),
+        "plamo-3-translate-0.8b" to mapOf(Hardware.NPU to 0.02),
+        "plamo-3-translate-2b" to mapOf(Hardware.NPU to 0.06),
+        "index-translate-2b" to mapOf(Hardware.NPU to 0.05),
+    )
+
+    fun firstTokenSec(spec: ModelSpec, hw: Hardware): Double? = firstToken[spec.id]?.get(hw)
 
     fun tagline(spec: ModelSpec): String = taglines[spec.id] ?: if (spec.custom) "自己匯入的模型" else ""
 

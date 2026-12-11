@@ -210,8 +210,10 @@ private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
     val rec = Recommended.llmDevice(useCase)
     fun set(d: LlmDevice?) = g.settings.update { it.withDevice(useCase, d) }
     fun speed(hw: Hardware) = ModelFacts.phoneSec(spec, hw)?.let { "一句約 $it 秒（手機實測）、" } ?: ""
-    val npu = "${speed(Hardware.NPU)}讀入提示快、第一個字約 ${ModelFacts.FIRST_TOKEN_NPU} 秒；一次只翻一句"
-    val cpu = "${speed(Hardware.CPU)}第一個字約 ${ModelFacts.FIRST_TOKEN_CPU} 秒；可以同時翻好幾句（整頁字多時比較快）"
+    val npuFirst = ModelFacts.firstTokenSec(spec, Hardware.NPU)?.let { "第一個字約 $it 秒" } ?: "第一個字比 CPU 快很多"
+    val cpuFirst = ModelFacts.firstTokenSec(spec, Hardware.CPU)?.let { "第一個字約 $it 秒" } ?: "第一個字比 NPU 慢"
+    val npu = "${speed(Hardware.NPU)}讀入提示快 6～8 倍、$npuFirst；一次只翻一句"
+    val cpu = "${speed(Hardware.CPU)}$cpuFirst；可以同時翻好幾句（整頁字多時比較快）"
     Spacer(Modifier.size(2.dp))
     Text("${spec.shortName} 在哪裡算", style = MaterialTheme.typography.labelLarge)
     OptionRow(

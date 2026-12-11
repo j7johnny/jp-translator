@@ -134,7 +134,7 @@ fun SettingsScreen() {
         if (g.accelAsrBundled) item {
             Section("SenseVoice NPU 版的執行位置") {
                 Text(
-                    "只影響「SenseVoice Small（NPU／GPU 版）」這個語音模型（在模型頁下載，約 940 MB）。",
+                    "只影響「SenseVoice Small NPU 版」這個語音模型（在模型頁下載，約 940 MB）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
