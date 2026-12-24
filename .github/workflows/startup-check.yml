@@ -3,7 +3,7 @@ name: Startup check
 
 on:
   push:
-    branches: [main, claude/npu-integration]
+    branches: [main]
     paths:
       - "app/src/**"
       - "app/build.gradle.kts"

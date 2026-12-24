@@ -2,15 +2,16 @@
 # - 每次推送：跑單元測試、建置 APK，可在 Actions 頁面下載
 # - 推到 main（或手動執行）且 app/build.gradle.kts 的 versionName 還沒發佈過：
 #   建立 v<versionName> 標籤與 Release，附上簽好的 APK
-# - 推到整合測試分支 claude/npu-integration：建置成另一個獨立的「測試版」App（tw.jptranslator.beta，-PbetaApp=true），
-#   照 versionName 發佈成「預先發行版」，可以和正式版同時裝
+# - 要做測試版時：把測試分支加進下面的 branches，並把「是不是測試版」那一步的分支名稱換成它。
+#   會建置成另一個獨立的 App（tw.jptranslator.beta，-PbetaApp=true），發佈成預先發行版，可以和正式版同時裝。
+#   測試分支的 versionName 一定要帶「-」（例如 1.9.0-beta1），不然會被當成正式版發佈
 # - 推送 v* 標籤（例如 v1.1.0）：建置並發佈（或覆蓋）該 Release 的 APK
 # 發佈需要簽章金鑰 secrets（見下面「準備簽章金鑰」），沒有就只建置不發佈
 name: Build Android APK
 
 on:
   push:
-    branches: [main, claude/npu-integration]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

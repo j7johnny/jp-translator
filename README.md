@@ -146,10 +146,10 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 
 「自動對話」和字幕的「中日文自動判斷」需要會自己判斷語言的模型（SenseVoice、Qwen3-ASR 或 Whisper）。
 
-### 測試版（整合測試分支）🆕
+### 測試版
 
-`claude/npu-integration` 分支的 CI 用 `-PbetaApp=true` 建置成另一個獨立的 App（`tw.jptranslator.beta`，「旅日翻譯 測試版」），
-發佈成預先發行版，可以和正式版同時裝；設定、模型各自分開。確認沒問題才合併到 main。
+加上 `-PbetaApp=true` 會建置成另一個獨立的 App（`tw.jptranslator.beta`，「旅日翻譯 測試版」），可以和正式版同時裝，設定、模型各自分開。
+1.8.0 的 NPU 就是先用測試版在手機上試過才合併的；要再做測試版時，見 `.github/workflows/android.yml` 開頭的說明。
 
 ### 建議組合與在哪裡算（CPU／NPU）🆕
 
