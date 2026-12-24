@@ -35,7 +35,6 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.models.Hardware
 import tw.jptranslator.models.ModelFacts
-import tw.jptranslator.models.Recommended
 
 /**
  * 快速切換面板：點任何一頁左上角的引擎狀態就會出現，只管「這一頁的用法」要用哪些模型。
@@ -185,8 +184,12 @@ internal fun SlotPicker(useCase: UseCase, slot: ModelSlot, onDismiss: () -> Unit
         !choice.pinned,
         { pin(null) },
         body = if (auto != null) {
-            EngineInfo.runtimeAndHardware(auto, useCase) + if (auto.id == rec?.id) "（建議）" else "（建議的還沒下載，先用這個）"
-        } else "照這個用法的建議；建議的還沒下載時，用已下載裡最適合的",
+            EngineInfo.runtimeAndHardware(auto, useCase) + when {
+                auto.id == rec?.id -> "（建議）"
+                rec != null && states[rec.id] == InstallState.Installed -> "（已下載的裡面更適合這個用法）"
+                else -> "（建議的還沒下載，先用這個）"
+            }
+        } else "用已下載的裡面最適合這個用法的",
     )
     options.forEach { spec ->
         val body = buildString {
@@ -207,21 +210,28 @@ private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
     val g = App.graph
     val settings by g.settings.state.collectAsState()
     val pinned = settings.pinnedDevice(useCase)
-    val rec = Recommended.llmDevice(useCase)
+    // 照建議時實際會用的（沒實測過的模型、語音也用 NPU 時是 CPU）
+    val rec = if (g.llmDevice(useCase, spec, settings.withDevice(useCase, null)).wantsNpu) LlmDevice.NPU else LlmDevice.CPU
+    val whyCpu = when {
+        rec != LlmDevice.CPU -> ""
+        !ModelFacts.npuTested(spec) -> "。這個模型還沒在 NPU 上實測過"
+        g.npuCrashedLastTime -> "。上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU"
+        g.speechOnNpu(useCase, settings) -> "。語音正在用 NPU，兩個一起用會互搶、翻譯慢好幾倍"
+        else -> ""
+    }
     fun set(d: LlmDevice?) = g.settings.update { it.withDevice(useCase, d) }
     fun speed(hw: Hardware) = ModelFacts.phoneSec(spec, hw)?.let { "一句約 $it 秒（手機實測）、" } ?: ""
     val npuFirst = ModelFacts.firstTokenSec(spec, Hardware.NPU)?.let { "第一個字約 $it 秒" } ?: "第一個字比 CPU 快很多"
     val cpuFirst = ModelFacts.firstTokenSec(spec, Hardware.CPU)?.let { "第一個字約 $it 秒" } ?: "第一個字比 NPU 慢"
     val npu = "${speed(Hardware.NPU)}讀入提示快 6～8 倍、$npuFirst；一次只翻一句"
-    val cpu = "${speed(Hardware.CPU)}$cpuFirst；可以同時翻好幾句（整頁字多時比較快）"
+    val cpu = "${speed(Hardware.CPU)}$cpuFirst；可以同時翻好幾句"
     Spacer(Modifier.size(2.dp))
     Text("${spec.shortName} 在哪裡算", style = MaterialTheme.typography.labelLarge)
     OptionRow(
         "照建議（${if (rec == LlmDevice.CPU) "CPU" else "NPU"}）",
         pinned == null,
         { set(null) },
-        body = (if (rec == LlmDevice.CPU) cpu else npu + "。NPU 不能用時自動改用 CPU") +
-            if (g.npuCrashedLastTime && rec != LlmDevice.CPU) "\n上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU" else "",
+        body = if (rec == LlmDevice.CPU) cpu + whyCpu else npu + "。NPU 不能用時自動改用 CPU",
     )
     OptionRow("NPU", pinned == LlmDevice.NPU, { set(LlmDevice.NPU) }, body = npu + if (rec == LlmDevice.NPU) "" else "（和建議不同）")
     OptionRow("CPU", pinned == LlmDevice.CPU, { set(LlmDevice.CPU) }, body = cpu + if (rec == LlmDevice.CPU) "" else "（和建議不同）")

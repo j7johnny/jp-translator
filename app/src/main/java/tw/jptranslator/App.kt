@@ -53,7 +53,9 @@ import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelChooser
+import tw.jptranslator.models.ModelFacts
 import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.QuickTiles
@@ -148,17 +150,25 @@ class AppGraph(val app: Application) {
     val npuCrashedLastTime: Boolean = NativeGuard.interrupted.any { LocalLlm.NPU_MARK in it }
 
     /**
-     * [useCase] 的翻譯模型要在哪裡算（交給 LocalLlm）。使用者指定的照指定；沒指定就照建議組合（[Recommended.llmDevice]），
-     * 建議 NPU 的用 [LlmDevice.AUTO]：NPU 載入失敗自動改用 CPU。上次在 NPU 上被關掉的話，這次照建議的先用 CPU。
+     * [useCase] 用 [spec] 翻譯時要在哪裡算（交給 LocalLlm）。使用者指定的照指定；沒指定就照建議用 NPU
+     * （[LlmDevice.AUTO]：載入失敗自動改用 CPU），下面幾種情況改用 CPU：
+     * 這個模型沒在 NPU 上實測過；上次在 NPU 上被關掉；語音也用 NPU（兩個互搶，實測翻譯慢四倍）。
      */
-    fun llmDevice(useCase: UseCase, s: Settings = settings.current): LlmDevice {
+    fun llmDevice(useCase: UseCase, spec: ModelSpec, s: Settings = settings.current): LlmDevice {
         if (!llmBackend.npuBundled) return LlmDevice.CPU
         s.pinnedDevice(useCase)?.let { return it }
         return when {
-            Recommended.llmDevice(useCase) == LlmDevice.CPU -> LlmDevice.CPU
-            npuCrashedLastTime -> LlmDevice.CPU
+            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || npuCrashedLastTime -> LlmDevice.CPU
+            speechOnNpu(useCase, s) -> LlmDevice.CPU
             else -> LlmDevice.AUTO
         }
+    }
+
+    /** NPU 已經被語音辨識佔用，或 [useCase] 的語音等一下就會用 NPU。 */
+    fun speechOnNpu(useCase: UseCase, s: Settings = settings.current): Boolean {
+        if (asr.accelUsed == AsrAccel.NPU) return true
+        if (s.asrAccel != AsrAccel.AUTO && s.asrAccel != AsrAccel.NPU) return false
+        return ModePlan.slots(useCase).any { it.kind == ModelKind.ASR && chooser.choose(useCase, it).spec?.id == ModelCatalog.ASR_SENSE_VOICE_NPU }
     }
 
     val llm = LocalLlm(
@@ -174,9 +184,9 @@ class AppGraph(val app: Application) {
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
     val thermal = ThermalWatch(app)
-    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() }) { u, file ->
+    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() }) { u, spec, file ->
         // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
-        llmDevice(u).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
+        llmDevice(u, spec).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
     }
     private val systemAsr = SystemAsr(app)
     /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */

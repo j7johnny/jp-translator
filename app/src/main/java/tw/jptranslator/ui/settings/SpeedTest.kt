@@ -194,7 +194,7 @@ private fun PageCompareView(p: PageCompare) {
     InkRule()
     Text("翻整頁 ${p.sentences} 句（相機、螢幕翻譯）", style = MaterialTheme.typography.labelLarge)
     if (p.error != null) {
-        Text("NPU 不能比較：${p.error}。相機、螢幕維持用 CPU。", style = MaterialTheme.typography.bodySmall, color = scheme.error)
+        Text("NPU 不能比較：${p.error}。相機、螢幕會自動用 CPU。", style = MaterialTheme.typography.bodySmall, color = scheme.error)
         return
     }
     for ((name, ms, first) in listOf(
@@ -207,7 +207,7 @@ private fun PageCompareView(p: PageCompare) {
         }
     }
     Text(
-        if (p.winner == LlmDevice.NPU) "NPU 整頁快一成以上：相機、螢幕建議改用 NPU。" else "NPU 沒有明顯比較快：相機、螢幕建議用 CPU。",
+        "相機、螢幕建議用 ${p.winner?.label}。",
         style = MaterialTheme.typography.bodySmall,
         color = scheme.onSurfaceVariant,
     )

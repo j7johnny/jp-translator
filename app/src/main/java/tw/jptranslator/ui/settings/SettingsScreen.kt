@@ -112,9 +112,9 @@ fun SettingsScreen() {
                 val npuError by g.llmBackend.npuError.collectAsState()
                 Text(
                     if (!g.llmBackend.npuBundled) "這個版本只有 CPU。"
-                    else "每一種用法各自選，在「用途」那一頁點用法的卡片 → 翻譯模型下面。預設照建議組合：" +
-                        "對話、字幕放 NPU（ROG Phone 9 實測一句 0.37 秒、第一個字 0.04 秒；CPU 0.54 秒、0.23 秒），" +
-                        "相機、螢幕用 CPU 同時翻好幾句。NPU 不能用時自動改用 CPU。",
+                    else "每一種用法各自選，在「用途」那一頁點用法的卡片 → 翻譯模型下面。預設用 NPU：" +
+                        "ROG Phone 9 實測翻整頁 8 句 3.6 秒，CPU 4.5 秒。NPU 不能用、模型沒在 NPU 上實測過、" +
+                        "或語音也用 NPU 時，自動改用 CPU。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -134,7 +134,7 @@ fun SettingsScreen() {
         if (g.accelAsrBundled) item {
             Section("SenseVoice NPU 版的執行位置") {
                 Text(
-                    "只影響「SenseVoice Small NPU 版」這個語音模型（在模型頁下載，約 940 MB）。",
+                    "只影響「SenseVoice Small NPU 版」這個語音模型（在模型頁下載，約 940 MB）。放在 NPU 時，翻譯會自動改用 CPU，免得互搶。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -13,20 +13,21 @@ enum class Hardware(val label: String) {
 }
 
 /**
- * 每一種用法的建議組合（模型＋在哪裡算），也就是「自動」的預設。依 ROG Phone 9 實測（docs/手機推論實測報告.md）：
+ * 每一種用法的建議組合（模型＋在哪裡算）：「一鍵下載」下載的就是這些。依 ROG Phone 9 實測（docs/手機推論實測報告.md）：
  *
- * - 對話：Hy-MT3 1.8B 在 NPU（一句 0.37 秒、首字 0.04 秒；CPU 0.54 秒、首字 0.23 秒）。
- *   語音用 SenseVoice NPU 版（10 秒語音 0.06 秒，會自動判斷中日文，「自動對話」也能用）。
- * - 相機、螢幕：一次很多塊字，Hy-MT3 1.8B 在 CPU 同時翻好幾句（NPU 一次只能翻一句）。文字辨識用 PP-OCRv6 漫畫版。
- * - 即時字幕：最快的 PLaMo 0.8B 在 NPU（一句 0.11 秒），語音同樣用 SenseVoice NPU 版。
- * - 影片轉字幕：不趕時間、準確優先：日文語音用 Whisper turbo（日文六段全對），翻譯用 Hy-MT3 1.8B 在 NPU。
+ * - 翻譯放 NPU：Hy-MT3 1.8B 整頁 8 句 3.6 秒、第一句 1.0 秒；CPU（同時翻 4 句）4.5 秒、1.6 秒（App 內建的測速，輪流各跑兩次）。
+ *   相機、螢幕、對話、字幕共用記憶體裡的同一份，換頁不用重新載入，文字辨識也不用和翻譯搶 CPU。
+ * - 語音放 CPU（SenseVoice 一般版）：**翻譯和語音不能同時放 NPU**。SenseVoice NPU 版一起載入後，
+ *   同樣 8 句的翻譯從 3.6 秒變成 15.4 秒；語音自己只從 0.28 秒快到 0.13 秒（10 秒語音），划不來。
+ * - 即時字幕：最快的 PLaMo 0.8B。影片轉字幕：不趕時間，語音用 Whisper turbo（日文六段全對）。
  *
- * 一鍵下載全部約 3.9 GB（Hy-MT3 1.8B、PLaMo 0.8B、SenseVoice NPU 版、Whisper turbo、PP-OCRv6 漫畫版）。
+ * 一鍵下載全部約 3 GB（Hy-MT3 1.8B、PLaMo 0.8B、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
  */
 object Recommended {
 
     const val HY_MT3 = "hy-mt3-1.8b"
     const val PLAMO_08 = "plamo-3-translate-0.8b"
+    const val SENSE_VOICE = "sensevoice"
     const val WHISPER = "whisper-large-v3-turbo"
 
     /** [useCase] 的 [slot] 建議用哪個模型（這個用法沒有這一樣時是 null）。 */
@@ -34,25 +35,23 @@ object Recommended {
         if (slot !in ModePlan.slots(useCase)) return null
         return when (slot) {
             ModelSlot.LLM -> if (useCase == UseCase.LIVE_SUBTITLE) PLAMO_08 else HY_MT3
-            ModelSlot.ASR_JA -> if (useCase == UseCase.VIDEO_SUBTITLE) WHISPER else ModelCatalog.ASR_SENSE_VOICE_NPU
-            ModelSlot.ASR_ZH -> ModelCatalog.ASR_SENSE_VOICE_NPU
+            ModelSlot.ASR_JA -> if (useCase == UseCase.VIDEO_SUBTITLE) WHISPER else SENSE_VOICE
+            ModelSlot.ASR_ZH -> if (useCase == UseCase.VIDEO_SUBTITLE) WHISPER else SENSE_VOICE
             ModelSlot.OCR -> ModelCatalog.OCR_MANGA
         }
     }
 
-    /** [useCase] 的翻譯模型建議在哪裡算：一次很多塊字的（相機、螢幕）用 CPU 同時翻；一句一句來的用 NPU。 */
-    fun llmDevice(useCase: UseCase): LlmDevice = when (useCase) {
-        UseCase.CAMERA, UseCase.SCREEN -> LlmDevice.CPU
-        else -> LlmDevice.NPU
-    }
+    /** [useCase] 的翻譯模型建議在哪裡算：都用 NPU（沒實測過的模型、語音也用 NPU 時例外，見 AppGraph.llmDevice）。 */
+    @Suppress("UNUSED_PARAMETER")
+    fun llmDevice(useCase: UseCase): LlmDevice = LlmDevice.NPU
 
     /** 為什麼這樣搭（顯示在用途卡片上）。 */
     fun why(useCase: UseCase): String = when (useCase) {
-        UseCase.CONVERSATION -> "一次一句、要快：翻譯和語音都放 NPU。NPU 讀入提示快很多，第一個字約 0.04 秒就出來"
-        UseCase.CAMERA -> "一次很多塊字：翻譯用 CPU 同時翻好幾句（NPU 一次只能翻一句）；漫畫版文字辨識直排橫排都準"
-        UseCase.SCREEN -> "畫面上很多句：翻譯用 CPU 同時翻好幾句；漫畫版文字辨識讀得到直排對話框和手寫字"
-        UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU（一句約 0.1 秒），語音也放 NPU"
-        UseCase.VIDEO_SUBTITLE -> "不趕時間、準確優先：日文語音用最準的 Whisper turbo，翻譯放 NPU"
+        UseCase.CONVERSATION -> "翻譯放 NPU，語音放 CPU：兩個都放 NPU 會互搶，翻譯反而慢好幾倍"
+        UseCase.CAMERA -> "翻譯放 NPU，整頁比 CPU 快約兩成、第一句也比較早出來；漫畫版文字辨識直排橫排都準"
+        UseCase.SCREEN -> "翻譯放 NPU，整頁比 CPU 快約兩成；漫畫版文字辨識讀得到直排對話框和手寫字"
+        UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU，語音放 CPU"
+        UseCase.VIDEO_SUBTITLE -> "不趕時間、準確優先：語音用 Whisper turbo（日文最準），翻譯放 NPU"
     }
 
     /** [useCase] 建議的所有模型 id。 */
@@ -81,7 +80,7 @@ object ModelFacts {
         "index-translate-9b" to "高品質，車站廣播最道地；慢、檔案大",
         "hy-mt3-7b" to "高品質、中翻日自然有禮；最慢",
         "sensevoice" to "中日自動判斷、有標點；偶爾聽錯專有名詞",
-        ModelCatalog.ASR_SENSE_VOICE_NPU to "和 SenseVoice 結果相同，在 NPU 上快約五倍；第一次要編譯約 2 分鐘",
+        ModelCatalog.ASR_SENSE_VOICE_NPU to "語音比較快，但翻譯要改用 CPU（兩個都放 NPU 會互搶）；第一次要編譯約 2 分鐘",
         "qwen3-asr-0.6b" to "中文最準（含中英夾雜）；日文較弱",
         "whisper-large-v3-turbo" to "日文最準（連短句也不漏）；慢、耗電，沒有即時預覽",
         "cohere-transcribe" to "日文專有名詞準；不會自動判斷語言，檔案最大",
@@ -105,7 +104,7 @@ object ModelFacts {
         "plamo-3-translate-2b" to mapOf(Hardware.CPU to 0.47, Hardware.NPU to 0.35),
         "index-translate-2b" to mapOf(Hardware.CPU to 0.55, Hardware.NPU to 0.30),
         "sensevoice" to mapOf(Hardware.CPU to 0.28),
-        ModelCatalog.ASR_SENSE_VOICE_NPU to mapOf(Hardware.NPU to 0.06, Hardware.GPU to 0.26, Hardware.CPU to 0.96),
+        ModelCatalog.ASR_SENSE_VOICE_NPU to mapOf(Hardware.NPU to 0.13, Hardware.GPU to 0.26, Hardware.CPU to 0.96),
         ModelCatalog.ASR_SYSTEM to mapOf(Hardware.SERVICE to 1.5),
         ModelCatalog.ASR_MLKIT to mapOf(Hardware.SERVICE to 1.6),
     )
@@ -121,6 +120,9 @@ object ModelFacts {
     fun firstTokenSec(spec: ModelSpec, hw: Hardware): Double? = firstToken[spec.id]?.get(hw)
 
     fun tagline(spec: ModelSpec): String = taglines[spec.id] ?: if (spec.custom) "自己匯入的模型" else ""
+
+    /** 在手機的 NPU 上實測過能正常翻譯的模型。沒測過的（4B 以上、自己匯入的）照建議時用 CPU，和 1.7.0 一樣。 */
+    fun npuTested(spec: ModelSpec): Boolean = spec.kind == ModelKind.LLM && phoneSec(spec, Hardware.NPU) != null
 
     fun phoneSec(spec: ModelSpec, hw: Hardware): Double? = phone[spec.id]?.get(hw)
 
@@ -138,7 +140,7 @@ object ModelFacts {
 
     /** 這個模型能在哪些硬體上跑（模型頁上顯示）。 */
     fun hardwareChoices(spec: ModelSpec, npuBundled: Boolean): String = when (spec.kind) {
-        ModelKind.LLM -> if (npuBundled) "CPU 或 NPU（每個用法各自選）" else "CPU"
+        ModelKind.LLM -> if (npuBundled) if (npuTested(spec)) "CPU 或 NPU（每個用法各自選）" else "CPU（NPU 還沒實測過，可以自己指定試試）" else "CPU"
         ModelKind.ASR -> when (spec.asrArch) {
             AsrArch.SENSE_VOICE_ACCEL -> "NPU、GPU 或 CPU（設定裡選）"
             AsrArch.SYSTEM -> "手機內建的語音服務（Android System Intelligence）"

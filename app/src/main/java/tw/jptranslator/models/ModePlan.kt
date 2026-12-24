@@ -59,14 +59,7 @@ object ModePlan {
      * 文字辨識：PP-OCRv6 漫畫版在漫畫頁、菜單照片、告示、App 畫面上都比官方版準、也比較快，所以相機、螢幕都排第一；
      * 都沒下載就用內建的 ML Kit。
      */
-    fun preference(useCase: UseCase, slot: ModelSlot): List<String> {
-        // 建議組合（Recommended）排第一：下載了建議的模型，自動就用它
-        val base = basePreference(useCase, slot)
-        val rec = Recommended.model(useCase, slot) ?: return base
-        return listOf(rec) + (base - rec)
-    }
-
-    private fun basePreference(useCase: UseCase, slot: ModelSlot): List<String> = when (slot) {
+    fun preference(useCase: UseCase, slot: ModelSlot): List<String> = when (slot) {
         ModelSlot.LLM -> when (useCase) {
             UseCase.CONVERSATION -> listOf(
                 "hy-mt3-1.8b", "gemma-4-e4b", "plamo-3-translate-2b", "plamo-3-translate-0.8b", "index-translate-2b",
@@ -92,21 +85,25 @@ object ModePlan {
         ModelSlot.ASR_JA -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "whisper-large-v3-turbo", "parakeet-tdt-ctc-0.6b-ja", "cohere-transcribe", "reazonspeech-k2-v2",
-                "qwen3-asr-0.6b", "sensevoice-npu", "sensevoice", "moonshine-base-ja", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja",
+                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
-                "parakeet-tdt-ctc-0.6b-ja", "reazonspeech-k2-v2", "sensevoice-npu", "sensevoice", "moonshine-base-ja",
-                "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                "parakeet-tdt-ctc-0.6b-ja", "reazonspeech-k2-v2", "sensevoice", "moonshine-base-ja",
+                "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe",
+                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }
         ModelSlot.ASR_ZH -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "fire-red-asr2-aed", "qwen3-asr-0.6b", "fire-red-asr2-ctc", "whisper-large-v3-turbo",
-                "cohere-transcribe", "x-asr-zh-en", "sensevoice-npu", "sensevoice", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                "cohere-transcribe", "x-asr-zh-en", "sensevoice",
+                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
-                "sensevoice-npu", "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "fire-red-asr2-ctc",
-                "whisper-large-v3-turbo", "cohere-transcribe", "fire-red-asr2-aed", ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "fire-red-asr2-ctc",
+                "whisper-large-v3-turbo", "cohere-transcribe", "fire-red-asr2-aed",
+                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }
         ModelSlot.OCR -> listOf(ModelCatalog.OCR_MANGA, "pp-ocrv6-small", ModelCatalog.OCR_BUILT_IN)

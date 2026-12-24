@@ -99,22 +99,23 @@ class NpuFallbackTest {
     }
 
     @Test
-    fun pageComparisonOnlySwitchesWhenNpuIsClearlyFaster() {
+    fun pageComparisonPicksTheClearlyFasterOne() {
         fun page(cpuMs: Long, npuMs: Long, error: String? = null) = PageCompare(8, 6, 4, cpuMs, 0, npuMs, 0, error)
-        assertEquals(LlmDevice.CPU, page(2000, 1900).winner)
+        // 差不多：照建議（NPU）
+        assertEquals(LlmDevice.NPU, page(2000, 2100).winner)
         assertEquals(LlmDevice.CPU, page(2000, 3000).winner)
         assertEquals(LlmDevice.NPU, page(2000, 1500).winner)
         assertNull(page(2000, 1500, "壞了").winner)
 
         val best = BenchRow(6, 8)
-        val toNpu = Benchmark.applied(Settings(), best, LlmDevice.NPU)
-        assertEquals(8, toNpu.llmParallel)
-        assertEquals(LlmDevice.NPU, toNpu.pinnedDevice(UseCase.SCREEN))
-        assertEquals(LlmDevice.NPU, toNpu.pinnedDevice(UseCase.CAMERA))
-        assertNull(toNpu.pinnedDevice(UseCase.CONVERSATION))
-        // 再測一次改成 CPU 比較好：回到建議組合（不留指定）
-        assertTrue(Benchmark.applied(toNpu, best, LlmDevice.CPU).modeDevices.isEmpty())
+        val toCpu = Benchmark.applied(Settings(), best, LlmDevice.CPU)
+        assertEquals(8, toCpu.llmParallel)
+        assertEquals(LlmDevice.CPU, toCpu.pinnedDevice(UseCase.SCREEN))
+        assertEquals(LlmDevice.CPU, toCpu.pinnedDevice(UseCase.CAMERA))
+        assertNull(toCpu.pinnedDevice(UseCase.CONVERSATION))
+        // 再測一次改成 NPU 比較好：回到建議組合（不留指定）
+        assertTrue(Benchmark.applied(toCpu, best, LlmDevice.NPU).modeDevices.isEmpty())
         // 沒有比較到 NPU：不動
-        assertEquals(toNpu.modeDevices, Benchmark.applied(toNpu, best, null).modeDevices)
+        assertEquals(toCpu.modeDevices, Benchmark.applied(toCpu, best, null).modeDevices)
     }
 }

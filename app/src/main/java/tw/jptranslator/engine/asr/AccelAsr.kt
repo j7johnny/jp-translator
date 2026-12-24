@@ -6,7 +6,7 @@ import tw.jptranslator.core.Lang
 /** SenseVoice NPU 版在哪裡算（設定頁「SenseVoice NPU 版的執行位置」）。 */
 enum class AsrAccel(val label: String, val blurb: String) {
     AUTO("自動", "先試 NPU，不行改 GPU，再不行改 CPU"),
-    NPU("NPU", "Hexagon NPU：10 秒語音約 0.06 秒。第一次要在手機上編譯約 2 分鐘，之後載入不到 1 秒"),
+    NPU("NPU", "Hexagon NPU：10 秒語音約 0.13 秒。第一次要在手機上編譯約 2 分鐘，之後載入不到 1 秒"),
     GPU("GPU", "Adreno GPU：10 秒語音約 0.3 秒，不用編譯"),
     CPU("CPU", "比 NPU 版以外的 SenseVoice（int8）慢三倍，只當備援"),
 }

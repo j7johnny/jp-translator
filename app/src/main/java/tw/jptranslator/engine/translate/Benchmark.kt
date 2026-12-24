@@ -37,11 +37,12 @@ data class PageCompare(
     val npuFirstMs: Long = 0,
     val error: String? = null,
 ) {
-    /** 相機、螢幕用哪一個比較好：NPU 要明顯比較快（整頁快一成以上）才換，差不多就維持 CPU。 */
+    /** 相機、螢幕用哪一個比較好：整頁快一成以上的那個；差不多就照建議組合。 */
     val winner: LlmDevice? get() = when {
         error != null || cpuMs <= 0 || npuMs <= 0 -> null
         npuMs < cpuMs * 0.9 -> LlmDevice.NPU
-        else -> LlmDevice.CPU
+        cpuMs < npuMs * 0.9 -> LlmDevice.CPU
+        else -> Recommended.llmDevice(UseCase.SCREEN)
     }
 
     companion object {
@@ -163,7 +164,8 @@ class Benchmark(
                     if (asr != null && page.error == null) {
                         val t = try {
                             val p = translator.benchmark(best.threads, 1, LlmDevice.AUTO)
-                            if (p.device == LlmDevice.NPU) "翻譯在 NPU 上正常，整頁 ${sec(p.wallMs)}" else "翻譯退到 CPU（${npuError() ?: "原因不明"}）"
+                            if (p.device == LlmDevice.NPU) "翻譯在 NPU 上正常，整頁 ${sec(p.wallMs)}" +
+                                if (p.wallMs > page.npuMs * 1.5) "（互搶、變慢：用 NPU 版語音時，翻譯會自動改用 CPU）" else "" else "翻譯退到 CPU（${npuError() ?: "原因不明"}）"
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {

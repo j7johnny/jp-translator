@@ -54,26 +54,20 @@ class ModePlanTest {
             assertEquals(u.name, "hy-mt3-1.8b", c.spec?.id)
             assertFalse(c.pinned)
         }
-        // 對話、相機、螢幕、影片的建議組合就是它：不提建議；即時字幕建議的是 PLaMo 0.8B，提一下
-        for (u in listOf(UseCase.CONVERSATION, UseCase.CAMERA, UseCase.SCREEN, UseCase.VIDEO_SUBTITLE)) {
-            assertNull(u.name, pick(u, ModelSlot.LLM, only).better)
-        }
-        assertEquals("plamo-3-translate-0.8b", pick(UseCase.LIVE_SUBTITLE, ModelSlot.LLM, only).better?.id)
+        // 對話最適合的就是它：不提建議；看漫畫最建議的是 GalTransl，提一下
+        assertNull(pick(UseCase.CONVERSATION, ModelSlot.LLM, only).better)
+        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, only).better?.id)
+        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, only).better?.id)
     }
 
     @Test
     fun eachUseCaseGetsItsOwnBestModel() {
-        // 建議組合（Recommended）優先：即時字幕用最快的 PLaMo 0.8B，其他用 Hy-MT3 1.8B
         val many = setOf("hy-mt3-1.8b", "plamo-3-translate-0.8b", "galtransl-v4-4b", "gemma-4-e4b")
         assertEquals("hy-mt3-1.8b", pick(UseCase.CONVERSATION, ModelSlot.LLM, many).spec?.id)
         assertEquals("hy-mt3-1.8b", pick(UseCase.CAMERA, ModelSlot.LLM, many).spec?.id)
-        assertEquals("hy-mt3-1.8b", pick(UseCase.SCREEN, ModelSlot.LLM, many).spec?.id)
+        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, many).spec?.id)
         assertEquals("plamo-3-translate-0.8b", pick(UseCase.LIVE_SUBTITLE, ModelSlot.LLM, many).spec?.id)
-        assertEquals("hy-mt3-1.8b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, many).spec?.id)
-        // 建議的沒下載時，照原本的偏好挑：螢幕是 GalTransl、影片是 Gemma 4 E4B
-        val noHy = many - "hy-mt3-1.8b"
-        assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, noHy).spec?.id)
-        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, noHy).spec?.id)
+        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, many).spec?.id)
         // 都已經是最適合的：沒有建議
         assertTrue(UseCase.entries.all { pick(it, ModelSlot.LLM, many).better == null })
     }
@@ -162,15 +156,20 @@ class ModePlanTest {
 
     @Test
     fun recommendedCombosAreConsistent() {
-        // 每個建議的模型都在清單裡，而且就是那個用法「自動」排第一的
         for (u in UseCase.entries) for (slot in ModePlan.slots(u)) {
             val id = tw.jptranslator.models.Recommended.model(u, slot)
             assertTrue("$u $slot", id != null && ModelCatalog.builtIn.any { it.id == id })
-            assertEquals("$u $slot", id, ModePlan.preference(u, slot).first())
+            // 一鍵下載全部之後，每種用法自動用的就是建議的那個
+            assertEquals("$u $slot", id, pick(u, slot, tw.jptranslator.models.Recommended.allIds().toSet()).spec?.id)
+            // 翻譯放 NPU，語音就不要也建議 NPU 版（兩個互搶，實測翻譯慢四倍）
+            assertTrue(id != ModelCatalog.ASR_SENSE_VOICE_NPU)
         }
-        // 一次很多塊字的用 CPU，其他用 NPU
-        assertEquals(tw.jptranslator.engine.llm.LlmDevice.CPU, tw.jptranslator.models.Recommended.llmDevice(UseCase.SCREEN))
-        assertEquals(tw.jptranslator.engine.llm.LlmDevice.NPU, tw.jptranslator.models.Recommended.llmDevice(UseCase.CONVERSATION))
+        // 建議的翻譯模型都在手機的 NPU 上實測過
+        for (u in UseCase.entries) {
+            val spec = ModelCatalog.llm.first { it.id == tw.jptranslator.models.Recommended.model(u, ModelSlot.LLM) }
+            assertTrue(tw.jptranslator.models.ModelFacts.npuTested(spec))
+        }
+        assertFalse(tw.jptranslator.models.ModelFacts.npuTested(ModelCatalog.llm.first { it.id == "gemma-4-e4b" }))
     }
 
     @Test

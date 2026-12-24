@@ -22,7 +22,7 @@ object EngineInfo {
     fun hardware(spec: ModelSpec, useCase: UseCase): Hardware {
         val g = App.graph
         return when (spec.kind) {
-            ModelKind.LLM -> if (g.llmDevice(useCase).wantsNpu) Hardware.NPU else Hardware.CPU
+            ModelKind.LLM -> if (g.llmDevice(useCase, spec).wantsNpu) Hardware.NPU else Hardware.CPU
             ModelKind.ASR -> when (spec.asrArch) {
                 AsrArch.SENSE_VOICE_ACCEL -> when (g.settings.current.asrAccel) {
                     AsrAccel.AUTO, AsrAccel.NPU -> Hardware.NPU

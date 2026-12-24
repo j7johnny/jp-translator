@@ -141,8 +141,7 @@ object ModelCatalog {
                 "實測日文偶爾聽錯（雪崩、ヤンバルクイナ、測ります），中文把「開放時間」聽成「開飯時間」；" +
                 "想更準可以改用下面的專用模型。",
             asrArch = AsrArch.SENSE_VOICE,
-            // 有 NPU 執行環境的版本推薦 NPU 版
-            recommended = !tw.jptranslator.BuildConfig.WITH_NPU,
+            recommended = true,
             // 用 2024-07-17 原版：實測 2025-09-09 版是粵語加強版，日文、國語都會被判成粵語而辨識錯誤
             files = listOf(
                 hf(SENSE_VOICE, "model.int8.onnx", 239_233_841),
@@ -155,14 +154,14 @@ object ModelCatalog {
             name = "SenseVoice Small NPU 版（NPU／GPU 都能跑）",
             publisher = "中國 阿里巴巴 FunAudioLLM",
             released = "2024 年 7 月",
-            speed = "很快・10 秒語音約 0.06 秒（ROG Phone 9 實機，NPU）",
+            speed = "很快・10 秒語音約 0.13 秒（ROG Phone 9 實機，NPU）",
             description = "和上面的 SenseVoice 是同一個模型，改成能在 Snapdragon 的 NPU、GPU 上跑的版本" +
                 "（LayerNorm 改寫、輸入固定 15 秒；探測時 NPU 辨識結果和 CPU 每一幀都相同）。" +
-                "實測 7.2 秒日文 NPU 0.043 秒、GPU 0.19 秒，比 CPU 快五倍左右。" +
+                "一般不建議：實測和翻譯一起放 NPU 會互搶，翻譯慢四倍，所以用它的時候翻譯會自動改用 CPU；" +
+                "一般版在 CPU 上 10 秒語音也只要約 0.3 秒。" +
                 "第一次用 NPU 要在手機上編譯約 2 分鐘（只有第一次）。檔案是未量化的原始精度，比較大。" +
                 "在哪裡算可以在「設定 → SenseVoice NPU 版的執行位置」選。",
             asrArch = AsrArch.SENSE_VOICE_ACCEL,
-            recommended = tw.jptranslator.BuildConfig.WITH_NPU,
             files = listOf(
                 ModelFile(
                     "sensevoice-npu-15s.onnx",

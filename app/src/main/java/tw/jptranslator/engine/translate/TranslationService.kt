@@ -54,7 +54,7 @@ class TranslationService(
     /** 名詞表：開著的名詞表裡的詞（角色名、地名的固定翻法）。 */
     private val glossary: () -> List<Term> = { emptyList() },
     /** 各種用法的翻譯模型（檔案）在哪裡算（CPU／NPU，見 AppGraph.llmDevice）。 */
-    private val deviceFor: (UseCase, File) -> LlmDevice = { _, _ -> LlmDevice.CPU },
+    private val deviceFor: (UseCase, ModelSpec, File) -> LlmDevice = { _, _, _ -> LlmDevice.CPU },
 ) {
     /** 相機與螢幕翻譯會反覆看到同樣的文字，翻過的直接拿快取。 */
     private val cache = LruCache<String, Translation>(500)
@@ -79,7 +79,7 @@ class TranslationService(
     /** [spec] 用在 [useCase] 時的模型（同一個模型在不同用法可能一個跑 NPU、一個跑 CPU，各自算一份）。 */
     fun llmModel(spec: ModelSpec, useCase: UseCase): LlmModel {
         val file = models.primaryFile(spec)
-        return LlmModel(file, spec.name, deviceFor(useCase, file))
+        return LlmModel(file, spec.name, deviceFor(useCase, spec, file))
     }
 
     /**
