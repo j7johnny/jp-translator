@@ -54,6 +54,14 @@ data class CustomModel(
  */
 class ModelManager(private val context: Context, private val scope: CoroutineScope) {
 
+    /**
+     * 不用下載的模型這支手機能不能用（例如手機內建的語音辨識要有 Android System Intelligence）。
+     * 由 AppGraph 設定；預設都能用。
+     * 要宣告在最前面：建構時的 init 就會呼叫 [isInstalled]（宣告在後面的話那時還是 null，App 一打開就閃退）。
+     */
+    @Volatile
+    var builtInAvailable: (ModelSpec) -> Boolean = { true }
+
     val rootDir: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "models").apply { mkdirs() }
 
     private val customIndex = File(rootDir, "custom-models.json")
@@ -91,7 +99,7 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     /** 主要的模型檔（GGUF 只有一個檔案）。 */
     fun primaryFile(spec: ModelSpec): File = fileOf(spec, spec.files.first())
 
-    fun isInstalled(spec: ModelSpec): Boolean = spec.files.all { f ->
+    fun isInstalled(spec: ModelSpec): Boolean = if (spec.bundled) builtInAvailable(spec) else spec.files.all { f ->
         val file = fileOf(spec, f)
         file.exists() && (f.size <= 0 || file.length() == f.size)
     }
@@ -116,6 +124,12 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     }
 
     val hasActiveDownloads: Boolean get() = jobs.isNotEmpty()
+
+    /** [ids] 裡還沒下載好的模型（不用下載的、自己匯入的不算）。 */
+    fun missing(ids: List<String>): List<ModelSpec> = ids.mapNotNull(::spec).filter { !it.bundled && !it.custom && !isInstalled(it) }
+
+    /** 一鍵下載：[ids] 裡還沒下載的全部開始下載（已經在下載的不會重複）。 */
+    fun downloadAll(ids: List<String>) = missing(ids).forEach(::download)
 
     fun freeBytes(): Long = runCatching { StatFs(rootDir.path).availableBytes }.getOrDefault(0L)
 

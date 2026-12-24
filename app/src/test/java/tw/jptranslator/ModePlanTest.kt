@@ -153,6 +153,38 @@ class ModePlanTest {
         assertEquals("custom-1", ModePlan.choose(UseCase.CONVERSATION, ModelSlot.LLM, withCustom, installed, "custom-1").spec?.id)
         assertEquals("custom-1", ModePlan.choose(UseCase.CONVERSATION, ModelSlot.LLM, withCustom, { it.id == "custom-1" }).spec?.id)
     }
+
+    @Test
+    fun recommendedCombosAreConsistent() {
+        for (u in UseCase.entries) for (slot in ModePlan.slots(u)) {
+            val id = tw.jptranslator.models.Recommended.model(u, slot)
+            assertTrue("$u $slot", id != null && ModelCatalog.builtIn.any { it.id == id })
+            // 一鍵下載全部之後，每種用法自動用的就是建議的那個
+            assertEquals("$u $slot", id, pick(u, slot, tw.jptranslator.models.Recommended.allIds().toSet()).spec?.id)
+            // 翻譯放 NPU，語音就不要也建議 NPU 版（兩個互搶，實測翻譯慢四倍）
+            assertTrue(id != ModelCatalog.ASR_SENSE_VOICE_NPU)
+        }
+        // 建議的翻譯模型都在手機的 NPU 上實測過
+        for (u in UseCase.entries) {
+            val spec = ModelCatalog.llm.first { it.id == tw.jptranslator.models.Recommended.model(u, ModelSlot.LLM) }
+            assertTrue(tw.jptranslator.models.ModelFacts.npuTested(spec))
+        }
+        assertFalse(tw.jptranslator.models.ModelFacts.npuTested(ModelCatalog.llm.first { it.id == "gemma-4-e4b" }))
+    }
+
+    @Test
+    fun diffAgainstRecommendedUsesPhoneNumbersWhenKnown() {
+        val hy = ModelCatalog.llm.first { it.id == "hy-mt3-1.8b" }
+        val plamo = ModelCatalog.llm.first { it.id == "plamo-3-translate-0.8b" }
+        val gal = ModelCatalog.llm.first { it.id == "galtransl-v4-4b" }
+        val npu = tw.jptranslator.models.Hardware.NPU
+        val cpu = tw.jptranslator.models.Hardware.CPU
+        // 兩個都有手機實測：PLaMo 0.8B 在 NPU 0.11 秒、Hy-MT3 0.37 秒
+        assertTrue(tw.jptranslator.models.ModelFacts.diff(plamo, npu, hy, npu), "快約 3.4 倍（手機實測）" in tw.jptranslator.models.ModelFacts.diff(plamo, npu, hy, npu))
+        // 只有電腦的數字、兩邊都在 CPU：用電腦的比；只會一個方向要寫出來
+        val d = tw.jptranslator.models.ModelFacts.diff(gal, cpu, hy, cpu)
+        assertTrue(d, "慢約 2." in d && "（電腦實測）" in d && "只會日本語翻中文" in d && "多 " in d)
+    }
 }
 
 /** 最適合的翻譯模型還沒載入時，這一句用哪個模型（[TranslationService.decideLocal]）。 */
@@ -196,4 +228,5 @@ class StandInTest {
         assertEquals(plamo, TranslationService.decideLocal(hy, ready = listOf(plamo), busy = listOf(gal), fitsWithBusy = false, waitForBest = false) { false }.spec)
         assertEquals(TranslationService.Pick(hy, false), TranslationService.decideLocal(hy, ready = emptyList(), busy = listOf(gal), fitsWithBusy = false, waitForBest = false) { false })
     }
+
 }

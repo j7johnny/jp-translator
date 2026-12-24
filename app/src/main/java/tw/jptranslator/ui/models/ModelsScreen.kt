@@ -66,6 +66,8 @@ import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.UseCase
+import tw.jptranslator.models.ModelFacts
+import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager.Companion.formatBytes
 import tw.jptranslator.models.ModelSpec
@@ -143,9 +145,9 @@ fun ModelsScreen(kind: ModelKind) {
                     when (kind) {
                         ModelKind.LLM ->
                             "「速度」是在開發用的電腦（4 核心）上，用同一組 16 句旅遊對話、一句一句翻量出來的，用來互相比較；" +
-                                "這支手機上的實際速度可以到「一般設定 → 測速」量。"
+                                "ROG Phone 9 上實測過的，在「用途」選模型時會寫手機上的數字（CPU、NPU 各多少）。"
                         ModelKind.ASR ->
-                            "「速度」是在開發用的電腦（4 核心）上，用同一批錄音量出來的，用來互相比較，不是這支手機上的數字。"
+                            "「速度」是在開發用的電腦（4 核心）上，用同一批錄音量出來的，用來互相比較；寫「實機」的是 ROG Phone 9 上量的。"
                         ModelKind.OCR ->
                             "PP-OCRv6 的「速度」是在開發用的電腦（4 核心）上量的，不是這支手機上的數字；" +
                                 "手機上實際花的時間，用相機或螢幕翻譯辨識一次之後會顯示在這一頁。"
@@ -423,6 +425,11 @@ private fun ModelCard(
                 Fact("發布", listOf(spec.publisher, spec.released).filter { it.isNotEmpty() }.joinToString("・"))
             }
             if (spec.speed.isNotEmpty()) Fact("速度", spec.speed)
+            // 用什麼推論、能在哪些硬體上跑；是哪些用法的建議組合
+            Fact("推論", "${ModelFacts.runtime(spec)}・${ModelFacts.hardwareChoices(spec, App.graph.llmBackend.npuBundled)}")
+            val recFor = UseCase.entries.filter { u -> spec.id in Recommended.ids(u) }
+            if (recFor.isNotEmpty()) Fact("建議", recFor.joinToString("、") { it.label } + "的建議組合")
+            ModelFacts.tagline(spec).takeIf { it.isNotEmpty() }?.let { Fact("特點", it) }
             Fact("說明", spec.description)
         } else {
             Spacer(Modifier.height(4.dp))
@@ -430,7 +437,14 @@ private fun ModelCard(
         }
         Spacer(Modifier.height(10.dp))
         when (state) {
-            InstallState.NotInstalled -> FilledTonalButton(onClick = onDownload) {
+            // 不用下載、但這支手機現在不能用的（例如手機內建語音辨識，Android System Intelligence 被停用時）
+            InstallState.NotInstalled -> if (spec.bundled) {
+                Text(
+                    "這支手機目前不能用（請確認「Android System Intelligence」沒有被停用）",
+                    color = scheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else FilledTonalButton(onClick = onDownload) {
                 Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("下載")

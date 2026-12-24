@@ -377,7 +377,7 @@ class VisualCheckTest(private val dark: Boolean) {
             BenchRow(6, 1, perf(300, 7800)), BenchRow(6, 4, perf(300, 3600)), BenchRow(6, 8, perf(300, 3300)),
             BenchRow(8, 1, perf(300, 8900)), BenchRow(8, 4, perf(300, 4400)), BenchRow(8, 8, null, "記憶體不足"),
         )
-        setField(g.benchmark, "_state", BenchState(false, "Hy-MT3 1.8B", rows, null, 9))
+        setField(g.benchmark, "_state", BenchState(false, "Hy-MT3 1.8B", rows, null, 9, page = tw.jptranslator.engine.translate.PageCompare(8, 6, 8, 2400, 900, 3000, 400)))
         try {
             shot("5-speed-test") {
                 androidx.compose.foundation.layout.Column(
@@ -462,6 +462,14 @@ class VisualCheckTest(private val dark: Boolean) {
     fun settingsOcrBuiltIn() {
         fakeModels("hy-mt3-1.8b", "sensevoice")
         shot("5-settings-ocr-builtin") { SettingsTab(SettingsPage.OCR_MODELS) {} }
+    }
+
+    /** 用途頁：最上面的建議組合（一鍵下載），每張卡片寫模型・推論・硬體。 */
+    /** 即時字幕的引擎：建議的、其他選項和建議的差別、翻譯在哪裡算。 */
+    @Test
+    fun engineSheetLive() {
+        fakeModels("hy-mt3-1.8b", "plamo-3-translate-0.8b", "sensevoice-npu", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
+        shot("6-engine-sheet-live") { EngineSheetContent(UseCase.LIVE_SUBTITLE) {} }
     }
 
     @Test

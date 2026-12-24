@@ -16,6 +16,8 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -180,6 +182,57 @@ struct Slot {
     int need() const { return (int) prompt.size() + budget; }
 };
 
+// ggml 的函式庫改名成 libpggml-*.so（見 llama_rename.cmake，避免和 GenieX 內附的 libggml-*.so 撞名），
+// ggml_backend_load_all_from_path() 只認 libggml-*，所以自己載入：
+//   CPU 後端：libpggml-cpu-<指令集>.so 各版本問一次分數（ggml_backend_score），挑最高的（和 ggml_backend_load_best 相同）；
+//   其他後端（libpggml-opencl.so 等，有編才有）：直接載入。
+void load_backends(const std::string & dir) {
+    DIR * d = opendir(dir.c_str());
+    if (!d) {
+        LOGE("無法開啟函式庫資料夾 %s", dir.c_str());
+        return;
+    }
+    std::vector<std::string> cpu, others;
+    while (dirent * ent = readdir(d)) {
+        const std::string name = ent->d_name;
+        if (name.size() < 4 || name.compare(name.size() - 3, 3, ".so") != 0) continue;
+        if (name.rfind("libpggml-cpu-", 0) == 0) {
+            cpu.push_back(name);
+        } else if (name.rfind("libpggml-", 0) == 0 && name != "libpggml-base.so") {
+            others.push_back(name);
+        }
+    }
+    closedir(d);
+    std::sort(cpu.begin(), cpu.end());
+    std::string best;
+    int best_score = 0;
+    for (const std::string & name : cpu) {
+        const std::string path = dir + "/" + name;
+        void * h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!h) {
+            LOGE("CPU 後端 %s 載入失敗：%s", name.c_str(), dlerror());
+            continue;
+        }
+        auto score_fn = (int (*)()) dlsym(h, "ggml_backend_score");
+        const int score = score_fn ? score_fn() : 0;
+        if (score > best_score) {
+            best_score = score;
+            best = path;
+        }
+        dlclose(h);
+    }
+    if (best.empty()) {
+        LOGE("找不到這支手機能用的 CPU 後端（%zu 個版本）", cpu.size());
+    } else {
+        LOGI("CPU 後端：%s（分數 %d）", best.c_str() + best.rfind('/') + 1, best_score);
+        ggml_backend_load(best.c_str());
+    }
+    for (const std::string & name : others) {
+        LOGI("載入後端：%s", name.c_str());
+        ggml_backend_load((dir + "/" + name).c_str());
+    }
+}
+
 bool starts_with(const std::vector<llama_token> & text, const std::vector<llama_token> & prefix) {
     return text.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), text.begin());
 }
@@ -200,7 +253,7 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeInit(JNIEnv * env, jobject /*t
     if (!cache_dir.empty()) setenv("GGML_OPENCL_KERNEL_CACHE_DIR", cache_dir.c_str(), 1);
     const std::string lib_dir = to_string(env, jlib_dir);
     LOGI("載入 ggml 後端：%s", lib_dir.c_str());
-    ggml_backend_load_all_from_path(lib_dir.c_str());
+    load_backends(lib_dir);
     llama_backend_init();
 }
 

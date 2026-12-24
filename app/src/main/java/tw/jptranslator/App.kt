@@ -26,11 +26,20 @@ import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
+import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.engine.asr.AsrEngine
+import tw.jptranslator.engine.asr.AccelAsrs
+import tw.jptranslator.engine.asr.AsrAccel
 import tw.jptranslator.engine.asr.CloudAsr
+import tw.jptranslator.engine.asr.MlKitAsr
+import tw.jptranslator.engine.asr.SystemAsr
 import tw.jptranslator.engine.audio.SpeechPipeline
 import tw.jptranslator.engine.cloud.CloudService
+import tw.jptranslator.core.Settings
+import tw.jptranslator.engine.llm.NpuBackends
 import tw.jptranslator.engine.llm.JniLlmBackend
+import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.engine.llm.RoutingLlmBackend
 import tw.jptranslator.engine.llm.LlamaNative
 import tw.jptranslator.engine.llm.LlmBudget
 import tw.jptranslator.engine.llm.LlmConfig
@@ -40,9 +49,13 @@ import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.ModelCatalog
+import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelChooser
+import tw.jptranslator.models.ModelFacts
 import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.QuickTiles
@@ -54,8 +67,22 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReporter.install(this)
+        // 正常情況下 EarlyInitProvider 已經叫過了；這裡保險再叫一次（重複呼叫沒關係）
+        StartupGuard.begin(this)
+        // 上次一打開就閃退：這次什麼都不載入，只顯示原因（MainActivity 會換成安全模式的畫面）
+        if (StartupGuard.safeMode) return
         NativeGuard.init(this)
-        graph = AppGraph(this)
+        // ML Kit 原本由它自己的 ContentProvider 在啟動時初始化（manifest 裡拿掉了）：
+        // 改在這裡做，失敗也不會讓 App 打不開
+        runCatching { com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(this) }
+            .onFailure { Log.e("App", "ML Kit 初始化失敗", it) }
+        try {
+            graph = AppGraph(this)
+        } catch (t: Throwable) {
+            Log.e("App", "建立 App 元件失敗", t)
+            StartupGuard.failed(t)
+            return
+        }
         // 這裡不預先載入模型：行程也可能只是為了快速設定面板的方塊而啟動，
         // 那時載入 1 GB 以上的模型只會拖慢正在用的其他 App。等有畫面或服務時才 warmUp()
         QuickTiles.watch(this, graph.scope)
@@ -101,7 +128,11 @@ class AppGraph(val app: Application) {
         info.totalMem
     }.getOrDefault(8L shl 30)
 
-    val llm = LocalLlm(
+    /**
+     * 翻譯模型的執行位置：CPU（正式版的 llama.cpp）或 NPU（GenieX）。
+     * 沒有打包 GenieX 的版本（-Pnpu=false）只有 CPU。
+     */
+    val llmBackend = RoutingLlmBackend(
         JniLlmBackend {
             LlamaNative.init(
                 app.applicationInfo.nativeLibraryDir,
@@ -109,22 +140,96 @@ class AppGraph(val app: Application) {
                 File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
             )
         },
+        NpuBackends.create(app),
+    )
+
+    /**
+     * 上次是在 NPU 上載入或翻譯時被關掉的：這次「自動」先用 CPU，避免一打開就又閃退。
+     * （使用者明確選了 NPU 就照選的。）
+     */
+    val npuCrashedLastTime: Boolean = NativeGuard.interrupted.any { LocalLlm.NPU_MARK in it }
+
+    /**
+     * [useCase] 用 [spec] 翻譯時要在哪裡算（交給 LocalLlm）。使用者指定的照指定；沒指定就照建議用 NPU
+     * （[LlmDevice.AUTO]：載入失敗自動改用 CPU），下面幾種情況改用 CPU：
+     * 這個模型沒在 NPU 上實測過；上次在 NPU 上被關掉；語音也用 NPU（兩個互搶，實測翻譯慢四倍）。
+     */
+    fun llmDevice(useCase: UseCase, spec: ModelSpec, s: Settings = settings.current): LlmDevice {
+        if (!llmBackend.npuBundled) return LlmDevice.CPU
+        s.pinnedDevice(useCase)?.let { return it }
+        return when {
+            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || npuCrashedLastTime -> LlmDevice.CPU
+            speechOnNpu(useCase, s) -> LlmDevice.CPU
+            else -> LlmDevice.AUTO
+        }
+    }
+
+    /** NPU 已經被語音辨識佔用，或 [useCase] 的語音等一下就會用 NPU。 */
+    fun speechOnNpu(useCase: UseCase, s: Settings = settings.current): Boolean {
+        if (asr.accelUsed == AsrAccel.NPU) return true
+        if (s.asrAccel != AsrAccel.AUTO && s.asrAccel != AsrAccel.NPU) return false
+        return ModePlan.slots(useCase).any { it.kind == ModelKind.ASR && chooser.choose(useCase, it).spec?.id == ModelCatalog.ASR_SENSE_VOICE_NPU }
+    }
+
+    val llm = LocalLlm(
+        llmBackend,
         config = {
             val s = settings.current
-            LlmConfig(nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0)
+            LlmConfig(
+                nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0,
+            )
         },
         budget = { LlmBudget.forDevice(totalMemBytes, settings.current.llmKeepLoaded) },
     )
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
     val thermal = ThermalWatch(app)
-    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC) { glossary.activeTerms() }
-    val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
-    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr())
+    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() }) { u, spec, file ->
+        // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
+        llmDevice(u, spec).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
+    }
+    private val systemAsr = SystemAsr(app)
+    /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
+    private val accelAsr = AccelAsrs.create(app)?.also { a ->
+        // 上次是在載入或使用它的時候被關掉的：這次「自動」先只用 CPU，避免每次說話都閃退（下次開 App 再試 NPU）
+        val name = ModelCatalog.asr.first { it.id == ModelCatalog.ASR_SENSE_VOICE_NPU }.shortName
+        if (NativeGuard.interrupted.any { name in it }) {
+            a.avoid(AsrAccel.NPU)
+            a.avoid(AsrAccel.GPU)
+        }
+    }
+    val accelAsrBundled: Boolean get() = accelAsr != null
+    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app), accelAsr).also {
+        // 手機內建的語音辨識要有 Android System Intelligence（被停用時不列為可用）；查一次要問套件管理員，30 秒內沿用
+        var checkedAt = 0L
+        var systemOk = false
+        models.builtInAvailable = { spec ->
+            if (spec.id != ModelCatalog.ASR_SYSTEM) true else {
+                val now = System.currentTimeMillis()
+                if (now - checkedAt > 30_000) {
+                    systemOk = systemAsr.available()
+                    checkedAt = now
+                }
+                systemOk
+            }
+        }
+    }
+    val benchmark = Benchmark(
+        scope, translator, settings, npuBundled = llmBackend.npuBundled,
+        npuError = { llmBackend.npuError.value }, asrCheck = { asr.checkAccel() }, npuLog = { npuLog() },
+    ) { llm.systemInfo() }
     val speech = SpeechPipeline(app.assets, asr)
     val ocr = OcrEngine(models, chooser)
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
+
+    /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
+    private fun npuLog(): String = runCatching {
+        val p = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "3000").redirectErrorStream(true).start()
+        val want = Regex("geniex|RoutingLlm|QnnSenseVoice|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
+        p.inputStream.bufferedReader().useLines { l -> l.filter { want.containsMatchIn(it) }.toList() }
+            .takeLast(60).joinToString("\n") { it.take(300) }
+    }.getOrElse { "讀不到 logcat：$it" }
 
     private val warmedUp = AtomicBoolean(false)
 
@@ -174,10 +279,10 @@ class AppGraph(val app: Application) {
                 val llmId = if (s.engineMode == EngineMode.CLOUD_ONLY) null else translator.localModel(u, from)?.id
                 val needsAsr = ModePlan.slots(u).any { it.kind == ModelKind.ASR }
                 listOf(
-                    u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu,
+                    u, from, llmId, s.llmContext, s.llmThreads, s.llmGpu, s.modeDevices,
                     if (needsAsr) asr.modelFor(Lang.JA, u)?.id else null,
                     if (needsAsr) asr.modelFor(Lang.ZH, u)?.id else null,
-                    s.asrThreads,
+                    s.asrThreads, s.asrAccel,
                 )
             }
                 .distinctUntilChanged()
@@ -186,8 +291,8 @@ class AppGraph(val app: Application) {
                     if (key == null) return@collect
                     val u = key[0] as UseCase
                     translator.prepare(u, key[1] as Lang?)
-                    if (key[6] != null) asr.warmUp(Lang.JA, u)
-                    if (key[7] != null && key[7] != key[6]) asr.warmUp(Lang.ZH, u)
+                    if (key[7] != null) asr.warmUp(Lang.JA, u)
+                    if (key[8] != null && key[8] != key[7]) asr.warmUp(Lang.ZH, u)
                 }
         }
     }

@@ -6,7 +6,15 @@ import tw.jptranslator.core.Lang
 enum class ModelKind { ASR, LLM, OCR }
 
 /** 語音辨識模型的架構（決定 sherpa-onnx 的設定方式）。 */
-enum class AsrArch { SENSE_VOICE, QWEN3_ASR, TRANSDUCER, MOONSHINE, NEMO_CTC, FIRE_RED_CTC, FIRE_RED_AED, WHISPER, COHERE_TRANSCRIBE }
+enum class AsrArch {
+    SENSE_VOICE, QWEN3_ASR, TRANSDUCER, MOONSHINE, NEMO_CTC, FIRE_RED_CTC, FIRE_RED_AED, WHISPER, COHERE_TRANSCRIBE,
+    /** 手機內建的語音辨識（Android SpeechRecognizer，只在手機上）；不是 sherpa-onnx。 */
+    SYSTEM,
+    /** Google ML Kit 的裝置上語音辨識（基本模式）；不是 sherpa-onnx。 */
+    MLKIT,
+    /** SenseVoice 的固定形狀版，用 ONNX Runtime（QNN 版）跑在 NPU／GPU 上；不是 sherpa-onnx。 */
+    SENSE_VOICE_ACCEL,
+}
 
 /**
  * 翻譯模型的提示格式。[onlyFrom]：這種模型只會從這個語言翻出去（例如只會日翻中），null 是兩個方向都會。
@@ -137,6 +145,29 @@ object ModelCatalog {
             // 用 2024-07-17 原版：實測 2025-09-09 版是粵語加強版，日文、國語都會被判成粵語而辨識錯誤
             files = listOf(
                 hf(SENSE_VOICE, "model.int8.onnx", 239_233_841),
+                hf(SENSE_VOICE, "tokens.txt", 315_894),
+            ),
+        ),
+        ModelSpec(
+            id = ASR_SENSE_VOICE_NPU,
+            kind = ModelKind.ASR,
+            name = "SenseVoice Small NPU 版（NPU／GPU 都能跑）",
+            publisher = "中國 阿里巴巴 FunAudioLLM",
+            released = "2024 年 7 月",
+            speed = "很快・10 秒語音約 0.13 秒（ROG Phone 9 實機，NPU）",
+            description = "和上面的 SenseVoice 是同一個模型，改成能在 Snapdragon 的 NPU、GPU 上跑的版本" +
+                "（LayerNorm 改寫、輸入固定 15 秒；探測時 NPU 辨識結果和 CPU 每一幀都相同）。" +
+                "一般不建議：實測和翻譯一起放 NPU 會互搶，翻譯慢四倍，所以用它的時候翻譯會自動改用 CPU；" +
+                "一般版在 CPU 上 10 秒語音也只要約 0.3 秒。" +
+                "第一次用 NPU 要在手機上編譯約 2 分鐘（只有第一次）。檔案是未量化的原始精度，比較大。" +
+                "在哪裡算可以在「設定 → SenseVoice NPU 版的執行位置」選。",
+            asrArch = AsrArch.SENSE_VOICE_ACCEL,
+            files = listOf(
+                ModelFile(
+                    "sensevoice-npu-15s.onnx",
+                    "https://github.com/j7johnny/jp-translator/releases/download/npu-models/sensevoice-npu-15s.onnx",
+                    937_411_963,
+                ),
                 hf(SENSE_VOICE, "tokens.txt", 315_894),
             ),
         ),
@@ -306,6 +337,51 @@ object ModelCatalog {
                 hf(FIRE_RED_AED, "decoder.int8.onnx", 417_291_928),
                 hf(FIRE_RED_AED, "tokens.txt", 79_172),
             ),
+        ),
+    )
+
+    /** SenseVoice NPU／GPU 版的 id。 */
+    const val ASR_SENSE_VOICE_NPU = "sensevoice-npu"
+
+    /** 手機內建的語音辨識的 id。 */
+    const val ASR_SYSTEM = "android-asr"
+
+    /** ML Kit 語音辨識的 id。 */
+    const val ASR_MLKIT = "mlkit-asr"
+
+    /**
+     * 不用下載的語音辨識（靠手機或 Google Play 服務的引擎）。速度是 ROG Phone 9 實機量的（電腦上不能跑）。
+     * 都不會自己判斷語言，也太慢不適合說話途中的即時預覽；自動挑模型時排在所有下載的模型後面。
+     */
+    val asrBuiltIn: List<ModelSpec> = listOf(
+        ModelSpec(
+            id = ASR_SYSTEM,
+            kind = ModelKind.ASR,
+            name = "手機內建語音辨識（不用下載）",
+            publisher = "美國 Google（Android System Intelligence）",
+            released = "2021 年 10 月",
+            speed = "中等・10 秒語音約 1.5 秒（ROG Phone 9 實機）",
+            description = "用手機系統內建的離線語音辨識（和系統「即時字幕」同一套引擎），把錄到的聲音直接交給它，不經過畫面。" +
+                "實測 7.2 秒的日文錄音只錯一個字。第一次用某個語言時，手機會自己下載語言包（約 1 分鐘，需要網路）。" +
+                "要開著 Android System Intelligence；不會自己判斷語言，所以不能用在「自動判斷語言」的場合。",
+            asrArch = AsrArch.SYSTEM,
+            autoDetect = false,
+            livePreview = false,
+            files = emptyList(),
+        ),
+        ModelSpec(
+            id = ASR_MLKIT,
+            kind = ModelKind.ASR,
+            name = "Google ML Kit 語音辨識（不用下載）",
+            publisher = "美國 Google（ML Kit）",
+            released = "2026 年 1 月",
+            speed = "中等・10 秒語音約 1.6 秒（ROG Phone 9 實機）",
+            description = "Google Play 服務提供的裝置上語音辨識（基本模式），有標點。實測 7.2 秒的日文錄音整段送進去 1.1 秒出結果。" +
+                "第一次用某個語言時要下載它的模型（Google Play 服務負責，需要網路）。不會自己判斷語言。",
+            asrArch = AsrArch.MLKIT,
+            autoDetect = false,
+            livePreview = false,
+            files = emptyList(),
         ),
     )
 
@@ -532,7 +608,7 @@ object ModelCatalog {
         ),
     )
 
-    val builtIn: List<ModelSpec> = asr + llm + ocr
+    val builtIn: List<ModelSpec> = asr + asrBuiltIn + llm + ocr
 
     /**
      * 設定裡選的模型不在（沒選過、或已經刪掉）時改用哪一個：照這個順序找第一個已下載的。
@@ -550,6 +626,10 @@ object ModelCatalog {
         "fire-red-asr2-ctc", "whisper-large-v3-turbo",
         // 1.3.0 新增
         "x-asr-zh-en", "fire-red-asr2-aed", "cohere-transcribe",
+        // 1.8.0 新增
+        ASR_SENSE_VOICE_NPU,
+        // 1.8.0 新增：不用下載的（排在所有下載的後面）
+        ASR_SYSTEM, ASR_MLKIT,
         // 文字辨識：內建的永遠在，排第一
         OCR_BUILT_IN, "pp-ocrv6-small", OCR_MANGA,
     )

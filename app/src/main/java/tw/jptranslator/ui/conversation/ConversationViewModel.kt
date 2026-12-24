@@ -111,7 +111,10 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                         is SpeechEvent.Partial -> _listen.update { it.copy(partial = ev.text) }
                         is SpeechEvent.Final -> {
                             _listen.update { it.copy(partial = "", speaking = false, status = statusText(mode)) }
-                            submit(ev.result.text, ev.result.lang, speak = true)
+                            // 譯文下方的小字也寫是哪一種語音辨識（例如「SenseVoice（NPU）0.06 秒」）
+                            val asr = ev.result.engineLabel.removePrefix("本地・").takeIf { it.isNotBlank() }
+                                ?.let { "$it ${"%.2f".format(ev.result.decodeMs / 1000.0)} 秒" }
+                            submit(ev.result.text, ev.result.lang, speak = true, asrLabel = asr)
                             if (mode != ListenMode.AUTO) stopRequested = true
                         }
                         SpeechEvent.Discarded -> _listen.update { it.copy(partial = "", speaking = false) }
@@ -151,7 +154,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 送出一句話（語音辨識結果、打字、分享進來的文字）。 */
-    fun submit(text: String, from: Lang, speak: Boolean) {
+    fun submit(text: String, from: Lang, speak: Boolean, asrLabel: String? = null) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         val id = nextId++
@@ -166,7 +169,8 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                     val t = g.translator.translate(clean, from, from.other, context, Purpose.CONVERSATION, UseCase.CONVERSATION) { partial ->
                         updateMessage(id) { it.copy(translation = partial) }
                     }
-                    updateMessage(id) { it.copy(translation = t.text, engine = t.engineLabel, pending = false) }
+                    val engine = if (asrLabel != null) "辨識：$asrLabel｜翻譯：${t.engineLabel}" else t.engineLabel
+                    updateMessage(id) { it.copy(translation = t.text, engine = engine, pending = false) }
                     t.text
                 } catch (e: CancellationException) {
                     throw e

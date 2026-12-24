@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import tw.jptranslator.engine.asr.AsrAccel
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelSlot
@@ -90,6 +92,13 @@ data class Settings(
     val llmParallel: Int = 4,
     /** 實驗性：把本地翻譯模型放到 GPU（Adreno，OpenCL）上跑。 */
     val llmGpu: Boolean = false,
+    /**
+     * 各種用法的翻譯模型在哪裡算（用法名稱 → NPU／CPU）。沒有寫在這裡的就照建議組合（[tw.jptranslator.models.Recommended.llmDevice]），
+     * NPU 載入失敗時自動改用 CPU。
+     */
+    val modeDevices: Map<String, LlmDevice> = emptyMap(),
+    /** SenseVoice NPU／GPU 版的執行位置。 */
+    val asrAccel: AsrAccel = AsrAccel.AUTO,
     val asrThreads: Int = 4,
     /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
     val forceTaiwanChinese: Boolean = true,
@@ -156,6 +165,15 @@ data class Settings(
         return copy(modeModels = if (id == null) modeModels - key else modeModels + (key to id))
     }
 
+    /** [useCase] 指定的翻譯執行位置；null 是照建議組合。 */
+    fun pinnedDevice(useCase: UseCase): LlmDevice? = modeDevices[useCase.name]
+
+    fun withDevice(useCase: UseCase, device: LlmDevice?): Settings =
+        copy(modeDevices = if (device == null) modeDevices - useCase.name else modeDevices + (useCase.name to device))
+
+    /** 全部改回建議組合（模型、執行位置都不指定）。 */
+    fun resetToRecommended(): Settings = copy(modeModels = emptyMap(), modeDevices = emptyMap())
+
     fun cloudKey(p: CloudProvider = cloudProvider): String = cloudKeys[p].orEmpty()
 
     fun cloudModelId(p: CloudProvider = cloudProvider): String =
@@ -221,6 +239,10 @@ class SettingsStore(context: Context) {
             llmContext = prefs.getInt("llmContext", d.llmContext),
             llmParallel = prefs.getInt("llmParallel", d.llmParallel),
             llmGpu = prefs.getBoolean("llmGpu", d.llmGpu),
+            modeDevices = UseCase.entries.mapNotNull { u ->
+                prefs.getString("device.${u.name}", null)?.let { v -> LlmDevice.entries.firstOrNull { it.name == v } }?.let { u.name to it }
+            }.toMap(),
+            asrAccel = prefs.getString("asrAccel", null)?.let { v -> AsrAccel.entries.firstOrNull { it.name == v } } ?: d.asrAccel,
             asrThreads = prefs.getInt("asrThreads", d.asrThreads),
             forceTaiwanChinese = prefs.getBoolean("forceTaiwanChinese", d.forceTaiwanChinese),
             cloudProvider = CloudProvider.fromName(prefs.getString("cloudProvider", null)),
@@ -304,6 +326,10 @@ class SettingsStore(context: Context) {
         // 舊版的「整個 App 共用一個模型」已經搬過了（見 loadModeModels）
         e.putBoolean("modeModelsMigrated", true)
             .remove("llmModelId").remove("asrJaModelId").remove("asrZhModelId").remove("ocrModelId")
+        for (u in UseCase.entries) {
+            val d = s.modeDevices[u.name]
+            if (d == null) e.remove("device.${u.name}") else e.putString("device.${u.name}", d.name)
+        }
         for (p in CloudProvider.entries) {
             e.putString("cloudKey_${p.name}", s.cloudKeys[p].orEmpty())
             e.putString("cloudModel_${p.name}", s.cloudModels[p].orEmpty())
@@ -317,6 +343,8 @@ class SettingsStore(context: Context) {
             .putInt("llmContext", s.llmContext)
             .putInt("llmParallel", s.llmParallel)
             .putBoolean("llmGpu", s.llmGpu)
+            .remove("llmDevice")
+            .putString("asrAccel", s.asrAccel.name)
             .putInt("asrThreads", s.asrThreads)
             .putBoolean("forceTaiwanChinese", s.forceTaiwanChinese)
             .putString("cloudProvider", s.cloudProvider.name)

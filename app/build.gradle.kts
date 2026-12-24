@@ -1,3 +1,5 @@
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Properties
 
 plugins {
@@ -12,6 +14,101 @@ plugins {
 // 會把各個畫面畫成 PNG 放在 app/build/visual/。平常建置與 CI 不會用到這些相依套件。
 val visualCheck = providers.gradleProperty("visualCheck").isPresent
 
+// 測試版（-PbetaApp=true，整合測試分支的 CI 會加）：另一個獨立的 App（tw.jptranslator.beta，名稱「旅日翻譯 測試版」），
+// 和正式版可以同時裝在手機上；設定、模型各自分開。
+val betaApp = providers.gradleProperty("betaApp").orNull == "true"
+
+// NPU（Snapdragon Hexagon）上的翻譯：Qualcomm GenieX（預編譯的 llama.cpp＋Hexagon 後端）。預設打包；
+// -Pnpu=false 不打包（APK 小一些，只剩 CPU）。
+val withNpu = providers.gradleProperty("npu").orNull != "false"
+val geniexVersion = "0.12.0"
+
+// NPU／GPU 上的語音辨識（SenseVoice）：ONNX Runtime 的 QNN 版。和 NPU 翻譯一起打包（-Pnpu=false 時都不打包）。
+// QNN 的 HTP（NPU）函式庫用 GenieX 附的那一份（2.51，探測時實測過），GPU 的 libQnnGpu.so 從 qnn-runtime 拿。
+val ortVersion = "1.29.0"
+val qnnRuntimeVersion = "2.53.0"
+
+// ONNX Runtime 只能有一份 libonnxruntime.so：打包 QNN 版（1.29）時，sherpa-onnx 帶的那份（1.28.2）不打包，
+// sherpa-onnx 也改用 1.29 的。sherpa 的函式庫要求符號版本 VERS_1.28.2，1.29 的只提供 VERS_1.29.0，
+// Android 的載入器會拒絕：把 sherpa 函式庫裡的版本需求改寫成 VERS_1.29.0（C API 向下相容，用的是同一組函式）。
+// 探測 App 用同樣的做法跑過 sherpa-onnx 的語音辨識。
+val ortJniDir = layout.buildDirectory.dir("generated/ort-jni")
+
+/** 改寫 ELF 的 .gnu.version_r 裡對 [lib] 的版本需求（字串長度必須相同）。回傳改了幾個。 */
+fun patchVerneed(file: File, lib: String, to: String): Int {
+    val b = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+    fun str(off: Int): String {
+        var e = off
+        while (b.get(e).toInt() != 0) e++
+        return String(b.array(), off, e - off, Charsets.US_ASCII)
+    }
+    fun elfHash(s: String): Int {
+        var h = 0L
+        for (c in s) {
+            h = (h shl 4) + c.code
+            val g = h and 0xf0000000L
+            if (g != 0L) h = h xor (g ushr 24)
+            h = h and g.inv() and 0xffffffffL
+        }
+        return h.toInt()
+    }
+    require(b.getInt(0) == 0x464c457f && b.get(4).toInt() == 2) { "${file.name} 不是 64 位元 ELF" }
+    val shoff = b.getLong(0x28).toInt()
+    val shentsize = b.getShort(0x3a).toInt()
+    val shnum = b.getShort(0x3c).toInt()
+    fun sh(i: Int) = shoff + i * shentsize
+    var patched = 0
+    for (i in 0 until shnum) {
+        if (b.getInt(sh(i) + 4) != 0x6ffffffe) continue // SHT_GNU_verneed
+        val off = b.getLong(sh(i) + 0x18).toInt()
+        val strtab = b.getLong(sh(b.getInt(sh(i) + 0x28)) + 0x18).toInt()
+        var vn = off
+        while (true) {
+            val cnt = b.getShort(vn + 2).toInt()
+            val fileName = str(strtab + b.getInt(vn + 4))
+            var aux = vn + b.getInt(vn + 8)
+            repeat(cnt) {
+                val nameOff = strtab + b.getInt(aux + 8)
+                val name = str(nameOff)
+                if (fileName == lib && name != to) {
+                    require(name.length == to.length) { "${file.name}：$name 和 $to 長度不同，無法改寫" }
+                    to.toByteArray(Charsets.US_ASCII).forEachIndexed { k, v -> b.put(nameOff + k, v) }
+                    b.putInt(aux, elfHash(to))
+                    patched++
+                }
+                aux += b.getInt(aux + 12)
+            }
+            val next = b.getInt(vn + 12)
+            if (next == 0) break
+            vn += next
+        }
+    }
+    file.writeBytes(b.array())
+    return patched
+}
+
+val copyOrtJni by tasks.registering(Sync::class) {
+    from("src/main/jniLibs") { exclude("**/libonnxruntime.so") }
+    into(ortJniDir)
+    doLast {
+        val f = ortJniDir.get().file("arm64-v8a/libsherpa-onnx-jni.so").asFile
+        val n = patchVerneed(f, "libonnxruntime.so", "VERS_$ortVersion")
+        logger.lifecycle("libsherpa-onnx-jni.so：改寫 $n 個 libonnxruntime.so 的版本需求為 VERS_$ortVersion")
+    }
+}
+
+// GenieX 沒有 QNN 的 GPU 後端：從 qnn-runtime 只拿 libQnnGpu.so
+val qnnExtra by configurations.creating { isTransitive = false }
+val qnnExtraDir = layout.buildDirectory.dir("generated/qnn-extra-jni")
+val extractQnnExtra by tasks.registering(Sync::class) {
+    from({ qnnExtra.map { zipTree(it) } }) {
+        include("jni/arm64-v8a/libQnnGpu.so")
+        eachFile { path = "arm64-v8a/$name" }
+    }
+    includeEmptyDirs = false
+    into(qnnExtraDir)
+}
+
 // 發行版簽章（選用）：在專案根目錄的 keystore.properties 填 storeFile、storePassword、keyAlias、keyPassword
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -24,12 +121,20 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "tw.jptranslator"
+        applicationId = if (betaApp) "tw.jptranslator.beta" else "tw.jptranslator"
+        // 桌面、快速設定面板上的名稱（測試版加上「測試版」，才分得出來）
+        manifestPlaceholders["appLabel"] = if (betaApp) "旅日翻譯 測試版" else "@string/app_name"
+        manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher"
+        manifestPlaceholders["tileScreenLabel"] = if (betaApp) "螢幕翻譯（測試版）" else "@string/tile_screen"
+        manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "影音字幕（測試版）" else "@string/tile_subtitles"
+        buildConfigField("boolean", "BETA_APP", betaApp.toString())
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.7.0"
+        versionCode = 24
+        versionName = "1.8.0"
+
+        buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 
         ndk {
             // ROG Phone 9（Snapdragon 8 Elite）只需要 64 位元 ARM
@@ -96,6 +201,28 @@ android {
             // ggml 會在執行時從 nativeLibraryDir 載入最適合這顆 CPU 的後端 .so，
             // 所以原生函式庫要解壓到檔案系統，不能留在 APK 裡
             useLegacyPackaging = true
+            // GenieX 附的東西。注意：GenieXSdk.init() 固定要找到 llama_cpp 和 qairt 兩個外掛，少一個就整個初始化失敗
+            // （beta1～beta7 就是排除了 qairt，NPU 翻譯從來沒有啟動過）。所以 libgeniex*.so 和它們要的函式庫都要留著，
+            // 排除的清單和實測過的探測 App 相同；scripts/check-apk-libs.py 會在 CI 檢查。
+            excludes += listOf(
+                // QNN：只留 HTP（V79＝Snapdragon 8 Elite）、GPU、System、在手機上編譯圖用的 HtpPrepare 與 NetRun；
+                // 其他世代、舊款 HTA、DSP、效能分析、除錯工具都不需要
+                "**/libQnnDsp*.so",
+                "**/libQnnHtpV6*.so",
+                "**/libQnnHtpV73*.so",
+                "**/libQnnHtpV75*.so",
+                "**/libQnnHtpV81*.so",
+                "**/libQnnHtpV85*.so",
+                "**/libQnnNetRunDirectV81*.so",
+                "**/libQnnHta*.so",
+                "**/libQnn*ProfilingReader.so",
+                "**/libQnnSaver.so",
+                "**/libQnnHtpV79CalculatorStub.so",
+                "**/libhta_hexagon_runtime_*.so",
+                "**/libPlatformValidatorShared.so",
+                "**/libCalculator_skel.so",
+                "**/libcalculator.so",
+            )
         }
         resources {
             excludes += listOf(
@@ -115,6 +242,13 @@ android {
         noCompress += listOf("onnx", "txt")
     }
 
+    // NPU 後端只在打包 GenieX 時編譯（src/npu）；不打包時換成回傳 null 的版本（src/noNpu）
+    sourceSets["main"].java.srcDir(if (withNpu) "src/npu/java" else "src/noNpu/java")
+    if (withNpu) {
+        // 原生函式庫：sherpa-onnx 改寫過的那一份（不含 1.28.2 的 libonnxruntime.so）＋ libQnnGpu.so
+        sourceSets["main"].jniLibs.setSrcDirs(listOf(ortJniDir, qnnExtraDir))
+    }
+
     if (visualCheck) {
         sourceSets["test"].java.srcDir("src/visualTest/java")
         testOptions.unitTests.isIncludeAndroidResources = true
@@ -128,6 +262,8 @@ kotlin {
 }
 
 // SherpaVersionTest 會檢查原生函式庫的版本；函式庫或下載腳本改了就要重跑
+if (withNpu) tasks.named("preBuild") { dependsOn(copyOrtJni, extractQnnExtra) }
+
 tasks.withType<Test>().configureEach {
     inputs.files(fileTree("src/main/jniLibs"), rootProject.file("scripts/fetch-native-deps.sh"))
         .withPropertyName("nativeLibs")
@@ -187,11 +323,24 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
+    // 語音辨識的備用方式：Google ML Kit 的裝置上語音辨識（基本模式，靠 Google Play 服務）
+    implementation("com.google.mlkit:genai-speech-recognition:1.0.0-beta1")
+
     // 模型下載
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // 雲端備援：Claude API
     implementation("com.anthropic:anthropic-java:3.17.0")
+
+    if (withNpu) {
+        // ONNX Runtime 的 QNN 版（MIT）：NPU／GPU 上的 SenseVoice。它依賴的 qnn-runtime 2.42 不要，用 GenieX 附的 QNN
+        implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:$ortVersion") {
+            exclude(group = "com.qualcomm.qti", module = "qnn-runtime")
+        }
+        qnnExtra("com.qualcomm.qti:qnn-runtime:$qnnRuntimeVersion@aar")
+        // Qualcomm GenieX（BSD-3-Clause＋Qualcomm 條款）：NPU 上跑同一個 GGUF。見 engine/llm/GenieXLlmBackend.kt
+        implementation("com.qualcomm.qti:geniex-android:$geniexVersion")
+    }
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

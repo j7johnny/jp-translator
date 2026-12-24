@@ -60,6 +60,7 @@ import tw.jptranslator.BuildConfig
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.ThemeMode
+import tw.jptranslator.engine.asr.AsrAccel
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.common.GroupLabel
 import tw.jptranslator.ui.common.OptionRow
@@ -102,6 +103,43 @@ fun SettingsScreen() {
             Section("翻譯模式") {
                 EngineMode.entries.forEach { mode ->
                     OptionRow(mode.label, s.engineMode == mode, { g.settings.update { it.copy(engineMode = mode) } }, body = mode.description)
+                }
+            }
+        }
+
+        item {
+            Section("本地翻譯的執行位置（NPU／CPU）") {
+                val npuError by g.llmBackend.npuError.collectAsState()
+                Text(
+                    if (!g.llmBackend.npuBundled) "這個版本只有 CPU。"
+                    else "每一種用法各自選，在「用途」那一頁點用法的卡片 → 翻譯模型下面。預設用 NPU：" +
+                        "ROG Phone 9 實測翻整頁 8 句 3.6 秒，CPU 4.5 秒。NPU 不能用、模型沒在 NPU 上實測過、" +
+                        "或語音也用 NPU 時，自動改用 CPU。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (g.npuCrashedLastTime) {
+                    Text(
+                        "上次在 NPU 上翻譯時 App 被關閉，這次照建議的先用 CPU。重新開 App 會再試 NPU。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                npuError?.let {
+                    Text("NPU 最近一次的錯誤（照建議的已改用 CPU）：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        if (g.accelAsrBundled) item {
+            Section("SenseVoice NPU 版的執行位置") {
+                Text(
+                    "只影響「SenseVoice Small NPU 版」這個語音模型（在模型頁下載，約 940 MB）。放在 NPU 時，翻譯會自動改用 CPU，免得互搶。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AsrAccel.entries.forEach { a ->
+                    OptionRow(a.label, s.asrAccel == a, { g.settings.update { it.copy(asrAccel = a) } }, body = a.blurb)
                 }
             }
         }
@@ -228,8 +266,10 @@ fun SettingsScreen() {
 
 private val LICENSES = """
     • llama.cpp（MIT License）— 本地翻譯模型推論
+    • Qualcomm GenieX（BSD-3-Clause＋Qualcomm 條款）— NPU 上的翻譯模型推論（內含 llama.cpp Hexagon 版）
     • sherpa-onnx（Apache License 2.0）— 本地語音辨識與 VAD
-    • ONNX Runtime（MIT License）
+    • ONNX Runtime（MIT License）— 含 QNN 執行方式（NPU／GPU 語音辨識）
+    • Qualcomm AI Engine Direct（QNN）執行函式庫（Qualcomm 條款）— NPU／GPU 語音辨識
     • Silero VAD（MIT License）
     • OpenCC（Apache License 2.0）— 簡繁與台灣用語轉換字典
     • Google ML Kit Text Recognition — 離線文字辨識（內建）

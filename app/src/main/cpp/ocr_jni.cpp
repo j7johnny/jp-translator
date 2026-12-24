@@ -1,11 +1,13 @@
 // 文字辨識（PP-OCR）用的 ONNX 推論橋接層：把 Kotlin 給的一塊浮點數丟進模型，拿回結果。
 //
-// 用的是 sherpa-onnx 帶進 APK 的同一份 libonnxruntime.so，不另外打包一份。
+// 用的是 APK 裡的同一份 libonnxruntime.so（sherpa-onnx 也用它），不另外打包一份。
+// 不直接連結：執行時用 dlopen／dlsym 拿 OrtGetApiBase，函式庫換版本（1.28 ↔ 1.29）也能載入。
 // 只用 ONNX Runtime C API 裡很早就有的函式（API 版本 ORT_API_NEEDED 以前），
 // 之後升級 sherpa-onnx、換了比較新的 ONNX Runtime 也不用改這裡。
 //
 // 影像的前處理、後處理都在 Kotlin（engine/ocr/paddle），這裡不碰影像。
 
+#include <dlfcn.h>
 #include <jni.h>
 
 #include <cstdint>
@@ -18,6 +20,16 @@
 #include "onnxruntime_c_api.h"
 
 namespace {
+
+// libonnxruntime.so 的 OrtGetApiBase（找不到回傳 null）
+const OrtApiBase* apiBase() {
+    using Fn = const OrtApiBase* (*)();
+    static Fn fn = [] {
+        void* h = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_GLOBAL);
+        return h != nullptr ? reinterpret_cast<Fn>(dlsym(h, "OrtGetApiBase")) : nullptr;
+    }();
+    return fn != nullptr ? fn() : nullptr;
+}
 
 // 用到的函式最晚是 AddSessionConfigEntry（API 7）；要求 12，比手上任何一版都舊
 constexpr uint32_t ORT_API_NEEDED = 12;
@@ -51,9 +63,9 @@ bool ok(JNIEnv* env, OrtStatus* status, const char* what) {
 
 bool ensureApi(JNIEnv* env) {
     std::call_once(g_once, [] {
-        const OrtApiBase* base = OrtGetApiBase();
+        const OrtApiBase* base = apiBase();
         if (base == nullptr) {
-            g_init_error = "OrtGetApiBase() returned null";
+            g_init_error = "找不到 libonnxruntime.so 的 OrtGetApiBase";
             return;
         }
         const OrtApi* api = base->GetApi(ORT_API_NEEDED);
@@ -104,7 +116,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_tw_jptranslator_engine_ocr_OrtNative_nativeVersion(JNIEnv* env, jobject) {
-    const OrtApiBase* base = OrtGetApiBase();
+    const OrtApiBase* base = apiBase();
     return env->NewStringUTF(base != nullptr ? base->GetVersionString() : "");
 }
 

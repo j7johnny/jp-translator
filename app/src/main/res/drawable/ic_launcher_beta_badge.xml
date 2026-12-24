@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 測試版的標記：右下角黃色圓章，裡面一個 β（在圓形遮罩的安全範圍內） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#F2C230" android:strokeColor="#FFF8EE" android:strokeWidth="1.5"
+        android:pathData="M68,56 A12,12 0 1,1 67.99,56 Z" />
+    <path android:strokeColor="#1B3358" android:strokeWidth="2.2" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:fillColor="#00000000"
+        android:pathData="M64,77.5 L64,62 C64,58 70.5,58 70.5,62 C70.5,65.5 66.5,66.8 64.5,67.3 C69.5,67.3 72.3,69.3 72.3,72 C72.3,75.8 66.5,76.3 64,73.5" />
+</vector>
