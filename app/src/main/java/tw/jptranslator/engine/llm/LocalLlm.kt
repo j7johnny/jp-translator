@@ -89,6 +89,10 @@ data class LlmPerf(
     /** 這一趟同時最多跑幾個請求。 */
     val maxActive: Int,
     val requests: Int,
+    /** 從開始到第一個請求翻完（整頁翻譯時，第一句多久貼上去）。 */
+    val firstDoneMs: Long = 0,
+    /** 實際在哪裡算（要求 NPU 但載入失敗、改用 CPU 時是 CPU）。 */
+    val device: LlmDevice = LlmDevice.CPU,
 ) {
     /** 每秒處理的 token（提示＋產生）。 */
     val tokensPerSec: Double get() = (promptTokens + genTokens) * 1000.0 / decodeMs.coerceAtLeast(1)
@@ -402,10 +406,13 @@ class LocalLlm(
      * [protect] 裡的不卸；只卸 [protect] 以外的也騰不出位置時回傳 false（什麼都不卸）。
      */
     private fun makeRoom(model: LlmModel, key: String, bytes: Long, protect: Set<String> = emptySet()): Boolean {
-        // 同一個模型、舊設定（內容長度等）的那一份卸掉；在另一個硬體上的那一份（例如 CPU 版、NPU 版）留著
+        // 同一個模型、同一個硬體上的舊的那一份（內容長度不同、或 NPU 失敗而退到 CPU 的）卸掉；另一個硬體上的留著
         val device = key.substringAfterLast('|')
-        sessions.keys.filter { it != key && it.startsWith("${model.file.path}|") && it.endsWith("|$device") && it !in protect }
-            .forEach(::freeSession)
+        val onNpu = device != LlmDevice.CPU.name
+        sessions.filter { (k, s) ->
+            k != key && k !in protect && k.startsWith("${model.file.path}|") &&
+                (k.endsWith("|$device") || (backend.placement(s.handle) == LlmDevice.NPU) == onNpu)
+        }.keys.forEach(::freeSession)
         if (protect.isNotEmpty()) {
             // 先算算看：卸掉所有沒保護的，夠不夠
             val bgt = budget()
@@ -516,8 +523,9 @@ class LocalLlm(
         pending[key] = now
         pendingBytes[key] = bytes
         cancelledPending.remove(key)
-        publish()
+        // 先公布狀態：isLoading 變成 true 時，畫面上就要已經是「背景載入中」
         _status.value = LlmStatus.Loading(model.name, previous, now, background)
+        publish()
         val gpu = cfg.gpuLayers > 0
         val threads = loadArgs(cfg)
         loader.execute {
@@ -649,6 +657,8 @@ class LocalLlm(
         val stats = LongArray(LlamaNative.STATS_SIZE)
         val template = templater(h)
         var requests = 0
+        val startedAt = System.nanoTime()
+        var firstDoneMs = 0L
 
         val callback = object : LlamaNative.RunCallback {
             override fun next(slot: Int): ByteArray? {
@@ -695,6 +705,7 @@ class LocalLlm(
             override fun onDone(slot: Int, status: Int) {
                 val r = running[slot] ?: return
                 running[slot] = null
+                if (firstDoneMs == 0L) firstDoneMs = ((System.nanoTime() - startedAt) / 1_000_000).coerceAtLeast(1)
                 val error = r.error
                 when {
                     error != null -> r.job.fail(error)
@@ -723,6 +734,8 @@ class LocalLlm(
             decodeCalls = stats[2].toInt(),
             maxActive = stats[5].toInt(),
             requests = requests,
+            firstDoneMs = firstDoneMs,
+            device = backend.placement(h),
         )
         logI("翻了 $requests 句：產生 ${perf.genTokens} tokens，${perf.wallMs} ms（${"%.1f".format(perf.genPerSec)} tok/s，同時最多 ${perf.maxActive} 句）")
         return perf

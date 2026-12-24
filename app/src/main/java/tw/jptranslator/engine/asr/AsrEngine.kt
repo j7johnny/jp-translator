@@ -249,11 +249,28 @@ class AsrEngine(
 
     private suspend fun transcribeAccel(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult =
         withContext(dispatcher) {
-            val accel = loadAccel(spec)
             val t0 = System.currentTimeMillis()
-            val (raw, found) = NativeGuard.step("asr", "用 ${spec.name}（${accelUsed?.label ?: ""}）辨識語音") {
-                accel.transcribe(samples, lang)
+            fun once(): Pair<String, Lang?> {
+                val accel = loadAccel(spec)
+                return NativeGuard.step("asr", "用 ${spec.name}（${accelUsed?.label ?: ""}）辨識語音") { accel.transcribe(samples, lang) }
             }
+            var out: Pair<String, Lang?>? = null
+            while (out == null) {
+                out = try {
+                    once()
+                } catch (e: AsrException) {
+                    throw e
+                } catch (e: Exception) {
+                    // 載入成功、辨識時才失敗：「自動」的話換下一個（NPU → GPU → CPU）重新辨識這一段
+                    val used = accelUsed
+                    if (settings.current.asrAccel != AsrAccel.AUTO || used == null || used == AsrAccel.CPU) throw e
+                    Log.w(TAG, "SenseVoice 在 ${used.label} 上辨識失敗，換下一個", e)
+                    accelAsr?.avoid(used)
+                    accelAsr?.release()
+                    null
+                }
+            }
+            val (raw, found) = out
             val detected = lang ?: found ?: Lang.detect(raw)
             AsrResult(finish(raw, detected), detected, "本地・SenseVoice（${accelUsed?.label ?: "NPU 版"}）", System.currentTimeMillis() - t0)
         }
@@ -445,6 +462,7 @@ class AsrEngine(
         recognizers.values.forEach { it.recognizer.release() }
         recognizers.clear()
         accelAsr?.release()
+        accelUsed = null
         _status.value = AsrStatus.Idle
     }
 

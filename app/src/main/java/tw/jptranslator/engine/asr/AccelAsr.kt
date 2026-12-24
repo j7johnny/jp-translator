@@ -19,7 +19,10 @@ interface AccelAsr {
     /** 載入（或確認已經載入）；[onCompile] 在需要花時間編譯 NPU 圖之前呼叫。回傳實際用的執行位置。 */
     fun load(model: File, tokens: File, accel: AsrAccel, threads: Int, onCompile: () -> Unit): AsrAccel
 
-    /** 已經用 [accel] 載入好了（自動模式只要有載入就算）。 */
+    /** 「自動」這次不要再用 [accel]（在上面失敗過、或上次用它時 App 被關掉）；指定要用的不受影響。 */
+    fun avoid(accel: AsrAccel)
+
+    /** 已經照 [accel] 載入好了。 */
     fun isLoaded(model: File, accel: AsrAccel): Boolean
 
     /** 辨識。[lang] 為 null 是自動判斷語言。回傳文字（還沒整理）與判斷出的語言。 */

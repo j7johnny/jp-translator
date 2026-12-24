@@ -32,6 +32,8 @@ class QnnSenseVoice(private val context: Context) : AccelAsr {
 
     private class Loaded(
         val model: File,
+        /** 要求的（可能是自動）與實際用的。 */
+        val want: AsrAccel,
         val accel: AsrAccel,
         val session: OrtSession,
         val frames: Int,
@@ -41,13 +43,24 @@ class QnnSenseVoice(private val context: Context) : AccelAsr {
         val vocab: Array<String>,
     )
 
+    /** 即時預覽會從別的執行緒問 [isLoaded]。 */
+    @Volatile
     private var loaded: Loaded? = null
+    private val avoided = mutableSetOf<AsrAccel>()
+
+    @Synchronized
+    override fun avoid(accel: AsrAccel) {
+        avoided += accel
+    }
+
+    @Synchronized
+    private fun autoOrder() = listOf(AsrAccel.NPU, AsrAccel.GPU, AsrAccel.CPU).filter { it == AsrAccel.CPU || it !in avoided }
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
     private val libDir: String get() = context.applicationInfo.nativeLibraryDir
 
     override fun isLoaded(model: File, accel: AsrAccel): Boolean {
         val l = loaded ?: return false
-        return l.model == model && (accel == AsrAccel.AUTO || l.accel == accel)
+        return l.model == model && (l.want == accel || l.accel == accel)
     }
 
     override fun load(model: File, tokens: File, accel: AsrAccel, threads: Int, onCompile: () -> Unit): AsrAccel {
@@ -68,7 +81,7 @@ class QnnSenseVoice(private val context: Context) : AccelAsr {
         val vocab = readTokens(tokens)
 
         val order = when (accel) {
-            AsrAccel.AUTO -> listOf(AsrAccel.NPU, AsrAccel.GPU, AsrAccel.CPU)
+            AsrAccel.AUTO -> autoOrder()
             else -> listOf(accel)
         }
         val errors = mutableListOf<String>()
@@ -80,7 +93,7 @@ class QnnSenseVoice(private val context: Context) : AccelAsr {
                 errors += "${a.label}：${t.message ?: t}"
                 continue
             }
-            loaded = Loaded(model, a, session, frames, negMean, invStd, langIds, vocab)
+            loaded = Loaded(model, accel, a, session, frames, negMean, invStd, langIds, vocab)
             Log.i(TAG, "SenseVoice 用 ${a.label}（輸入固定 $frames 幀）")
             return a
         }

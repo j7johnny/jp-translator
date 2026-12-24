@@ -8,14 +8,45 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.UseCase
+import tw.jptranslator.core.Lang
+import tw.jptranslator.core.Settings
 import tw.jptranslator.core.SettingsStore
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LlmPerf
 
 /** 測速的一列：用 [threads] 條執行緒、同時翻 [parallel] 句的結果。 */
 data class BenchRow(val threads: Int, val parallel: Int, val perf: LlmPerf? = null, val error: String? = null) {
     /** 每秒產生幾個 token（所有同時在翻的句子加起來）。 */
     val speed: Double get() = perf?.genPerSec ?: 0.0
+}
+
+/**
+ * 整頁翻譯（相機、螢幕：一次 [sentences] 句）的 CPU 和 NPU 比較。CPU 用測出來最快的組合、同時翻好幾句；NPU 一句一句翻。
+ * 兩邊輪流各跑 [ROUNDS] 次取平均（手機越跑越熱，輪流跑才公平）。
+ */
+data class PageCompare(
+    val sentences: Int,
+    val threads: Int,
+    val parallel: Int,
+    /** 整頁翻完、第一句翻好各要幾毫秒。 */
+    val cpuMs: Long = 0,
+    val cpuFirstMs: Long = 0,
+    val npuMs: Long = 0,
+    val npuFirstMs: Long = 0,
+    val error: String? = null,
+) {
+    /** 相機、螢幕用哪一個比較好：NPU 要明顯比較快（整頁快一成以上）才換，差不多就維持 CPU。 */
+    val winner: LlmDevice? get() = when {
+        error != null || cpuMs <= 0 || npuMs <= 0 -> null
+        npuMs < cpuMs * 0.9 -> LlmDevice.NPU
+        else -> LlmDevice.CPU
+    }
+
+    companion object {
+        const val ROUNDS = 2
+    }
 }
 
 data class BenchState(
@@ -27,6 +58,9 @@ data class BenchState(
     val total: Int = 0,
     val error: String? = null,
     val systemInfo: String = "",
+    /** 正在比較 CPU 和 NPU（最後一步）。 */
+    val comparing: Boolean = false,
+    val page: PageCompare? = null,
 ) {
     val best: BenchRow? get() = rows.filter { it.perf != null }.maxByOrNull { it.speed }
 
@@ -50,6 +84,16 @@ data class BenchState(
             }
         }
         best?.let { appendLine("最快：執行緒 ${it.threads}・同時 ${it.parallel} 句") }
+        page?.let { p ->
+            appendLine("整頁 ${p.sentences} 句（相機、螢幕翻譯）：")
+            if (p.error != null) {
+                appendLine("NPU 不能比較：${p.error}")
+            } else {
+                appendLine("CPU（執行緒 ${p.threads}・同時 ${p.parallel} 句）：整頁 ${Benchmark.sec(p.cpuMs)}，第一句 ${Benchmark.sec(p.cpuFirstMs)}")
+                appendLine("NPU（一次 1 句）：整頁 ${Benchmark.sec(p.npuMs)}，第一句 ${Benchmark.sec(p.npuFirstMs)}")
+                appendLine("相機、螢幕建議用：${p.winner?.label}")
+            }
+        }
         if (systemInfo.isNotBlank()) appendLine(systemInfo.trim())
     }
 }
@@ -57,11 +101,14 @@ data class BenchState(
 /**
  * 在這支手機上實測本地翻譯模型：試幾種「執行緒數 × 同時翻幾句」的組合，找出最快的。
  * 每支手機的核心配置不同，最快的組合要實際跑過才知道。
+ * 執行緒數、同時翻幾句只對 CPU 有用，所以這些組合一律在 CPU 上測；最後再用最快的 CPU 組合和 NPU 比翻整頁（[PageCompare]）。
  */
 class Benchmark(
     private val scope: CoroutineScope,
     private val translator: TranslationService,
     private val settings: SettingsStore,
+    /** 這個版本有 NPU 執行環境：最後加測 CPU 和 NPU 翻整頁的比較。 */
+    private val npuBundled: Boolean = false,
     private val systemInfo: () -> String = { "" },
 ) {
     private val _state = MutableStateFlow(BenchState())
@@ -71,7 +118,7 @@ class Benchmark(
 
     fun start() {
         if (job?.isActive == true) return
-        val model = translator.localModel(UseCase.CONVERSATION)
+        val model = translator.localModel(UseCase.SCREEN, Lang.JA)
         if (model == null) {
             _state.value = BenchState(error = "還沒有下載本地翻譯模型")
             return
@@ -83,7 +130,7 @@ class Benchmark(
                 for (combo in combos) {
                     _state.update { it.copy(current = combo) }
                     val row = try {
-                        combo.copy(perf = translator.benchmark(combo.threads, combo.parallel))
+                        combo.copy(perf = translator.benchmark(combo.threads, combo.parallel, LlmDevice.CPU))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -91,9 +138,37 @@ class Benchmark(
                     }
                     _state.update { it.copy(rows = it.rows + row) }
                 }
+                val best = _state.value.best
+                if (npuBundled && best != null) {
+                    _state.update { it.copy(current = null, comparing = true) }
+                    val page = comparePage(best)
+                    _state.update { it.copy(page = page) }
+                }
             } finally {
-                _state.update { it.copy(running = false, current = null, systemInfo = systemInfo()) }
+                _state.update { it.copy(running = false, current = null, comparing = false, systemInfo = systemInfo()) }
             }
+        }
+    }
+
+    private suspend fun comparePage(best: BenchRow): PageCompare {
+        val base = PageCompare(TranslationService.BENCH_TEXTS.size, best.threads, best.parallel)
+        return try {
+            val cpu = ArrayList<LlmPerf>()
+            val npu = ArrayList<LlmPerf>()
+            repeat(PageCompare.ROUNDS) {
+                cpu += translator.benchmark(best.threads, best.parallel, LlmDevice.CPU)
+                npu += translator.benchmark(best.threads, 1, LlmDevice.AUTO)
+                if (npu.last().device != LlmDevice.NPU) return base.copy(error = "這個模型在 NPU 上載入失敗")
+            }
+            fun avg(l: List<LlmPerf>, f: (LlmPerf) -> Long) = l.sumOf(f) / l.size
+            base.copy(
+                cpuMs = avg(cpu) { it.wallMs }, cpuFirstMs = avg(cpu) { it.firstDoneMs },
+                npuMs = avg(npu) { it.wallMs }, npuFirstMs = avg(npu) { it.firstDoneMs },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            base.copy(error = e.message ?: e.javaClass.simpleName)
         }
     }
 
@@ -102,13 +177,26 @@ class Benchmark(
         job?.cancel()
     }
 
-    /** 把設定改成測出來最快的組合。 */
+    /** 把設定改成測出來最快的組合；有比較 CPU 和 NPU 的話，相機、螢幕也改用比較快的那個。 */
     fun applyBest() {
-        val best = _state.value.best ?: return
-        settings.update { it.copy(llmThreads = best.threads, llmParallel = best.parallel) }
+        val st = _state.value
+        val best = st.best ?: return
+        settings.update { applied(it, best, st.page?.winner) }
     }
 
     companion object {
+        /** 套用之後的設定。[winner] 是 null（沒有比較、或 NPU 不能用）時不動相機、螢幕的執行位置。 */
+        fun applied(s: Settings, best: BenchRow, winner: LlmDevice?): Settings {
+            val base = s.copy(llmThreads = best.threads, llmParallel = best.parallel)
+            if (winner == null) return base
+            return listOf(UseCase.CAMERA, UseCase.SCREEN).fold(base) { acc, u ->
+                // 和建議組合一樣就不用指定
+                acc.withDevice(u, winner.takeIf { it != Recommended.llmDevice(u) })
+            }
+        }
+
+        fun sec(ms: Long): String = "%.1f 秒".format(ms / 1000.0)
+
         /** 要測的組合：[cores] 是這支手機的核心數。 */
         fun combos(cores: Int): List<BenchRow> {
             val threads = listOf(4, 6, 8).filter { it <= cores.coerceAtLeast(4) }

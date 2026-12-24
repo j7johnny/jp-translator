@@ -26,7 +26,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.App
+import tw.jptranslator.core.Settings
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.translate.BenchState
+import tw.jptranslator.engine.translate.Benchmark
+import tw.jptranslator.engine.translate.PageCompare
+import tw.jptranslator.models.Recommended
+import tw.jptranslator.models.UseCase
 import tw.jptranslator.ui.common.Button
 import tw.jptranslator.ui.common.OutlinedButton
 import tw.jptranslator.ui.common.TextButton
@@ -46,8 +52,8 @@ internal fun SpeedTestSection() {
 
     Section("測速") {
         Text(
-            "在這支手機上實測本地翻譯模型：試幾種「執行緒 × 同時翻幾句」的組合，找出最快的。" +
-                "大約 1～3 分鐘，測的時候手機會變熱，其他翻譯會排在後面等。",
+            "在這支手機上實測本地翻譯模型：試幾種「執行緒 × 同時翻幾句」的組合，找出最快的，" +
+                "最後再比較翻整頁時 CPU 和 NPU 哪個快（相機、螢幕翻譯用）。大約 1～3 分鐘，測的時候手機會變熱，其他翻譯會排在後面等。",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
@@ -56,8 +62,9 @@ internal fun SpeedTestSection() {
             val done = bench.rows.size
             val cur = bench.current
             Text(
-                "第 ${(done + 1).coerceAtMost(bench.total)}／${bench.total} 組" +
-                    (cur?.let { "：執行緒 ${it.threads}・同時 ${it.parallel} 句" } ?: ""),
+                if (bench.comparing) "最後一步：翻整頁，比較 CPU 和 NPU"
+                else "第 ${(done + 1).coerceAtMost(bench.total)}／${bench.total} 組" +
+                    (cur?.let { "：CPU・執行緒 ${it.threads}・同時 ${it.parallel} 句" } ?: ""),
                 style = MaterialTheme.typography.bodyMedium.plain(),
             )
             LinearProgressIndicator(
@@ -76,7 +83,8 @@ internal fun SpeedTestSection() {
                 Text("模型：${bench.model}", style = MaterialTheme.typography.labelMedium.plain(), color = scheme.onSurfaceVariant)
             }
             SpeedTable(bench)
-            if (!bench.running) SpeedSummary(bench, s.llmThreads, s.llmParallel)
+            bench.page?.let { PageCompareView(it) }
+            if (!bench.running) SpeedSummary(bench, s)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -143,7 +151,7 @@ private fun SpeedTable(bench: BenchState) {
 }
 
 @Composable
-private fun SpeedSummary(bench: BenchState, threads: Int, parallel: Int) {
+private fun SpeedSummary(bench: BenchState, settings: Settings) {
     val g = App.graph
     val scheme = MaterialTheme.colorScheme
     val best = bench.best ?: return
@@ -152,26 +160,55 @@ private fun SpeedSummary(bench: BenchState, threads: Int, parallel: Int) {
     val gain = if (single != null && single.speed > 0) best.speed / single.speed else 0.0
     Text(
         buildString {
-            append("最快的組合：執行緒 ${best.threads}・同時 ${best.parallel} 句")
+            append("CPU 最快的組合：執行緒 ${best.threads}・同時 ${best.parallel} 句")
             if (best.parallel > 1 && gain >= 1.05) append("，整頁翻完大約是一句一句翻的 ${"%.1f".format(gain)} 倍快")
             append("。")
         },
         style = MaterialTheme.typography.bodyMedium,
     )
-    val applied = best.threads == threads && best.parallel == parallel
+    val applied = Benchmark.applied(settings, best, bench.page?.winner) == settings
     if (applied) {
         Text("目前就是用這個組合。", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
     } else {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "目前設定：執行緒 $threads・同時 $parallel 句",
+                "目前設定：執行緒 ${settings.llmThreads}・同時 ${settings.llmParallel} 句；" +
+                    "相機 ${where(settings, UseCase.CAMERA)}、螢幕 ${where(settings, UseCase.SCREEN)}",
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall.plain(),
                 color = scheme.onSurfaceVariant,
             )
-            Button(onClick = { g.benchmark.applyBest() }) { Text("套用最快的組合") }
+            Button(onClick = { g.benchmark.applyBest() }) { Text("套用測出來的設定") }
         }
     }
+}
+
+private fun where(s: Settings, u: UseCase) = (s.pinnedDevice(u) ?: Recommended.llmDevice(u)).label
+
+/** 翻整頁：CPU（同時翻好幾句）和 NPU（一句一句翻）的比較。 */
+@Composable
+private fun PageCompareView(p: PageCompare) {
+    val scheme = MaterialTheme.colorScheme
+    InkRule()
+    Text("翻整頁 ${p.sentences} 句（相機、螢幕翻譯）", style = MaterialTheme.typography.labelLarge)
+    if (p.error != null) {
+        Text("NPU 不能比較：${p.error}。相機、螢幕維持用 CPU。", style = MaterialTheme.typography.bodySmall, color = scheme.error)
+        return
+    }
+    for ((name, ms, first) in listOf(
+        Triple("CPU・同時 ${p.parallel} 句", p.cpuMs, p.cpuFirstMs),
+        Triple("NPU・一次 1 句", p.npuMs, p.npuFirstMs),
+    )) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium.plain())
+            Text("整頁 ${Benchmark.sec(ms)}・第一句 ${Benchmark.sec(first)}", style = MaterialTheme.typography.bodyMedium.plain())
+        }
+    }
+    Text(
+        if (p.winner == LlmDevice.NPU) "NPU 整頁快一成以上：相機、螢幕建議改用 NPU。" else "NPU 沒有明顯比較快：相機、螢幕建議用 CPU。",
+        style = MaterialTheme.typography.bodySmall,
+        color = scheme.onSurfaceVariant,
+    )
 }
 
 private fun copy(context: Context, text: String) {

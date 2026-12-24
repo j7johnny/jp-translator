@@ -2,11 +2,8 @@
 # SenseVoice：探測時做的 LayerNorm 融合版（probe-models Release 的 sensevoice-ln.onnx）→ 固定 15 秒輸入的版本。
 name: Build NPU models
 
+# 只能手動執行：App（正式版也是）直接從這個 Release 下載模型，推送程式碼時不要重新上傳、覆蓋它。
 on:
-  push:
-    paths:
-      - "models-npu/**"
-      - ".github/workflows/npu-models.yml"
   workflow_dispatch:
 
 jobs:

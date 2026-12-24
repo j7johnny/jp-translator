@@ -28,6 +28,7 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
+import java.io.File
 
 class TranslateException(message: String) : Exception(message)
 
@@ -52,8 +53,8 @@ class TranslationService(
     private val openCC: OpenCC,
     /** 名詞表：開著的名詞表裡的詞（角色名、地名的固定翻法）。 */
     private val glossary: () -> List<Term> = { emptyList() },
-    /** 各種用法的翻譯模型在哪裡算（CPU／NPU，見 AppGraph.llmDevice）。 */
-    private val deviceFor: (UseCase) -> LlmDevice = { LlmDevice.CPU },
+    /** 各種用法的翻譯模型（檔案）在哪裡算（CPU／NPU，見 AppGraph.llmDevice）。 */
+    private val deviceFor: (UseCase, File) -> LlmDevice = { _, _ -> LlmDevice.CPU },
 ) {
     /** 相機與螢幕翻譯會反覆看到同樣的文字，翻過的直接拿快取。 */
     private val cache = LruCache<String, Translation>(500)
@@ -76,13 +77,22 @@ class TranslationService(
         chooser.choose(useCase, ModelSlot.LLM) { from == null || canTranslateFrom(it, from) }.spec
 
     /** [spec] 用在 [useCase] 時的模型（同一個模型在不同用法可能一個跑 NPU、一個跑 CPU，各自算一份）。 */
-    fun llmModel(spec: ModelSpec, useCase: UseCase) = LlmModel(models.primaryFile(spec), spec.name, deviceFor(useCase))
+    fun llmModel(spec: ModelSpec, useCase: UseCase): LlmModel {
+        val file = models.primaryFile(spec)
+        return LlmModel(file, spec.name, deviceFor(useCase, file))
+    }
 
     /**
      * 這一句實際要用的本地模型。[standIn]：不是這個用法最適合的，只是先借用已經載入的；
      * [prefetchBest]：同時在背景載入最適合的。
      */
-    data class Pick(val spec: ModelSpec, val standIn: Boolean, val prefetchBest: Boolean = false)
+    data class Pick(
+        val spec: ModelSpec,
+        val standIn: Boolean,
+        val prefetchBest: Boolean = false,
+        /** 借用同一個模型在另一個硬體上已經載入的那一份（譯文一樣，只是快慢不同）；null 是照這個用法的。 */
+        val on: LlmModel? = null,
+    )
 
     /**
      * 這一句實際要用哪個本地模型。最適合的模型（[localModel]）還沒載入時：
@@ -97,6 +107,14 @@ class TranslationService(
         val best = localModel(useCase, from) ?: return null
         val bestModel = llmModel(best, useCase)
         if (llm.isReady(bestModel)) return Pick(best, false)
+        // 同一個模型已經在另一個硬體上（例如對話的在 NPU、相機要 CPU 的）：先用那一份翻，同時在背景載入這個用法的
+        if (settings.current.llmBackgroundLoad && llm.backgroundLoadSupported()) {
+            val twin = LlmDevice.entries.map { bestModel.copy(device = it) }.firstOrNull { it != bestModel && llm.isReady(it) }
+            if (twin != null && llm.canKeepTogether(twin, bestModel)) {
+                if (!llm.isLoading(bestModel)) llm.prefetch(bestModel, keep = twin)
+                return Pick(best, standIn = false, on = twin)
+            }
+        }
         val order = ModePlan.preference(useCase, ModelSlot.LLM)
         val installed = models.installedModels(ModelKind.LLM)
         // 已經載入、會這個方向的，照這個用法的偏好排
@@ -208,7 +226,7 @@ class TranslationService(
         for (useLocal in order) {
             try {
                 val result = if (useLocal) {
-                    translateLocal(local!!, useCase, input, from, to, contextLines, purpose, terms, onPartial)
+                    translateLocal(local!!, pick?.on ?: llmModel(local, useCase), useCase, input, from, to, contextLines, purpose, terms, onPartial)
                 } else {
                     translateCloud(input, from, to, contextLines, purpose, terms, onPartial)
                 }
@@ -237,6 +255,7 @@ class TranslationService(
 
     private suspend fun translateLocal(
         spec: ModelSpec,
+        model: LlmModel,
         useCase: UseCase,
         text: String,
         from: Lang,
@@ -254,8 +273,8 @@ class TranslationService(
         val input = if (from == Lang.ZH) TaiwanTerms.toMainland(withTerms) else withTerms
         // 譯文長度大約和原文相當；留足空間但避免小模型停不下來
         val maxTokens = (text.length * 3 + 48).coerceIn(64, 768)
-        val raw = llm.generate(
-            model = llmModel(spec, useCase),
+        suspend fun run(on: LlmModel) = llm.generate(
+            model = on,
             sampling = spec.sampling,
             maxTokens = maxTokens,
             onText = { partial -> onPartial(Glossaries.enforce(finish(partial, to), terms)) },
@@ -265,6 +284,16 @@ class TranslationService(
             // 輪到這一句時才組提示（在翻譯執行緒上，用當時載入的模型的 chat template）
             Prompts.localPrompt(spec.promptStyle, input, from, to, ctx, purpose, promptTerms) { system, user -> template(system, user) }
         }
+        val raw = try {
+            run(model)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 在 NPU 上失敗、而這個用法是照建議的（自動）：這一句馬上用 CPU 重翻，之後也都用 CPU
+            val retry = llmModel(spec, useCase)
+            if (model.device != LlmDevice.AUTO || retry.device != LlmDevice.CPU) throw e
+            run(retry)
+        }
         // 小模型有時把人名照抄成原文：換成名詞表的譯文
         val out = Glossaries.enforce(finish(raw, to), terms)
         if (out.isBlank()) throw TranslateException("本地模型沒有產生譯文")
@@ -273,12 +302,13 @@ class TranslationService(
     }
 
     /**
-     * 用目前選的本地模型測速：[threads] 條執行緒、同時翻 [parallel] 句，把幾句固定的日文各翻一遍。
+     * 用螢幕翻譯的本地模型測速：在 [device] 上用 [threads] 條執行緒、同時翻 [parallel] 句，把幾句固定的日文各翻一遍。
+     * 要指定 [device]：執行緒數、同時翻幾句只對 CPU 有用，NPU 一次只翻一句。
      */
-    suspend fun benchmark(threads: Int, parallel: Int): LlmPerf {
-        val spec = localModel(UseCase.CONVERSATION, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型")
+    suspend fun benchmark(threads: Int, parallel: Int, device: LlmDevice): LlmPerf {
+        val spec = localModel(UseCase.SCREEN, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型")
         return llm.benchmark(
-            model = llmModel(spec, UseCase.CONVERSATION),
+            model = LlmModel(models.primaryFile(spec), spec.name, device),
             sampling = spec.sampling,
             threads = threads,
             parallel = parallel,

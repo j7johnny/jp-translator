@@ -76,8 +76,9 @@ object StartupGuard {
             ApplicationExitInfo.REASON_CRASH_NATIVE,
             ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
             ApplicationExitInfo.REASON_ANR,
-            ApplicationExitInfo.REASON_SIGNALED,
             -> true
+            // SIGKILL（9）是系統或手機的清理功能把 App 關掉，不是閃退
+            ApplicationExitInfo.REASON_SIGNALED -> last.status != 9
             ApplicationExitInfo.REASON_EXIT_SELF -> last.status != 0
             else -> false
         }

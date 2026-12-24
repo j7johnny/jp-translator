@@ -29,6 +29,7 @@ import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.AccelAsrs
+import tw.jptranslator.engine.asr.AsrAccel
 import tw.jptranslator.engine.asr.CloudAsr
 import tw.jptranslator.engine.asr.MlKitAsr
 import tw.jptranslator.engine.asr.SystemAsr
@@ -173,11 +174,21 @@ class AppGraph(val app: Application) {
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
     val thermal = ThermalWatch(app)
-    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() }) { u -> llmDevice(u) }
-    val benchmark = Benchmark(scope, translator, settings) { llm.systemInfo() }
+    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() }) { u, file ->
+        // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
+        llmDevice(u).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
+    }
+    val benchmark = Benchmark(scope, translator, settings, npuBundled = llmBackend.npuBundled) { llm.systemInfo() }
     private val systemAsr = SystemAsr(app)
     /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
-    private val accelAsr = AccelAsrs.create(app)
+    private val accelAsr = AccelAsrs.create(app)?.also { a ->
+        // 上次是在載入或使用它的時候被關掉的：這次「自動」先只用 CPU，避免每次說話都閃退（下次開 App 再試 NPU）
+        val name = ModelCatalog.asr.first { it.id == ModelCatalog.ASR_SENSE_VOICE_NPU }.shortName
+        if (NativeGuard.interrupted.any { name in it }) {
+            a.avoid(AsrAccel.NPU)
+            a.avoid(AsrAccel.GPU)
+        }
+    }
     val accelAsrBundled: Boolean get() = accelAsr != null
     val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app), accelAsr).also {
         // 手機內建的語音辨識要有 Android System Intelligence（被停用時不列為可用）；查一次要問套件管理員，30 秒內沿用

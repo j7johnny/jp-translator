@@ -377,7 +377,7 @@ class VisualCheckTest(private val dark: Boolean) {
             BenchRow(6, 1, perf(300, 7800)), BenchRow(6, 4, perf(300, 3600)), BenchRow(6, 8, perf(300, 3300)),
             BenchRow(8, 1, perf(300, 8900)), BenchRow(8, 4, perf(300, 4400)), BenchRow(8, 8, null, "記憶體不足"),
         )
-        setField(g.benchmark, "_state", BenchState(false, "Hy-MT3 1.8B", rows, null, 9))
+        setField(g.benchmark, "_state", BenchState(false, "Hy-MT3 1.8B", rows, null, 9, page = tw.jptranslator.engine.translate.PageCompare(8, 6, 8, 2400, 900, 3000, 400)))
         try {
             shot("5-speed-test") {
                 androidx.compose.foundation.layout.Column(
