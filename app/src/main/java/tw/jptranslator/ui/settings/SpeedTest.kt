@@ -62,7 +62,7 @@ internal fun SpeedTestSection() {
             val done = bench.rows.size
             val cur = bench.current
             Text(
-                if (bench.comparing) "最後一步：翻整頁，比較 CPU 和 NPU"
+                if (bench.comparing) "最後一步：測 NPU（翻整頁、語音辨識；語音第一次要編譯約 2 分鐘）"
                 else "第 ${(done + 1).coerceAtMost(bench.total)}／${bench.total} 組" +
                     (cur?.let { "：CPU・執行緒 ${it.threads}・同時 ${it.parallel} 句" } ?: ""),
                 style = MaterialTheme.typography.bodyMedium.plain(),
@@ -84,6 +84,8 @@ internal fun SpeedTestSection() {
             }
             SpeedTable(bench)
             bench.page?.let { PageCompareView(it) }
+            bench.asrCheck?.let { Text("SenseVoice NPU 版：$it", style = MaterialTheme.typography.bodySmall) }
+            bench.together?.let { Text("翻譯和語音都載入後：$it", style = MaterialTheme.typography.bodySmall) }
             if (!bench.running) SpeedSummary(bench, s)
         }
 

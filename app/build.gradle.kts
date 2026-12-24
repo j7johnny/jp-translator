@@ -131,8 +131,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.8.0-beta7"
+        versionCode = 22
+        versionName = "1.8.0-beta8"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 
@@ -201,25 +201,19 @@ android {
             // ggml 會在執行時從 nativeLibraryDir 載入最適合這顆 CPU 的後端 .so，
             // 所以原生函式庫要解壓到檔案系統，不能留在 APK 裡
             useLegacyPackaging = true
-            // GenieX 附的東西，這裡只用到 llama.cpp（含 Hexagon NPU 後端）和它的 JNI：
+            // GenieX 附的東西。注意：GenieXSdk.init() 固定要找到 llama_cpp 和 qairt 兩個外掛，少一個就整個初始化失敗
+            // （beta1～beta7 就是排除了 qairt，NPU 翻譯從來沒有啟動過）。所以 libgeniex*.so 和它們要的函式庫都要留著，
+            // 排除的清單和實測過的探測 App 相同；scripts/check-apk-libs.py 會在 CI 檢查。
             excludes += listOf(
-                // QAIRT（AI Hub 預編譯模型）執行環境：實測沒有適合的翻譯模型，不用
-                "**/libgeniex_plugin_qairt.so",
-                "**/libgeniex_vlm.so",
-                "**/libgeniex_core.so",
-                "**/libgeniex-proc.so",
-                "**/libgeniex-proc-vision.so",
-                // QNN：NPU 語音辨識（ONNX Runtime 的 QNN 執行方式）只用 HTP（V79＝Snapdragon 8 Elite）、GPU、System、
-                // 在手機上編譯圖用的 HtpPrepare；其他世代、舊款 HTA、DSP、效能分析、除錯工具都不需要
+                // QNN：只留 HTP（V79＝Snapdragon 8 Elite）、GPU、System、在手機上編譯圖用的 HtpPrepare 與 NetRun；
+                // 其他世代、舊款 HTA、DSP、效能分析、除錯工具都不需要
                 "**/libQnnDsp*.so",
                 "**/libQnnHtpV6*.so",
                 "**/libQnnHtpV73*.so",
                 "**/libQnnHtpV75*.so",
                 "**/libQnnHtpV81*.so",
                 "**/libQnnHtpV85*.so",
-                "**/libQnnNetRunDirect*.so",
-                "**/libQnnHtpNetRunExtensions.so",
-                "**/libQnnHtaNetRunExtensions.so",
+                "**/libQnnNetRunDirectV81*.so",
                 "**/libQnnHta*.so",
                 "**/libQnn*ProfilingReader.so",
                 "**/libQnnSaver.so",
@@ -228,9 +222,6 @@ android {
                 "**/libPlatformValidatorShared.so",
                 "**/libCalculator_skel.so",
                 "**/libcalculator.so",
-                // 沒有人用的 OpenMP（GenieX 的 llama.cpp 不連結它）。
-                // Hexagon 後端各代（libggml-htp-v73～v85，各約 1 MB）都留著，其他 Snapdragon 手機才能用
-                "**/libomp.so",
             )
         }
         resources {

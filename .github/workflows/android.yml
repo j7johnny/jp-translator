@@ -89,6 +89,9 @@ jobs:
       - name: 建置 APK
         run: ./gradlew --no-daemon :app:assembleRelease ${{ steps.beta.outputs.args }}
 
+      - name: 檢查 APK 裡的原生函式庫齊不齊全
+        run: python3 scripts/check-apk-libs.py app/build/outputs/apk/release/app-release.apk
+
       - name: 決定版本
         id: ver
         run: |

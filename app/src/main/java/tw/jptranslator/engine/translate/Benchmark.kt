@@ -61,6 +61,11 @@ data class BenchState(
     /** 正在比較 CPU 和 NPU（最後一步）。 */
     val comparing: Boolean = false,
     val page: PageCompare? = null,
+    /** 「SenseVoice NPU 版」實測的結果，和它一起載入之後翻譯還能不能在 NPU 上跑（只在有 NPU 的版本）。 */
+    val asrCheck: String? = null,
+    val together: String? = null,
+    /** NPU 有失敗時的系統記錄（只放進複製的報告）。 */
+    val log: String = "",
 ) {
     val best: BenchRow? get() = rows.filter { it.perf != null }.maxByOrNull { it.speed }
 
@@ -94,6 +99,9 @@ data class BenchState(
                 appendLine("相機、螢幕建議用：${p.winner?.label}")
             }
         }
+        asrCheck?.let { appendLine("SenseVoice NPU 版：$it") }
+        together?.let { appendLine("翻譯和語音都載入後：$it") }
+        if (log.isNotBlank()) appendLine("── NPU 相關記錄 ──\n$log")
         if (systemInfo.isNotBlank()) appendLine(systemInfo.trim())
     }
 }
@@ -109,6 +117,12 @@ class Benchmark(
     private val settings: SettingsStore,
     /** 這個版本有 NPU 執行環境：最後加測 CPU 和 NPU 翻整頁的比較。 */
     private val npuBundled: Boolean = false,
+    /** NPU 翻譯最近一次失敗的原因。 */
+    private val npuError: () -> String? = { null },
+    /** 實測 SenseVoice NPU 版（AsrEngine.checkAccel）；還沒下載時是 null。 */
+    private val asrCheck: suspend () -> String? = { null },
+    /** 這個 App 最近和 NPU 有關的 logcat。 */
+    private val npuLog: () -> String = { "" },
     private val systemInfo: () -> String = { "" },
 ) {
     private val _state = MutableStateFlow(BenchState())
@@ -143,6 +157,23 @@ class Benchmark(
                     _state.update { it.copy(current = null, comparing = true) }
                     val page = comparePage(best)
                     _state.update { it.copy(page = page) }
+                    val asr = asrCheck()
+                    _state.update { it.copy(asrCheck = asr ?: "還沒下載，沒有測") }
+                    // 語音也佔用 NPU 之後，翻譯還能不能在 NPU 上跑（對話、即時字幕就是這樣用）
+                    if (asr != null && page.error == null) {
+                        val t = try {
+                            val p = translator.benchmark(best.threads, 1, LlmDevice.AUTO)
+                            if (p.device == LlmDevice.NPU) "翻譯在 NPU 上正常，整頁 ${sec(p.wallMs)}" else "翻譯退到 CPU（${npuError() ?: "原因不明"}）"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            "翻譯失敗：${e.message ?: e}（${npuError() ?: ""}）"
+                        }
+                        _state.update { it.copy(together = t) }
+                    }
+                    val st = _state.value
+                    val bad = page.error != null || st.together?.contains("正常") == false || asr?.contains("失敗") == true
+                    if (bad) _state.update { it.copy(log = npuLog()) }
                 }
             } finally {
                 _state.update { it.copy(running = false, current = null, comparing = false, systemInfo = systemInfo()) }
@@ -158,7 +189,7 @@ class Benchmark(
             repeat(PageCompare.ROUNDS) {
                 cpu += translator.benchmark(best.threads, best.parallel, LlmDevice.CPU)
                 npu += translator.benchmark(best.threads, 1, LlmDevice.AUTO)
-                if (npu.last().device != LlmDevice.NPU) return base.copy(error = "這個模型在 NPU 上載入失敗")
+                if (npu.last().device != LlmDevice.NPU) return base.copy(error = npuError() ?: "這個模型在 NPU 上載入失敗")
             }
             fun avg(l: List<LlmPerf>, f: (LlmPerf) -> Long) = l.sumOf(f) / l.size
             base.copy(
@@ -168,7 +199,7 @@ class Benchmark(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            base.copy(error = e.message ?: e.javaClass.simpleName)
+            base.copy(error = listOfNotNull(e.message ?: e.javaClass.simpleName, npuError()).joinToString("；"))
         }
     }
 

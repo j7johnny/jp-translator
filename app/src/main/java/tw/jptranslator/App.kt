@@ -178,7 +178,6 @@ class AppGraph(val app: Application) {
         // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
         llmDevice(u).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
     }
-    val benchmark = Benchmark(scope, translator, settings, npuBundled = llmBackend.npuBundled) { llm.systemInfo() }
     private val systemAsr = SystemAsr(app)
     /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
     private val accelAsr = AccelAsrs.create(app)?.also { a ->
@@ -205,10 +204,22 @@ class AppGraph(val app: Application) {
             }
         }
     }
+    val benchmark = Benchmark(
+        scope, translator, settings, npuBundled = llmBackend.npuBundled,
+        npuError = { llmBackend.npuError.value }, asrCheck = { asr.checkAccel() }, npuLog = { npuLog() },
+    ) { llm.systemInfo() }
     val speech = SpeechPipeline(app.assets, asr)
     val ocr = OcrEngine(models, chooser)
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
+
+    /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
+    private fun npuLog(): String = runCatching {
+        val p = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "3000").redirectErrorStream(true).start()
+        val want = Regex("geniex|RoutingLlm|QnnSenseVoice|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
+        p.inputStream.bufferedReader().useLines { l -> l.filter { want.containsMatchIn(it) }.toList() }
+            .takeLast(60).joinToString("\n") { it.take(300) }
+    }.getOrElse { "讀不到 logcat：$it" }
 
     private val warmedUp = AtomicBoolean(false)
 

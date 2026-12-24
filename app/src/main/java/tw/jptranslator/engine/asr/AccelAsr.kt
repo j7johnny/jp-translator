@@ -28,5 +28,8 @@ interface AccelAsr {
     /** 辨識。[lang] 為 null 是自動判斷語言。回傳文字（還沒整理）與判斷出的語言。 */
     fun transcribe(samples: FloatArray, lang: Lang?): Pair<String, Lang?>
 
+    /** 最近一次載入時，試過但失敗的執行位置與原因（都成功是 null）。 */
+    val loadErrors: String?
+
     fun release()
 }

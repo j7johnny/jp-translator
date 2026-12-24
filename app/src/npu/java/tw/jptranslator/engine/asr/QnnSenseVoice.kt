@@ -48,6 +48,10 @@ class QnnSenseVoice(private val context: Context) : AccelAsr {
     private var loaded: Loaded? = null
     private val avoided = mutableSetOf<AsrAccel>()
 
+    @Volatile
+    override var loadErrors: String? = null
+        private set
+
     @Synchronized
     override fun avoid(accel: AsrAccel) {
         avoided += accel
@@ -93,6 +97,7 @@ class QnnSenseVoice(private val context: Context) : AccelAsr {
                 errors += "${a.label}：${t.message ?: t}"
                 continue
             }
+            loadErrors = errors.joinToString("；").ifEmpty { null }
             loaded = Loaded(model, accel, a, session, frames, negMean, invStd, langIds, vocab)
             Log.i(TAG, "SenseVoice 用 ${a.label}（輸入固定 $frames 幀）")
             return a

@@ -103,7 +103,7 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
                     .build()
             }.getOrThrow()
         } catch (t: Throwable) {
-            lastError = "NPU 無法載入 ${path.substringAfterLast('/')}：${t.message ?: t}"
+            lastError = "無法載入 ${path.substringAfterLast('/')}：${t.message ?: t}"
             Log.w(TAG, lastError!!, t)
             return 0L
         }
