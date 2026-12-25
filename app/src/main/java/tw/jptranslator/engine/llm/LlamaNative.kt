@@ -41,6 +41,12 @@ object LlamaNative {
     external fun nativeInit(nativeLibDir: String, abortFile: String, cacheDir: String)
     external fun nativeSystemInfo(): ByteArray
 
+    /**
+     * GenieX 等 NPU 回覆時要空轉（true，佔滿一顆核心）還是睡著等（false）；正在等的也馬上生效。
+     * 回傳原本的值（1／0）；GenieX 還沒載入、或這一版沒有這個開關時回傳 -1。
+     */
+    external fun nativeNpuBusyWait(on: Boolean): Int
+
     /** 可以用的 GPU 等運算裝置，一行一個「名稱\t說明」；沒有就是空的。 */
     external fun nativeDevices(): ByteArray
 

@@ -11,12 +11,18 @@ import com.geniex.sdk.bean.LlmStreamResult
 import com.geniex.sdk.bean.ModelConfig
 import com.geniex.sdk.bean.ProfilingData
 import com.geniex.sdk.bean.SamplerConfig
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 在 Snapdragon 的 Hexagon NPU 上跑同一個 GGUF：Qualcomm GenieX（Maven：com.qualcomm.qti:geniex-android）
@@ -29,7 +35,11 @@ import java.util.concurrent.atomic.AtomicLong
  * 失敗（不是 Snapdragon、GenieX 初始化不了、模型架構 GenieX 那份 llama.cpp 不認得…）一律回傳 0／錯誤碼，
  * 由 [RoutingLlmBackend] 決定要不要改用 CPU。
  */
-class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
+class GenieXLlmBackend(
+    private val context: Context,
+    /** NPU 沒有回應時呼叫一次，參數是給開發者看的經過。 */
+    private val onHung: (String) -> Unit = {},
+) : NpuLlmBackend {
 
     private class Session(val llm: LlmWrapper, val path: String, val nCtx: Int) {
         /** 套 chat template 失敗過就不再試（直接回傳 null，讓呼叫端用自己的格式）。 */
@@ -52,9 +62,30 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
     override var lastError: String? = null
         private set
 
+    @Volatile
+    override var hung = false
+        private set
+
+    /** 產生文字用的執行緒：和翻譯執行緒分開，NPU 沒有回應時翻譯執行緒才走得掉。 */
+    private val generating = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * NPU 沒有回應：之後一律當作不能用。卡住的執行緒從外面停不掉，但至少讓它睡著等，不要空轉佔滿一顆核心。
+     */
+    private fun giveUp(what: String) {
+        hung = true
+        val polling = runCatching { LlamaNative.nativeNpuBusyWait(false) }.getOrDefault(-1)
+        lastError = "NPU 沒有回應（$what），已改用 CPU；重新開啟 App 後會再試 NPU"
+        Log.e(TAG, "$lastError；原本的等待方式 $polling")
+        runCatching { onHung("$what\n原本的等待方式：$polling（1＝空轉、0＝睡著等、-1＝查不到）") }
+    }
+
     @Synchronized
     override fun init() {
         if (initialized || initError != null) return
+        // GenieX 預設（burst）等 NPU 時會空轉：每次翻譯都佔滿一顆核心，NPU 不回覆時就一直轉下去。
+        // 改成睡著等，把那顆核心留給別的事（影片、遊戲、語音辨識）。要在它初始化之前設好
+        runCatching { android.system.Os.setenv("GGML_HEXAGON_OPPOLL", "0", true) }
         val latch = CountDownLatch(1)
         var err: String? = null
         try {
@@ -84,6 +115,7 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
     val available: Boolean get() = initialized
 
     override fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int): Long {
+        if (hung) return 0L
         init()
         initError?.let {
             lastError = it
@@ -96,12 +128,22 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
         )
         val t0 = System.nanoTime()
         val llm = try {
-            runBlocking {
-                LlmWrapper.builder()
-                    .llmCreateInput(LlmCreateInput(path, null, config, GenieXSdk.PLUGIN_ID_LLAMA_CPP, "npu"))
-                    .dispatcher(Dispatchers.IO)
-                    .build()
-            }.getOrThrow()
+            // 載入也可能沒有回應：放在另一條執行緒，最多等 [LOAD_MS]
+            val result = runBlocking {
+                withTimeoutOrNull(LOAD_MS) {
+                    generating.async {
+                        LlmWrapper.builder()
+                            .llmCreateInput(LlmCreateInput(path, null, config, GenieXSdk.PLUGIN_ID_LLAMA_CPP, "npu"))
+                            .dispatcher(Dispatchers.IO)
+                            .build()
+                    }.await()
+                }
+            }
+            if (result == null) {
+                giveUp("載入 ${path.substringAfterLast('/')} 等了 ${LOAD_MS / 1000} 秒")
+                return 0L
+            }
+            result.getOrThrow()
         } catch (t: Throwable) {
             lastError = "無法載入 ${path.substringAfterLast('/')}：${t.message ?: t}"
             Log.w(TAG, lastError!!, t)
@@ -116,6 +158,8 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
 
     override fun free(handle: Long) {
         val s = sessions.remove(handle) ?: return
+        // 卡在裡面的執行緒還在用它：不能釋放（會當掉），等 App 重新啟動
+        if (hung) return
         runCatching { s.llm.close() }.onFailure { Log.w(TAG, "釋放 NPU 模型失敗", it) }
     }
 
@@ -132,7 +176,7 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
 
     override fun applyTemplate(handle: Long, system: ByteArray?, user: ByteArray, enableThinking: Boolean): ByteArray? {
         val s = sessions[handle] ?: return null
-        if (s.templateBroken) return null
+        if (hung || s.templateBroken) return null
         val messages = buildList {
             if (system != null) add(ChatMessage(role = "system", content = system.toString(Charsets.UTF_8)))
             add(ChatMessage(role = "user", content = user.toString(Charsets.UTF_8)))
@@ -156,6 +200,11 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
         var requests = 0
         while (true) {
             val prompt = callback.next(0) ?: break
+            if (hung) {
+                // 排在後面的：馬上以失敗結束，呼叫端會改用 CPU 重翻
+                callback.onDone(0, ERR_GENERIC)
+                continue
+            }
             requests++
             val gen = GenerationConfig().apply {
                 maxTokens = params[0].toInt().coerceAtLeast(1)
@@ -168,32 +217,45 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
                     0f, 0f, 42, null, null, null,
                 )
             }
-            var tokens = 0
+            val profileOf = AtomicReference<ProfilingData?>(null)
             var stopped = false
-            var error: Throwable? = null
-            var profile: ProfilingData? = null
-            try {
-                runBlocking {
+            val stream = WatchedStream()
+            generating.launch {
+                try {
                     runCatching { s.llm.reset() }
+                    var failed: Throwable? = null
                     s.llm.generateStreamFlow(prompt = prompt.toString(Charsets.UTF_8), config = gen).collect { r ->
                         when (r) {
-                            is LlmStreamResult.Token -> if (!stopped) {
-                                tokens++
-                                // onToken 回傳 false：這一句到此為止（呼叫端取消、或偵測到已經翻完）
-                                if (!callback.onToken(0, r.text.toByteArray())) {
-                                    stopped = true
-                                    runCatching { s.llm.stopStream() }
-                                }
-                            }
-                            is LlmStreamResult.Completed -> profile = r.profile
-                            is LlmStreamResult.Error -> error = r.throwable
+                            is LlmStreamResult.Token -> stream.token(r.text)
+                            is LlmStreamResult.Completed -> profileOf.set(r.profile)
+                            is LlmStreamResult.Error -> failed = r.throwable
                             else -> {}
                         }
                     }
+                    stream.end(failed)
+                } catch (t: Throwable) {
+                    stream.end(t)
                 }
-            } catch (t: Throwable) {
-                error = t
             }
+            val outcome = stream.collect(
+                // 回傳 false：這一句到此為止（呼叫端取消、或偵測到已經翻完）
+                onToken = { callback.onToken(0, it.toByteArray()) },
+                stop = {
+                    stopped = true
+                    generating.launch { runCatching { s.llm.stopStream() } }
+                },
+            )
+            val tokens = outcome.tokens
+            if (outcome is WatchedStream.Outcome.Hung) {
+                giveUp(
+                    "${s.path.substringAfterLast('/')}，第 $requests 句，提示 ${prompt.size} 位元組，已經產生 $tokens 個 token，" +
+                        "${if (stopped) "叫停之後 " else ""}等了 ${outcome.waitedMs / 1000} 秒",
+                )
+                callback.onDone(0, ERR_GENERIC)
+                continue
+            }
+            val error = (outcome as? WatchedStream.Outcome.Failed)?.error
+            val profile = profileOf.get()
             profile?.let {
                 promptTokens += it.promptTokens
                 genTokens += it.generatedTokens
@@ -228,13 +290,16 @@ class GenieXLlmBackend(private val context: Context) : NpuLlmBackend {
     }
 
     override fun systemInfo(): String =
-        if (initialized) "GenieX ${runCatching { GenieXSdk.getInstance().getSdkVersion() }.getOrDefault("?")}（NPU）" else ""
+        if (hung) lastError.orEmpty() else if (initialized) "GenieX ${runCatching { GenieXSdk.getInstance().getSdkVersion() }.getOrDefault("?")}（NPU）" else ""
 
     override fun devices(): String = ""
 
     companion object {
         private const val TAG = "GenieX"
         private const val ERR_GENERIC = -1
+
+        /** 載入最久等多久（正常 2～10 秒）。 */
+        private const val LOAD_MS = 90_000L
 
         /** NPU 上的內容長度上限（設定頁可以選到 8192；NPU 上先限制在 4096，記憶體和速度比較穩）。 */
         const val MAX_CTX = 4096

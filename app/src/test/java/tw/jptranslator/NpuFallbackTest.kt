@@ -33,11 +33,12 @@ class NpuFallbackTest {
         val next = AtomicLong(firstHandle)
         var loadFails = false
         var runStatus = 1
+        override var hung = false
         val live = HashSet<Long>()
         override var lastError: String? = null
         override fun init() {}
         override fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int): Long {
-            if (loadFails) { lastError = "壞了"; return 0 }
+            if (loadFails || hung) { lastError = "壞了"; return 0 }
             return next.getAndIncrement().also { live += it }
         }
         override fun free(handle: Long) { check(live.remove(handle)) { "$name 沒有 $handle" } }
@@ -74,6 +75,17 @@ class NpuFallbackTest {
         assertEquals(LlmDevice.NPU, llm.placementOf(model(LlmDevice.AUTO)))
         assertEquals(LlmDevice.CPU, llm.placementOf(model(LlmDevice.CPU)))
         assertFalse(routing.npuFailed(file.path))
+    }
+
+    @Test
+    fun hungNpuIsNotUsedByAnyModelUntilRestart() = runBlocking {
+        assertEquals("npu:x", say(LlmDevice.AUTO))
+        npu.hung = true
+        npu.runStatus = -1
+        assertNotNull(runCatching { say(LlmDevice.AUTO) }.exceptionOrNull())
+        // 不只是那個模型：其他模型也不能再用 NPU
+        assertTrue(routing.npuHung && routing.npuFailed("/別的模型.gguf"))
+        assertEquals("cpu:x", say(LlmDevice.CPU))
     }
 
     @Test

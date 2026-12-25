@@ -215,6 +215,7 @@ private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
     val whyCpu = when {
         rec != LlmDevice.CPU -> ""
         !ModelFacts.npuTested(spec) -> "。這個模型還沒在 NPU 上實測過"
+        g.llmBackend.npuHung -> "。NPU 這次沒有回應過，重新開啟 App 後會再試"
         g.npuCrashedLastTime -> "。上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU"
         g.speechOnNpu(useCase, settings) -> "。語音正在用 NPU，兩個一起用會互搶、翻譯慢好幾倍"
         else -> ""

@@ -55,6 +55,15 @@ object CrashReporter {
     /** llama.cpp（ggml）中止時寫入的檔案；JNI 會在 abort 前寫進去。 */
     fun nativeAbortFile(context: Context): File = File(File(context.filesDir, "crash").apply { mkdirs() }, "native-abort.txt")
 
+    /** App 自己救回來的狀況（沒有當掉，但值得回報給開發者）：和當機紀錄放在一起。 */
+    fun note(title: String, text: String) {
+        val d = dir ?: return
+        runCatching {
+            File(d, "note-${System.currentTimeMillis()}.txt").writeText("$title\n$text")
+            prune(d)
+        }
+    }
+
     /** 還沒給使用者看過的當機紀錄（新的在前）。 */
     fun unseen(context: Context): List<Report> {
         val seen = prefs(context).getLong(KEY_SEEN, 0L)
@@ -87,6 +96,11 @@ object CrashReporter {
                 header(context, t) + runCatching { f.readText() }.getOrDefault("") +
                     "\n\n（這次開啟時已暫停自動載入模型；等開始使用時才會載入）",
             )
+        }
+        d.listFiles { f -> f.name.startsWith("note-") }?.forEach { f ->
+            val t = f.name.removePrefix("note-").removeSuffix(".txt").toLongOrNull() ?: f.lastModified()
+            val text = runCatching { f.readText() }.getOrDefault("")
+            reports += Report(t, text.substringBefore('\n'), header(context, t) + text.substringAfter('\n', ""))
         }
         val abort = File(d, "native-abort.txt")
         if (abort.exists()) {
@@ -181,7 +195,7 @@ object CrashReporter {
     }
 
     private fun prune(d: File) {
-        for (prefix in listOf("java-", "step-")) {
+        for (prefix in listOf("java-", "step-", "note-")) {
             val files = d.listFiles { f -> f.name.startsWith(prefix) }?.sortedByDescending { it.lastModified() } ?: continue
             files.drop(MAX_FILES).forEach { it.delete() }
         }

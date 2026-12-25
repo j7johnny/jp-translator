@@ -289,9 +289,9 @@ class TranslationService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            // 在 NPU 上失敗、而這個用法是照建議的（自動）：這一句馬上用 CPU 重翻，之後也都用 CPU
+            // 在 NPU 上失敗、而這個用法是照建議的（自動），或 NPU 整個沒有回應：這一句馬上用 CPU 重翻，之後也都用 CPU
             val retry = llmModel(spec, useCase)
-            if (model.device != LlmDevice.AUTO || retry.device != LlmDevice.CPU) throw e
+            if (model.device?.wantsNpu != true || retry.device != LlmDevice.CPU) throw e
             run(retry)
         }
         // 小模型有時把人名照抄成原文：換成名詞表的譯文

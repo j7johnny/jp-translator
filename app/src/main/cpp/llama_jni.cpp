@@ -257,6 +257,22 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeInit(JNIEnv * env, jobject /*t
     llama_backend_init();
 }
 
+// GenieX 內附的 libggml-hexagon.so 等 NPU 回覆的迴圈每一圈都會重讀 opt_oppoll：1 是不停地問（空轉），0 是一次睡最多 1 秒。
+// 它是匯出的全域變數，所以可以在執行中改——NPU 不回覆時，那條執行緒從外面停不掉，但至少可以讓它不要空轉。
+JNIEXPORT jint JNICALL
+Java_tw_jptranslator_engine_llm_LlamaNative_nativeNpuBusyWait(JNIEnv * /*env*/, jobject /*thiz*/, jboolean on) {
+    void * lib = dlopen("libggml-hexagon.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) return -1;
+    auto * poll = (volatile int *) dlsym(lib, "opt_oppoll");
+    jint old = -1;
+    if (poll) {
+        old = *poll;
+        *poll = on ? 1 : 0;
+    }
+    dlclose(lib);
+    return old;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeSystemInfo(JNIEnv * env, jobject /*thiz*/) {
     return to_bytes(env, llama_print_system_info());

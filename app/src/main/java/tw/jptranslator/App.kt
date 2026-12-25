@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -140,8 +141,31 @@ class AppGraph(val app: Application) {
                 File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
             )
         },
-        NpuBackends.create(app),
+        NpuBackends.create(app) { what ->
+            CrashReporter.note("NPU 沒有回應，已改用 CPU", "$what\n\n── NPU 相關記錄 ──\n${npuLog()}")
+            restartWhenUnused()
+        },
     )
+
+    /**
+     * NPU 沒有回應之後：卡住的執行緒和模型的記憶體要重新啟動 App 才收得回來。
+     * 等使用者離開 App、也沒有字幕或螢幕翻譯在跑時，自己結束；下次打開就是乾淨的（也會再試 NPU）。
+     */
+    private fun restartWhenUnused() {
+        scope.launch {
+            var unused = 0
+            while (true) {
+                delay(5_000)
+                val me = ActivityManager.RunningAppProcessInfo()
+                runCatching { ActivityManager.getMyMemoryState(me) }
+                unused = if (me.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) unused + 1 else 0
+                if (unused >= 3) {
+                    Log.w("App", "NPU 沒有回應過，現在沒有人在用：結束 App，下次重新開始")
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+            }
+        }
+    }
 
     /**
      * 上次是在 NPU 上載入或翻譯時被關掉的：這次「自動」先用 CPU，避免一打開就又閃退。
@@ -156,6 +180,8 @@ class AppGraph(val app: Application) {
      */
     fun llmDevice(useCase: UseCase, spec: ModelSpec, s: Settings = settings.current): LlmDevice {
         if (!llmBackend.npuBundled) return LlmDevice.CPU
+        // NPU 沒有回應過：指定要用 NPU 的也只能用 CPU
+        if (llmBackend.npuHung) return LlmDevice.CPU
         s.pinnedDevice(useCase)?.let { return it }
         return when {
             Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || npuCrashedLastTime -> LlmDevice.CPU

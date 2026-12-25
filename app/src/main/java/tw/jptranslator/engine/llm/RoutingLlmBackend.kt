@@ -25,7 +25,10 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
     private val failedPaths: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** [path] 在 NPU 上失敗過：照建議（自動）的改用 CPU，不要每一句都再失敗一次。重新開 App 會再試 NPU。 */
-    fun npuFailed(path: String): Boolean = path in failedPaths
+    fun npuFailed(path: String): Boolean = path in failedPaths || npuHung
+
+    /** NPU 沒有回應過：這次開 App 都不能再用（指定要用 NPU 的也一樣）。 */
+    val npuHung: Boolean get() = npu?.hung == true
 
     private val _npuError = MutableStateFlow<String?>(null)
 
