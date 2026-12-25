@@ -18,3 +18,4 @@ keystore.properties
 *.keystore
 # 建置好的 APK
 dist/
+__pycache__/
