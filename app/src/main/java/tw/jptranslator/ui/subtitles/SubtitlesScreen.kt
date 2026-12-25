@@ -237,6 +237,10 @@ fun SubtitlesScreen(
             VideoSubtitlePage()
             return@Column
         }
+        if (videoRunning) {
+            VideoBusyCard("即時字幕", Modifier.padding(16.dp))
+            return@Column
+        }
 
         LazyColumn(
             state = listState,

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.App
 import tw.jptranslator.engine.experiment.Experiment
 import tw.jptranslator.engine.ocr.NpuOcr
@@ -45,6 +46,7 @@ internal fun ExperimentSection() {
     val score by g.earlyStats.score.collectAsState()
     val ex by g.experiments.state.collectAsState()
     val bench by g.benchmark.state.collectAsState()
+    val videoBusy by VideoSubtitleBus.running.collectAsState()
     val scheme = MaterialTheme.colorScheme
 
     @Composable
@@ -100,6 +102,7 @@ internal fun ExperimentSection() {
     Spacer(Modifier.height(20.dp))
 
     Section("實驗：在這支手機上測") {
+        if (videoBusy) Text(VideoSubtitleBus.BUSY_MESSAGE, style = MaterialTheme.typography.bodyMedium, color = scheme.error)
         Note("只量速度，不會改任何設定。測的時候其他翻譯會排在後面等；每一項各自獨立，失敗會寫出原因。")
         ex.running?.let { r ->
             Text("${r.title}：${ex.step}", style = MaterialTheme.typography.bodyMedium.plain())
@@ -116,7 +119,7 @@ internal fun ExperimentSection() {
                 } else {
                     OutlinedButton(
                         onClick = { g.experiments.start(e) },
-                        enabled = ex.running == null && !bench.running,
+                        enabled = ex.running == null && !bench.running && !videoBusy,
                     ) { Text(if (e in ex.results) "再測一次" else "開始") }
                 }
             }

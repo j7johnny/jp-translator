@@ -1,0 +1,156 @@
+package tw.jptranslator.engine.video
+
+// 這個檔案不依賴 Android，可以直接在電腦上做單元測試。
+
+/** 手機有多熱，要休息多少。 */
+enum class HeatLevel(
+    /** 每工作 1 毫秒要休息幾毫秒。 */
+    val rest: Float,
+) {
+    COOL(0f),
+
+    /** 開始變熱：約四分之一的時間在休息。 */
+    WARM(0.35f),
+
+    /** 熱：一半的時間在休息。 */
+    HOT(1f),
+
+    /** 太熱：完全停下來，降溫後自動繼續。 */
+    STOP(0f),
+}
+
+/** 一次溫度讀數。讀不到的是 null。 */
+data class HeatReading(
+    /** 電池溫度（攝氏）。 */
+    val batteryC: Float?,
+    /** 系統的溫度狀態（PowerManager.THERMAL_STATUS_*，0 = 正常，3 = 嚴重）。 */
+    val status: Int = 0,
+    /** 系統估計的發熱程度，1 = 即將嚴重降速。 */
+    val headroom: Float? = null,
+)
+
+/**
+ * 溫度換成等級。實測過：CPU 滿載 3 分鐘電池就到 42°C，NPU 滿載 10 分鐘到 52.5°C，
+ * 而系統的「嚴重」狀態來得很晚，所以主要看電池溫度，早一點就開始放慢。
+ */
+object HeatRule {
+    const val WARM_C = 38f
+    const val HOT_C = 41f
+    const val STOP_C = 44f
+
+    /** 停下來之後，降到這個溫度才繼續。 */
+    const val RESUME_C = 40f
+
+    /** 降回上一級要多低 1 度，免得在交界忽快忽慢。 */
+    private const val MARGIN_C = 1f
+
+    fun level(r: HeatReading, previous: HeatLevel): HeatLevel {
+        fun at(limit: Float, level: HeatLevel): Boolean {
+            val t = r.batteryC ?: return false
+            return t >= if (previous >= level) limit - MARGIN_C else limit
+        }
+        val head = r.headroom ?: 0f
+        if (previous == HeatLevel.STOP && !cooled(r)) return HeatLevel.STOP
+        return when {
+            r.status >= 3 || head >= 1.1f || (r.batteryC ?: 0f) >= STOP_C -> HeatLevel.STOP
+            r.status >= 2 || head >= 0.95f || at(HOT_C, HeatLevel.HOT) -> HeatLevel.HOT
+            r.status >= 1 || head >= 0.85f || at(WARM_C, HeatLevel.WARM) -> HeatLevel.WARM
+            else -> HeatLevel.COOL
+        }
+    }
+
+    private fun cooled(r: HeatReading): Boolean =
+        r.status < 2 && (r.headroom ?: 0f) < 0.95f && (r.batteryC ?: 0f) <= RESUME_C
+}
+
+/** 現在的溫度狀況（顯示用）。 */
+data class HeatState(val level: HeatLevel, val batteryC: Float?)
+
+/**
+ * 邊工作邊控制溫度：每做完一小段就呼叫 [pace]，手機越熱休息越久，太熱就在裡面停到降溫。
+ * 辨識和翻譯同時跑時共用一個，但各自欠的休息分開算（[Lane]）。
+ */
+class HeatGovernor(
+    private val read: () -> HeatReading,
+    private val now: () -> Long,
+    private val sleep: suspend (Long) -> Unit,
+    /** 狀況改變（或降溫中每次重新量）時通知。 */
+    private val onState: (HeatState) -> Unit = {},
+) {
+    /** 一條工作線還欠多少休息。 */
+    class Lane {
+        internal var owedMs = 0f
+    }
+
+    @Volatile
+    var state = HeatState(HeatLevel.COOL, null)
+        private set
+
+    private var readAt = Long.MIN_VALUE / 2
+
+    /**
+     * 剛做完 [workMs] 毫秒的工作。[keepAlive]：休息中每隔一陣子呼叫（告訴服務不是卡住了）。
+     * @return 這次休息了多久
+     */
+    suspend fun pace(lane: Lane, workMs: Long, keepAlive: () -> Unit = {}): Long {
+        val started = now()
+        var current = check()
+        if (current.level == HeatLevel.STOP) {
+            while (current.level == HeatLevel.STOP) {
+                keepAlive()
+                sleep(STOP_WAIT_MS)
+                current = check()
+                // 天氣熱或邊充電時，電池可能一直降不到 40 度：停夠久而且已經不燙了，就用一半的速度繼續
+                if (current.level == HeatLevel.STOP && now() - started >= STOP_MAX_MS) current = giveUpWaiting(current)
+            }
+            lane.owedMs = 0f
+            keepAlive()
+            return now() - started
+        }
+        lane.owedMs += workMs.coerceIn(0, MAX_WORK_MS) * current.level.rest
+        if (current.level == HeatLevel.COOL) lane.owedMs = 0f
+        if (lane.owedMs < MIN_REST_MS) return 0
+        val rest = lane.owedMs.toLong()
+        lane.owedMs = 0f
+        sleep(rest)
+        keepAlive()
+        return now() - started
+    }
+
+    @Synchronized
+    private fun check(): HeatState {
+        val t = now()
+        val every = if (state.level == HeatLevel.STOP) STOP_WAIT_MS / 2 else READ_EVERY_MS
+        if (t - readAt < every) return state
+        readAt = t
+        val r = read()
+        return publish(HeatState(HeatRule.level(r, state.level), r.batteryC))
+    }
+
+    @Synchronized
+    private fun giveUpWaiting(s: HeatState): HeatState {
+        val r = read()
+        val stillTooHot = r.status >= 3 || (r.headroom ?: 0f) >= 1.1f || (r.batteryC ?: 0f) >= HeatRule.STOP_C - 1f
+        return if (stillTooHot) s else publish(HeatState(HeatLevel.HOT, r.batteryC))
+    }
+
+    private fun publish(s: HeatState): HeatState {
+        if (s != state) {
+            state = s
+            onState(s)
+        }
+        return s
+    }
+
+    companion object {
+        const val READ_EVERY_MS = 10_000L
+        const val STOP_WAIT_MS = 20_000L
+        const val STOP_MAX_MS = 10 * 60_000L
+
+        /** 欠的休息累積到這麼久才休息一次（太零碎的休息，晶片來不及降下來）。 */
+        const val MIN_REST_MS = 2_000f
+
+        /** 一小段工作最多算這麼久（例如第一次載入模型）。 */
+        private const val MAX_WORK_MS = 20_000L
+    }
+}

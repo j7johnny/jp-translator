@@ -1,5 +1,6 @@
 package tw.jptranslator
 
+import android.content.Intent
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -22,6 +23,7 @@ import tw.jptranslator.core.GlossaryStore
 import tw.jptranslator.engine.selftest.SelfTest
 import tw.jptranslator.core.ThermalWatch
 import tw.jptranslator.core.CrashReporter
+import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
@@ -210,6 +212,28 @@ class AppGraph(val app: Application) {
         return ModePlan.slots(useCase).any { it.kind == ModelKind.ASR && chooser.choose(useCase, it).spec?.id == ModelCatalog.ASR_SENSE_VOICE_NPU }
     }
 
+    /** 影片的翻譯這次不能用 NPU 的原因（重開 App 就會再試）；可以用、或本來就設定成 CPU 時是 null。 */
+    fun videoNpuTrouble(): String? {
+        val spec = translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA) ?: return null
+        if (!llmBackend.npuBundled || !ModelFacts.npuTested(spec)) return null
+        val pinned = settings.current.pinnedDevice(UseCase.VIDEO_SUBTITLE)
+        if (pinned == LlmDevice.CPU || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
+        return when {
+            llmBackend.npuHung -> "NPU 這次沒有回應過"
+            pinned != null -> null
+            npuCrashedLastTime -> "上次用 NPU 時 App 被關閉過，這次先不用"
+            llmBackend.npuFailed(models.primaryFile(spec).path) -> "這個翻譯模型這次在 NPU 上失敗過"
+            else -> null
+        }
+    }
+
+    /** 關掉並重新打開 App（NPU 卡住時，要整個重來才會恢復）。 */
+    fun restartApp() {
+        val main = app.packageManager.getLaunchIntentForPackage(app.packageName)?.component ?: return
+        app.startActivity(Intent.makeRestartActivityTask(main))
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
     val llm = LocalLlm(
         llmBackend,
         config = {
@@ -233,6 +257,7 @@ class AppGraph(val app: Application) {
             llmDevice(u, spec).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
         },
         store = translationStore,
+        busyWithVideo = VideoSubtitleBus::busyMessage,
     )
     private val systemAsr = SystemAsr(app)
     /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
@@ -335,9 +360,10 @@ class AppGraph(val app: Application) {
             .distinctUntilChanged()
 
         scope.launch {
-            combine(focus.filterNotNull(), settings.state, installed, ScreenTranslateBus.source) { u, s, _, src ->
-                // 影片轉字幕在背景慢慢跑，開始做的時候才載入它的（大）模型；只是看看那一頁不用先載
-                if (u == UseCase.VIDEO_SUBTITLE) return@combine null
+            combine(focus.filterNotNull(), settings.state, installed, ScreenTranslateBus.source, VideoSubtitleBus.running) { u, s, _, src, video ->
+                // 影片轉字幕在背景慢慢跑，開始做的時候才載入它的（大）模型；只是看看那一頁不用先載。
+                // 正在處理影片時也不載別的：其他功能這時不能用，載了只會和影片搶 NPU 和記憶體
+                if (u == UseCase.VIDEO_SUBTITLE || video) return@combine null
                 val from = preloadDirection(u, src)
                 val llmId = if (s.engineMode == EngineMode.CLOUD_ONLY) null else translator.localModel(u, from)?.id
                 val needsAsr = ModePlan.slots(u).any { it.kind == ModelKind.ASR }

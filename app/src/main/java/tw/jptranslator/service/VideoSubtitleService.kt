@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
@@ -14,6 +15,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.os.BatteryManager
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -37,6 +39,10 @@ import tw.jptranslator.engine.video.SavedSubtitle
 import tw.jptranslator.engine.video.SrtMode
 import tw.jptranslator.engine.video.SubtitleExporter
 import tw.jptranslator.engine.video.SubtitleKind
+import tw.jptranslator.engine.video.HeatGovernor
+import tw.jptranslator.engine.video.HeatLevel
+import tw.jptranslator.engine.video.HeatReading
+import tw.jptranslator.engine.video.HeatState
 import tw.jptranslator.engine.video.SubtitlePaths
 import tw.jptranslator.engine.video.VideoAudioDecoder
 import tw.jptranslator.engine.video.VideoJob
@@ -72,8 +78,16 @@ object VideoSubtitleBus {
 
     internal val _running = MutableStateFlow(false)
 
-    /** 背景服務是不是正在處理工作。 */
+    /**
+     * 背景服務是不是正在處理工作（暫停時不算）。處理時其他翻譯功能一律停用：
+     * 辨識已經佔滿 CPU、翻譯佔著 NPU，再同時做別的只會更燙，模型也會互相卸載、重新載入。
+     */
     val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    /** 正在處理影片時，其他功能要顯示的說明；沒有在處理時是 null。 */
+    fun busyMessage(): String? = if (_running.value) BUSY_MESSAGE else null
+
+    const val BUSY_MESSAGE = "影片轉字幕處理中，其他翻譯功能先停用。到「字幕 → 影片轉字幕」按「暫停」就能使用"
 
     fun job(jobId: String): VideoJob? = store.get(jobId)
 
@@ -103,8 +117,19 @@ class VideoSubtitleService : LifecycleService() {
     @Volatile
     private var lastAlive = 0L
 
-    /** 上次檢查溫度和電量的時間。 */
-    private var guardCheckedAt = 0L
+    /** 上次檢查電量的時間。 */
+    @Volatile
+    private var batteryCheckedAt = 0L
+
+    /** 溫度控制：手機變熱時在每一小段工作之間休息，太熱就停到降溫。 */
+    private val heat = HeatGovernor(
+        read = ::readHeat,
+        now = SystemClock::elapsedRealtime,
+        sleep = { delay(it) },
+        onState = ::showHeat,
+    )
+    private val recognizeLane = HeatGovernor.Lane()
+    private val translateLane = HeatGovernor.Lane()
 
     override fun onCreate() {
         super.onCreate()
@@ -137,6 +162,13 @@ class VideoSubtitleService : LifecycleService() {
             if (worker?.isActive != true) stopSelfResult(startId)
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_PAUSE) {
+            pause()
+            if (worker?.isActive != true) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        // 「已暫停」通知上的「繼續」
+        if (intent?.action == ACTION_RESUME) requeuePaused()
 
         // 其餘都是「開始處理佇列」：用 startForegroundService 啟動的服務必須馬上呼叫 startForeground
         ensureChannels(this)
@@ -164,13 +196,16 @@ class VideoSubtitleService : LifecycleService() {
     /** 依序處理排隊中的工作，直到沒有為止。 */
     private fun startWorker() {
         acquireWakeLock()
+        // 先標成處理中（其他功能從這時起不能開始），再把正在跑的停掉
         VideoSubtitleBus._running.value = true
+        stopOtherFeatures()
+        runCatching { getSystemService(NotificationManager::class.java).cancel(PAUSED_NOTIFICATION_ID) }
         lastAlive = SystemClock.elapsedRealtime()
         worker = lifecycleScope.launch(Dispatchers.Default) {
             val runner = VideoSubtitleRunner(
                 applicationContext, store, App.graph,
                 alive = { lastAlive = SystemClock.elapsedRealtime() },
-                guard = ::waitUntilSafe,
+                pace = ::pace,
             )
             while (true) {
                 val next = store.jobs.value.firstOrNull { it.phase == VideoJobPhase.QUEUED } ?: break
@@ -222,12 +257,33 @@ class VideoSubtitleService : LifecycleService() {
         }
     }
 
+    /** 處理影片時不能同時用的功能：正在跑的先停掉。 */
+    private fun stopOtherFeatures() {
+        val stopped = ArrayList<String>()
+        if (ScreenTranslateBus.running.value) {
+            runCatching { ScreenTranslateService.stop(this) }
+            stopped += "螢幕翻譯"
+        }
+        if (SubtitleBus.running.value) {
+            runCatching { SubtitleService.stop(this) }
+            stopped += "即時字幕"
+        }
+        // 測速、實驗、自我測試也會用到同樣的模型
+        App.graph.benchmark.cancel()
+        App.graph.experiments.cancel()
+        App.graph.selfTest.cancel()
+        if (stopped.isNotEmpty()) {
+            Toast.makeText(this, "開始處理影片，已停止${stopped.joinToString("、")}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun onQueueDrained() {
         worker = null
         if (store.jobs.value.any { it.phase == VideoJobPhase.QUEUED }) {
             startWorker()
             return
         }
+        store.jobs.value.firstOrNull { it.phase == VideoJobPhase.PAUSED }?.let(::notifyPaused)
         VideoSubtitleBus._running.value = false
         releaseWakeLock()
         store.persist()
@@ -269,34 +325,58 @@ class VideoSubtitleService : LifecycleService() {
     }
 
     /**
-     * 每做完一小段就檢查一次（最多每 [GUARD_INTERVAL_MS] 一次）：
-     * 手機太熱就在這裡等到降溫；電量太低就停下這個工作。長片一跑好幾個小時，不能把主力機操壞。
+     * 每做完一小段工作就會來這裡：手機變熱就休息（越熱休息越久，太熱就停到降溫），電量太低就停下這個工作。
+     * 長片一跑好幾個小時，不能把主力機操壞。
      */
-    private suspend fun waitUntilSafe(jobId: String) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - guardCheckedAt < GUARD_INTERVAL_MS) return
-        guardCheckedAt = now
-        val power = getSystemService(PowerManager::class.java)
-        var hot = false
-        while (power != null &&
-            runCatching { power.currentThermalStatus }.getOrDefault(PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_SEVERE
-        ) {
-            if (!hot) {
-                hot = true
-                store.update(jobId) { it.copy(note = HOT_NOTE, etaMs = null) }
+    private suspend fun pace(jobId: String, work: VideoSubtitleRunner.Work, workMs: Long) {
+        val lane = if (work == VideoSubtitleRunner.Work.RECOGNIZE) recognizeLane else translateLane
+        // 休息、等降溫都不算卡住
+        val rested = heat.pace(lane, workMs) { lastAlive = SystemClock.elapsedRealtime() }
+        if (rested > 0) {
+            store.update(jobId) {
+                // 辨識和翻譯同時跑時只算辨識那邊的，不重複算
+                val counts = it.phase == VideoJobPhase.TRANSLATING || work == VideoSubtitleRunner.Work.RECOGNIZE
+                if (counts) it.copy(restMs = it.restMs + rested) else it
             }
-            // 等降溫不算卡住
-            lastAlive = SystemClock.elapsedRealtime()
-            delay(HOT_WAIT_MS)
         }
-        if (hot) store.update(jobId) { if (it.note == HOT_NOTE) it.copy(note = null) else it }
+        val now = SystemClock.elapsedRealtime()
+        if (now - batteryCheckedAt < BATTERY_CHECK_MS) return
+        batteryCheckedAt = now
         lowBatteryMessage()?.let { throw VideoJobException(it) }
+    }
+
+    private fun batteryIntent(): Intent? =
+        runCatching { registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+
+    private fun readHeat(): HeatReading {
+        val power = getSystemService(PowerManager::class.java)
+        val tenths = batteryIntent()?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        return HeatReading(
+            batteryC = if (tenths > 0) tenths / 10f else null,
+            status = runCatching { power.currentThermalStatus }.getOrDefault(PowerManager.THERMAL_STATUS_NONE),
+            headroom = runCatching { power.getThermalHeadroom(0) }.getOrNull()?.takeIf { it > 0 },
+        )
+    }
+
+    /** 溫度狀況變了：寫到正在處理的工作上。 */
+    private fun showHeat(state: HeatState) {
+        val charging = runCatching { getSystemService(BatteryManager::class.java).isCharging }.getOrDefault(false)
+        val text = heatText(state, charging)
+        val id = store.jobs.value.firstOrNull { it.phase.running }?.id ?: return
+        store.update(id) {
+            if (!it.phase.running) return@update it
+            it.copy(
+                heat = text,
+                maxBatteryC = listOfNotNull(it.maxBatteryC, state.batteryC).maxOrNull(),
+                etaMs = if (state.level == HeatLevel.STOP) null else it.etaMs,
+            )
+        }
     }
 
     private fun markStopped(jobId: String, phase: VideoJobPhase, message: String) {
         store.update(jobId, save = true) {
             if (it.phase.running) {
-                it.copy(phase = phase, error = message, etaMs = null, finishedAt = System.currentTimeMillis())
+                it.copy(phase = phase, error = message, etaMs = null, heat = null, finishedAt = System.currentTimeMillis())
             } else {
                 it
             }
@@ -356,7 +436,7 @@ class VideoSubtitleService : LifecycleService() {
     private fun updateProgressNotification() {
         val job = currentJob() ?: return
         val waiting = store.jobs.value.count { it.phase == VideoJobPhase.QUEUED && it.id != job.id }
-        val key = "${job.id}|${job.phase}|${(job.progress * 100).toInt()}|${job.etaMs?.div(60_000)}|$waiting|${job.displayName}"
+        val key = "${job.id}|${job.phase}|${(job.progress * 100).toInt()}|${job.etaMs?.div(60_000)}|$waiting|${job.displayName}|${job.heat}|${job.translatedCues / 10}"
         if (key == shownKey) return
         shownKey = key
         runCatching {
@@ -372,6 +452,29 @@ class VideoSubtitleService : LifecycleService() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
+
+    private fun pauseIntent(): PendingIntent = PendingIntent.getService(
+        this, 3, Intent(this, VideoSubtitleService::class.java).setAction(ACTION_PAUSE),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** 暫停後留一則通知，可以直接從那裡繼續。 */
+    private fun notifyPaused(job: VideoJob) {
+        val waiting = store.jobs.value.count { it.phase == VideoJobPhase.PAUSED } - 1
+        val resume = PendingIntent.getForegroundService(
+            this, 4, Intent(this, VideoSubtitleService::class.java).setAction(ACTION_RESUME),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("影片字幕已暫停：${job.displayName}")
+            .setContentText("做到 ${(job.overallProgress * 100).toInt()}%，會從這裡接著做" + if (waiting > 0) "・還有 $waiting 部" else "")
+            .setProgress(100, (job.overallProgress * 100).toInt(), false)
+            .setContentIntent(openAppIntent(5))
+            .addAction(0, "繼續", resume)
+            .build()
+        runCatching { getSystemService(NotificationManager::class.java).notify(PAUSED_NOTIFICATION_ID, notification) }
+    }
 
     private fun cancelIntent(requestCode: Int, jobId: String?): PendingIntent = PendingIntent.getService(
         this,
@@ -395,19 +498,25 @@ class VideoSubtitleService : LifecycleService() {
         val text = buildString {
             append(job.phase.label)
             when (job.phase) {
-                VideoJobPhase.RECOGNIZING -> if (job.durationMs > 0) append(" $percent%") else append("（已辨識 ${job.recognizedCount} 段）")
+                VideoJobPhase.RECOGNIZING -> {
+                    if (job.durationMs > 0) append(" $percent%") else append("（已辨識 ${job.recognizedCount} 段）")
+                    if (job.translatedCues > 0) append("・已翻 ${job.translatedCues} 句")
+                }
                 VideoJobPhase.TRANSLATING -> append(" ${job.translatedCues}／${job.totalCues} 句")
                 else -> {}
             }
             job.etaMs?.let { append("・").append(formatRemaining(it)) }
             if (waiting > 0) append("・還有 $waiting 部在排隊")
+            job.heat?.let { append("\n").append(it) }
         }
         val indeterminate = job.phase == VideoJobPhase.QUEUED || job.phase == VideoJobPhase.SAVING ||
             (job.phase == VideoJobPhase.RECOGNIZING && job.durationMs <= 0)
         builder
             .setContentTitle("影片字幕：${job.displayName}")
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setProgress(100, percent, indeterminate)
+            .addAction(0, "暫停", pauseIntent())
             .addAction(0, "取消", cancelIntent(1, job.id))
         if (waiting > 0) builder.addAction(0, "全部取消", cancelIntent(2, null))
         return builder.build()
@@ -441,6 +550,8 @@ class VideoSubtitleService : LifecycleService() {
         private const val TAG = "VideoSubtitleService"
         const val ACTION_RUN = "tw.jptranslator.video.RUN"
         const val ACTION_CANCEL = "tw.jptranslator.video.CANCEL"
+        const val ACTION_PAUSE = "tw.jptranslator.video.PAUSE"
+        const val ACTION_RESUME = "tw.jptranslator.video.RESUME"
         const val EXTRA_JOB_ID = "jobId"
 
         /** 點通知時打開主畫面的哪個分頁（[MainActivity.EXTRA_TAB]）；影片字幕的畫面放在別的分頁時改這裡。 */
@@ -449,6 +560,7 @@ class VideoSubtitleService : LifecycleService() {
         private const val CHANNEL_PROGRESS = "video_subtitles"
         private const val CHANNEL_DONE = "video_subtitles_done"
         private const val NOTIFICATION_ID = 2004
+        private const val PAUSED_NOTIFICATION_ID = 2005
         private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60_000L
         private const val WAKE_LOCK_RENEW_SECONDS = 600
 
@@ -456,9 +568,7 @@ class VideoSubtitleService : LifecycleService() {
         private const val STALL_LIMIT_MS = 5 * 60_000L
         private const val STALLED_MESSAGE = "超過 5 分鐘沒有進展，已經停下來（可能讀不到影片，或模型沒有回應）。按「繼續」會從停下的地方再試"
 
-        private const val GUARD_INTERVAL_MS = 15_000L
-        private const val HOT_WAIT_MS = 20_000L
-        private const val HOT_NOTE = "手機太熱，先暫停讓它降溫，溫度下來會自動繼續"
+        private const val BATTERY_CHECK_MS = 15_000L
         private const val LOW_BATTERY_PERCENT = 15
 
         private val store get() = VideoSubtitleBus.store
@@ -509,6 +619,41 @@ class VideoSubtitleService : LifecycleService() {
             VideoSubtitleBus.activeWork[jobId]?.cancel()
         }
 
+        /**
+         * 暫停：正在處理的和排隊的都停下來，模型不再運算，其他翻譯功能可以用了。
+         * 已經辨識、翻譯好的都有存檔，App 關掉也還在，之後 [resume] 從停下來的地方接著做。
+         */
+        fun pause() {
+            for (job in store.jobs.value) {
+                store.update(job.id, save = true) {
+                    if (it.phase.active) it.copy(phase = VideoJobPhase.PAUSED, error = null, etaMs = null, heat = null) else it
+                }
+            }
+            // 狀態先改好再取消：執行的那一邊收尾時看到不是處理中，就不會改成「已取消」
+            for (work in VideoSubtitleBus.activeWork.values) work.cancel()
+        }
+
+        private fun requeuePaused() {
+            for (job in store.jobs.value) {
+                store.update(job.id, save = true) {
+                    if (it.phase == VideoJobPhase.PAUSED) it.copy(phase = VideoJobPhase.QUEUED, error = null, finishedAt = null) else it
+                }
+            }
+        }
+
+        /** 溫度狀況的說明（工作卡片和通知上）；沒什麼好說的時候是 null。 */
+        internal fun heatText(state: HeatState, charging: Boolean): String? {
+            val temp = state.batteryC?.let { "電池 ${"%.1f".format(it)}°C" }
+            val action = when (state.level) {
+                HeatLevel.COOL -> null
+                HeatLevel.WARM -> "有點熱，稍微放慢"
+                HeatLevel.HOT -> "偏熱，做一半休息一半"
+                HeatLevel.STOP -> "太熱，先停下來降溫，會自動繼續"
+            }
+            val hint = if (charging && state.level >= HeatLevel.HOT) "（邊充電比較熱，可以先拔掉）" else ""
+            return listOfNotNull(temp, action).joinToString("・").ifBlank { null }?.plus(hint)
+        }
+
         /** 取消所有排隊中與處理中的工作。 */
         fun cancelAll() {
             for (job in store.jobs.value) if (job.phase.active) cancel(job.id)
@@ -521,6 +666,7 @@ class VideoSubtitleService : LifecycleService() {
          * @return 有沒有排進佇列（[VideoJob.canResume] 為 false 的工作不會）
          */
         fun resume(context: Context, jobId: String): Boolean {
+            val wasPaused = store.get(jobId)?.phase == VideoJobPhase.PAUSED
             val job = store.update(jobId, save = true) {
                 if (it.canResume) {
                     it.copy(phase = VideoJobPhase.QUEUED, error = null, etaMs = null, finishedAt = null)
@@ -529,6 +675,8 @@ class VideoSubtitleService : LifecycleService() {
                 }
             }
             if (job?.phase != VideoJobPhase.QUEUED) return false
+            // 暫停時是全部一起停的，繼續也一起
+            if (wasPaused) requeuePaused()
             start(context.applicationContext)
             return true
         }
@@ -547,7 +695,9 @@ class VideoSubtitleService : LifecycleService() {
                 work?.join()
                 store.remove(jobId)
                 runCatching {
-                    app.getSystemService(NotificationManager::class.java).cancel(finishedNotificationId(jobId))
+                    val nm = app.getSystemService(NotificationManager::class.java)
+                    nm.cancel(finishedNotificationId(jobId))
+                    if (store.jobs.value.none { it.phase == VideoJobPhase.PAUSED }) nm.cancel(PAUSED_NOTIFICATION_ID)
                 }
                 // 沒有其他工作用到這個檔案了：歸還長期讀取權限
                 if (store.jobs.value.none { it.uri == job.uri }) {

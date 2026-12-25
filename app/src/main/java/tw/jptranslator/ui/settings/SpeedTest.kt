@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.App
+import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.engine.experiment.BusyLoad
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.llm.LlmDevice
@@ -47,11 +48,13 @@ import tw.jptranslator.ui.theme.plain
 internal fun SpeedTestSection() {
     val g = App.graph
     val context = LocalContext.current
+    val videoBusy by VideoSubtitleBus.running.collectAsState()
     val bench by g.benchmark.state.collectAsState()
     val s by g.settings.state.collectAsState()
     val scheme = MaterialTheme.colorScheme
 
     Section("測速") {
+        if (videoBusy) Text(VideoSubtitleBus.BUSY_MESSAGE, style = MaterialTheme.typography.bodyMedium, color = scheme.error)
         Text(
             "在這支手機上實測本地翻譯模型：試幾種「執行緒 × 同時翻幾句」的組合，找出最快的，" +
                 "最後再比較翻整頁時 CPU 和 NPU 哪個快（相機、螢幕翻譯用）。大約 1～3 分鐘，測的時候手機會變熱，其他翻譯會排在後面等。",
@@ -92,7 +95,7 @@ internal fun SpeedTestSection() {
             if (bench.running) {
                 OutlinedButton(onClick = { g.benchmark.cancel() }) { Text("停止") }
             } else {
-                Button(onClick = { g.benchmark.start() }) { Text(if (bench.rows.isEmpty()) "開始測速" else "再測一次") }
+                Button(onClick = { g.benchmark.start() }, enabled = !videoBusy) { Text(if (bench.rows.isEmpty()) "開始測速" else "再測一次") }
                 if (bench.rows.isNotEmpty()) {
                     TextButton(onClick = { copy(context, bench.report()) }) { Text("複製結果") }
                 }

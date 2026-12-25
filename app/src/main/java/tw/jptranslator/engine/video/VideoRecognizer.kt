@@ -62,6 +62,11 @@ class VideoRecognizer(
         lang: Lang?,
         model: ModelSpec?,
         tuning: VadTuning = TUNING,
+        /**
+         * 每辨識完一段就呼叫，參數是花了幾毫秒；在裡面等多久，辨識就停多久（降溫用）。
+         * 要放在這裡而不是收結果的那一頭：結果有緩衝，那邊停下來時辨識還會繼續跑好幾十段。
+         */
+        pace: suspend (workMs: Long) -> Unit = {},
     ): Flow<RecognitionEvent> = channelFlow {
         val items = Channel<Item>(QUEUED_ITEMS)
         launch {
@@ -82,6 +87,7 @@ class VideoRecognizer(
                 is Clip -> {
                     val from = startMs + item.startSample * 1000 / RATE
                     val to = startMs + (item.startSample + item.samples.size) * 1000 / RATE
+                    val started = System.nanoTime()
                     try {
                         val result = if (model != null) {
                             asr.transcribeWith(model, item.samples, lang)
@@ -104,6 +110,7 @@ class VideoRecognizer(
                         Log.w(TAG, "有一段聲音辨識失敗，跳過：${e.message}")
                     }
                     send(RecognitionEvent.Position(to))
+                    pace((System.nanoTime() - started) / 1_000_000)
                 }
             }
         }

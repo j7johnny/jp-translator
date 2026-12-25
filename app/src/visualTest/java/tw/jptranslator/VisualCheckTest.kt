@@ -43,6 +43,7 @@ import tw.jptranslator.engine.video.SubtitleKind
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobPhase
 import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.ui.subtitles.VideoTranscriptPage
 import tw.jptranslator.ui.theme.pageGround
 import tw.jptranslator.core.AppStyle
 import tw.jptranslator.ui.settings.SpeedTestSection
@@ -365,15 +366,16 @@ class VisualCheckTest(private val dark: Boolean) {
             VideoJob(
                 id = "a", uri = "content://x/1", displayName = "孤独のグルメ 第3話.mp4", phase = VideoJobPhase.DONE,
                 durationMs = 24 * 60_000L, recognitionProgress = 1f, translationProgress = 1f, recognizedCount = 312, totalCues = 318,
-                translatedCues = 318, failedCues = 2, elapsedMs = 9 * 60_000L, asrModelName = "SenseVoice",
+                translatedCues = 318, failedCues = 2, elapsedMs = 9 * 60_000L, maxBatteryC = 40.8f, restMs = 95_000, asrModelName = "SenseVoice",
                 outputs = listOf(SavedSubtitle(SubtitleKind.ZH, "孤独のグルメ 第3話.srt", "/x", "content://y", "內部儲存空間/Movies/孤独のグルメ 第3話.srt", true)),
                 createdAt = 1, finishedAt = 2,
             ),
         )
         store.add(
             VideoJob(
-                id = "b", uri = "content://x/2", displayName = "旅番組_京都の朝ごはん.mkv", phase = VideoJobPhase.TRANSLATING,
-                durationMs = 47 * 60_000L, recognitionProgress = 1f, translationProgress = 0.42f, recognizedCount = 590, totalCues = 604,
+                id = "b", uri = "content://x/2", displayName = "旅番組_京都の朝ごはん.mkv", phase = VideoJobPhase.RECOGNIZING,
+                durationMs = 47 * 60_000L, recognitionProgress = 0.45f, translationProgress = 0.43f, recognizedCount = 262, totalCues = 266,
+                heat = "電池 39.4°C・有點熱，稍微放慢", maxBatteryC = 39.4f, restMs = 70_000,
                 translatedCues = 254, elapsedMs = 11 * 60_000L, etaMs = 8 * 60_000L, asrModelName = "SenseVoice",
                 preview = listOf(
                     PreviewLine(754_000, "こちらが名物のだし巻き卵です。", "這是招牌的高湯蛋捲。"),
@@ -389,6 +391,66 @@ class VisualCheckTest(private val dark: Boolean) {
             app("3-video-jobs", "video")
         } finally {
             VideoSubtitleBus._running.value = false
+            store.jobs.value.forEach { store.remove(it.id) }
+        }
+    }
+
+    private fun oneVideo(phase: VideoJobPhase) = VideoJob(
+        id = "v", uri = "content://x/2", displayName = "旅番組_京都の朝ごはん.mkv", phase = phase,
+        durationMs = 47 * 60_000L, recognitionProgress = 0.45f, translationProgress = 0.43f, recognizedCount = 30, totalCues = 30,
+        translatedCues = 24, elapsedMs = 11 * 60_000L, etaMs = 8 * 60_000L, asrModelName = "Whisper large-v3-turbo",
+        heat = "電池 42.1°C・偏熱，做一半休息一半", maxBatteryC = 42.1f, restMs = 95_000, createdAt = 3,
+    )
+
+    /** 處理影片時，其他功能那一頁。 */
+    @Test
+    fun videoBusy() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val store = VideoSubtitleBus.store
+        store.add(oneVideo(VideoJobPhase.RECOGNIZING))
+        VideoSubtitleBus._running.value = true
+        try {
+            app("3-video-busy", "screen")
+        } finally {
+            VideoSubtitleBus._running.value = false
+            store.jobs.value.forEach { store.remove(it.id) }
+        }
+    }
+
+    @Test
+    fun videoPaused() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val store = VideoSubtitleBus.store
+        store.add(oneVideo(VideoJobPhase.PAUSED).copy(heat = null, etaMs = null))
+        try {
+            app("3-video-paused", "video")
+        } finally {
+            store.jobs.value.forEach { store.remove(it.id) }
+        }
+    }
+
+    /** 看全部內容：翻好的和等著翻的。 */
+    @Test
+    fun videoTranscript() {
+        val store = VideoSubtitleBus.store
+        val job = oneVideo(VideoJobPhase.RECOGNIZING)
+        store.add(job)
+        val lines = listOf(
+            "今日は京都の嵐山に来ています" to "今天來到京都的嵐山", "すごい人ですね" to "人真多呢", "平日なのに" to "明明是平日",
+            "まずは竹林の小径を" to "首先走竹林小徑", "こちらが名物のだし巻き卵です。" to "這是招牌的高湯蛋捲。", "ふわふわで、出汁の香りがすごい。" to "口感鬆軟，高湯的香氣很濃。",
+        )
+        repeat(30) { i ->
+            val (ja, zh) = lines[i % lines.size]
+            store.appendSegment("v", tw.jptranslator.engine.video.RecognizedSegment(i * 4000L, i * 4000L + 3000, ja))
+            if (i < 27) store.appendTranslation("v", tw.jptranslator.engine.video.TranslatedLine(i + 1, ja, zh))
+        }
+        try {
+            shot("3-video-transcript", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
+                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+                    VideoTranscriptPage(job) {}
+                }
+            }
+        } finally {
             store.jobs.value.forEach { store.remove(it.id) }
         }
     }

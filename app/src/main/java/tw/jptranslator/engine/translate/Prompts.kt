@@ -109,6 +109,22 @@ object Prompts {
     fun hyMt3(text: String, to: Lang, context: List<ContextLine>, terms: List<Term> = emptyList()): String =
         "<｜hy_begin▁of▁sentence｜><｜hy_User｜>${hyMt(text, to, context, terms)}<｜hy_Assistant｜>"
 
+    /**
+     * 好幾句字幕一起翻（[numbered] 每行前面有編號）。只有 Hy-MT3 實測過這種寫法。
+     */
+    fun hyMt3Lines(numbered: String, to: Lang, context: List<ContextLine>, terms: List<Term> = emptyList()): String {
+        val target = if (to == Lang.ZH) "繁体中文" else "日语"
+        val glossary = if (terms.isEmpty()) "" else
+            "参考下面的翻译：\n" + terms.joinToString("\n") { "${it.source} 翻译成 ${it.target}" } + "\n\n"
+        val ask = if (context.isEmpty()) {
+            "将以下字幕逐行翻译为$target，保持行数和编号不变，只输出翻译后的结果：\n\n$numbered"
+        } else {
+            context.joinToString("\n") { it.source } +
+                "\n参考上面的信息，把下面的字幕逐行翻译成$target，保持行数和编号不变，注意不需要翻译上文，也不要额外解释：\n$numbered"
+        }
+        return "<｜hy_begin▁of▁sentence｜><｜hy_User｜>$glossary$ask<｜hy_Assistant｜>"
+    }
+
     // ── PLaMo 3 Translate（PFML3 格式，照 GGUF 內建 template）──────────
     private fun plamoLang(l: Lang) = if (l == Lang.JA) "ja" else "zh-hant"
     private fun noPfml(s: String) = s.replace("<|plamo:", "<| plamo:")

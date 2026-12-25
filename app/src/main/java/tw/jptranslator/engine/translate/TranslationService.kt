@@ -26,6 +26,7 @@ import tw.jptranslator.engine.llm.TogetherPerf
 import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LocalLlm
+import tw.jptranslator.engine.video.SubtitleBatch
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelKind
@@ -63,6 +64,8 @@ class TranslationService(
     private val deviceFor: (UseCase, ModelSpec, File) -> LlmDevice = { _, _, _ -> LlmDevice.CPU },
     /** 實驗：翻過的句子存在手機裡（[Settings.rememberTranslations] 開著才用）。 */
     val store: TranslationStore? = null,
+    /** 影片轉字幕處理中時的說明（這段時間只翻影片的字幕，見 VideoSubtitleBus.running）；平常是 null。 */
+    private val busyWithVideo: () -> String? = { null },
 ) {
     /** 相機與螢幕翻譯會反覆看到同樣的文字，翻過的直接拿快取。 */
     private val cache = LruCache<String, Translation>(500)
@@ -148,7 +151,7 @@ class TranslationService(
      * [from]：翻譯方向（例如螢幕翻譯中文畫面時，不要先載只會日翻中的模型）；null 是兩個方向都要。
      */
     fun prepare(useCase: UseCase, from: Lang? = null) {
-        if (settings.current.engineMode == EngineMode.CLOUD_ONLY) return
+        if (settings.current.engineMode == EngineMode.CLOUD_ONLY || busyWithVideo() != null) return
         val spec = localModel(useCase, from) ?: return
         val model = llmModel(spec, useCase)
         if (!llm.isReady(model) && !llm.isLoading(model)) llm.prefetch(model)
@@ -188,7 +191,7 @@ class TranslationService(
      */
     fun canTranslateEarly(useCase: UseCase, from: Lang): Boolean {
         val s = settings.current
-        if (!s.earlyTranslate) return false
+        if (!s.earlyTranslate || busyWithVideo() != null) return false
         val localFirst = s.engineMode.localFirst ||
             (s.engineMode == EngineMode.CLOUD_FIRST && !cloudAvailable())
         if (!localFirst || !llm.idle) return false
@@ -211,6 +214,7 @@ class TranslationService(
     ): Translation {
         val input = text.trim()
         if (input.isEmpty()) throw TranslateException("沒有要翻譯的文字")
+        if (useCase != UseCase.VIDEO_SUBTITLE) busyWithVideo()?.let { throw TranslateException(it) }
         // 這句用得到的名詞表的詞
         val terms = Glossaries.relevant(glossary(), input, from)
         if (useCache) cache.get(key(input, from, to, useCase, terms))?.let { return it }
@@ -281,6 +285,41 @@ class TranslationService(
         }
         throw TranslateException(lastError?.message ?: "翻譯失敗")
     }
+
+    /**
+     * 好幾句日文字幕一起翻成中文，每句各有自己的譯文（時間才對得上）。
+     * 回傳 null：現在用的模型沒有實測過這種寫法、會先用雲端，或這次的句數對不上——請改成一句一句翻。
+     */
+    suspend fun translateLines(texts: List<String>, contextLines: List<ContextLine>, useCase: UseCase): List<Translation>? {
+        val s = settings.current
+        if (!s.engineMode.localFirst && (s.engineMode == EngineMode.CLOUD_ONLY || cloudAvailable())) return null
+        if (texts.size < 2 || texts.any { it.isBlank() }) return null
+        val pick = pickLocal(useCase, Lang.JA) ?: return null
+        val spec = pick.spec
+        if (spec.promptStyle != PromptStyle.HY_MT3) return null
+        val terms = Glossaries.relevant(glossary(), texts.joinToString("\n"), Lang.JA)
+        val numbered = SubtitleBatch.number(texts)
+        val raw = try {
+            llm.generate(
+                model = pick.on ?: llmModel(spec, useCase),
+                sampling = spec.sampling,
+                maxTokens = (texts.sumOf { it.length } * 3 + texts.size * 12 + 48).coerceIn(64, 960),
+                stop = { SubtitleBatch.overrun(it, texts.size) },
+            ) { Prompts.hyMt3Lines(numbered, Lang.ZH, contextLines.takeLast(3), terms) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 一句一句翻的那條路會自己改用 CPU 或雲端重試
+            return null
+        }
+        val lines = SubtitleBatch.parse(Prompts.stripThink(raw), texts) ?: return null
+        val where = if (llm.lastDevice == LlmDevice.NPU) "（NPU）" else ""
+        return lines.map { Translation(Glossaries.enforce(finish(it, Lang.ZH), terms), "本地・${spec.name}$where", local = true) }
+            .takeIf { all -> all.none { it.text.isBlank() } }
+    }
+
+    /** 最近一次本地翻譯是不是在 NPU 上算的（CPU 可以同時做別的事）。 */
+    val lastOnNpu: Boolean get() = llm.lastDevice == LlmDevice.NPU
 
     private fun finish(raw: String, to: Lang): String {
         val cleaned = Prompts.clean(raw)

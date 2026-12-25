@@ -112,6 +112,8 @@ class AppNav(
     val openSettings: () -> Unit = {},
     /** 各用途用哪些模型的總覽 */
     val openUses: () -> Unit = {},
+    /** 影片轉字幕（看處理進度） */
+    val openVideo: () -> Unit = {},
 )
 
 val LocalAppNav = staticCompositionLocalOf { AppNav() }

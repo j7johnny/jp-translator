@@ -84,6 +84,8 @@ import tw.jptranslator.ui.conversation.ConversationScreen
 import tw.jptranslator.ui.screen.ScreenTranslateScreen
 import tw.jptranslator.ui.settings.SettingsPage
 import tw.jptranslator.ui.settings.SettingsTab
+import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.ui.subtitles.VideoBusyScreen
 import tw.jptranslator.ui.subtitles.SubtitlesPage
 import tw.jptranslator.ui.subtitles.SubtitlesScreen
 import tw.jptranslator.ui.theme.pageGround
@@ -256,6 +258,13 @@ internal fun AppRoot(
     val screenRunning by ScreenTranslateBus.running.collectAsState()
     val subtitlesRunning by SubtitleBus.running.collectAsState()
 
+    // 影片轉字幕處理中：其他翻譯功能先停用（暫停後就能用）
+    val videoRunning by VideoSubtitleBus.running.collectAsState()
+    LaunchedEffect(videoRunning, start) {
+        // 從方塊、捷徑要直接開始的這次不算數，免得很久以後按了暫停才突然開始
+        if (videoRunning && start != null) requestedStart.value = null
+    }
+
     val nav = remember {
         AppNav(
             openModels = { settingsPage = SettingsPage.TRANSLATE_MODELS; go(Tab.SETTINGS) },
@@ -263,6 +272,7 @@ internal fun AppRoot(
             openOcrModels = { settingsPage = SettingsPage.OCR_MODELS; go(Tab.SETTINGS) },
             openSettings = { settingsPage = SettingsPage.GENERAL; go(Tab.SETTINGS) },
             openUses = { settingsPage = SettingsPage.USES; go(Tab.SETTINGS) },
+            openVideo = { subtitlesPage = SubtitlesPage.VIDEO; go(Tab.SUBTITLES) },
         )
     }
 
@@ -287,7 +297,7 @@ internal fun AppRoot(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 CompositionLocalProvider(LocalPageIndex provides tab.ordinal) {
-                    TabBar(tab, ::go) { t -> (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && subtitlesRunning) }
+                    TabBar(tab, ::go) { t -> (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && (subtitlesRunning || videoRunning)) }
                 }
             },
         ) { padding ->
@@ -306,21 +316,25 @@ internal fun AppRoot(
                     Tab.SETTINGS -> null
                 }
                 CompositionLocalProvider(LocalPageIndex provides current.ordinal, LocalUseCase provides pageUseCase) {
-                    when (current) {
-                        Tab.CAMERA -> CameraScreen(cameraVm)
-                        Tab.SCREEN -> ScreenTranslateScreen(
-                            cameraVm,
-                            autoStart = start == Tab.SCREEN.key,
-                            onAutoStartConsumed = { requestedStart.value = null },
-                        )
-                        Tab.SUBTITLES -> SubtitlesScreen(
-                            autoStart = start == Tab.SUBTITLES.key,
-                            onAutoStartConsumed = { requestedStart.value = null },
-                            page = subtitlesPage,
-                            onPage = { subtitlesPage = it },
-                        )
-                        Tab.CONVERSATION -> ConversationScreen(conversationVm, incomingText) { incoming.value = null }
-                        Tab.SETTINGS -> SettingsTab(settingsPage) { settingsPage = it }
+                    when {
+                        videoRunning && (current == Tab.CAMERA || current == Tab.SCREEN || current == Tab.CONVERSATION) ->
+                            VideoBusyScreen(current.label)
+                        else -> when (current) {
+                            Tab.CAMERA -> CameraScreen(cameraVm)
+                            Tab.SCREEN -> ScreenTranslateScreen(
+                                cameraVm,
+                                autoStart = start == Tab.SCREEN.key,
+                                onAutoStartConsumed = { requestedStart.value = null },
+                            )
+                            Tab.SUBTITLES -> SubtitlesScreen(
+                                autoStart = start == Tab.SUBTITLES.key,
+                                onAutoStartConsumed = { requestedStart.value = null },
+                                page = subtitlesPage,
+                                onPage = { subtitlesPage = it },
+                            )
+                            Tab.CONVERSATION -> ConversationScreen(conversationVm, incomingText) { incoming.value = null }
+                            Tab.SETTINGS -> SettingsTab(settingsPage) { settingsPage = it }
+                        }
                     }
                 }
             }

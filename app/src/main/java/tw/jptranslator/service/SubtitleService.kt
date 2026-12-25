@@ -110,6 +110,8 @@ class SubtitleService : LifecycleService() {
         } catch (e: Exception) {
             return fail("無法啟動字幕服務：${e.message}")
         }
+        // 影片轉字幕處理中：其他功能先停用
+        VideoSubtitleBus.busyMessage()?.let { return fail(it) }
         App.graph.prepare(UseCase.LIVE_SUBTITLE)
 
         val audio: Flow<FloatArray> = if (source == SubtitleSource.PLAYBACK) {

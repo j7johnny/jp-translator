@@ -26,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.App
 import tw.jptranslator.engine.selftest.SelfTest
 import tw.jptranslator.engine.selftest.SelfTestCase
@@ -49,9 +50,11 @@ internal fun SelfTestSection() {
     val g = App.graph
     val context = LocalContext.current
     val st by g.selfTest.state.collectAsState()
+    val videoBusy by VideoSubtitleBus.running.collectAsState()
     val scheme = MaterialTheme.colorScheme
 
     Section("自我測試") {
+        if (videoBusy) Text(VideoSubtitleBus.BUSY_MESSAGE, style = MaterialTheme.typography.bodyMedium, color = scheme.error)
         Text(
             "用 App 自己畫的幾張固定畫面（App 畫面、漫畫直排對話框、招牌、影片字幕），跑一次目前的文字辨識和翻譯：" +
                 "讀對了多少、每個階段花多久、翻出來的樣子。每次更新後跑一次，就能和上次比較。大約半分鐘到兩分鐘。",
@@ -81,7 +84,7 @@ internal fun SelfTestSection() {
             if (st.running) {
                 OutlinedButton(onClick = { g.selfTest.cancel() }) { Text("停止") }
             } else {
-                Button(onClick = { g.selfTest.start() }) { Text(if (run == null) "開始自我測試" else "再測一次") }
+                Button(onClick = { g.selfTest.start() }, enabled = !videoBusy) { Text(if (run == null) "開始自我測試" else "再測一次") }
                 if (run != null) {
                     TextButton(onClick = {
                         context.getSystemService(ClipboardManager::class.java)

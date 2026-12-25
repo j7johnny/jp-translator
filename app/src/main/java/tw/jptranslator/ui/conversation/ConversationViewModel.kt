@@ -22,6 +22,7 @@ import tw.jptranslator.engine.audio.AudioSources
 import tw.jptranslator.engine.audio.SpeechEvent
 import tw.jptranslator.engine.audio.VadTuning
 import tw.jptranslator.engine.early.EarlyTranslator
+import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.engine.translate.Purpose
 
 data class Message(
@@ -68,6 +69,13 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     /** 停頓時先翻：猜對就直接用，猜錯就丟掉（見 [EarlyTranslator]）。 */
     private val early = EarlyTranslator(viewModelScope, g.earlyStats) { r, ticket, onPartial ->
         g.translator.translate(r.text, r.from, r.from.other, r.context, Purpose.CONVERSATION, UseCase.CONVERSATION, early = ticket, onPartial = onPartial)
+    }
+
+    init {
+        // 開始處理影片：收音停掉（這一頁會換成「先停用」的說明）
+        viewModelScope.launch {
+            VideoSubtitleBus.running.collect { if (it && _listen.value.mode != ListenMode.NONE) cancelListening() }
+        }
     }
 
     /** 翻 [before] 這一則之前的對話，給模型當上下文。 */

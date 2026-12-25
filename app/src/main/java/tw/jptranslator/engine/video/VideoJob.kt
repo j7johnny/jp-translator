@@ -19,14 +19,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 enum class VideoJobPhase(val label: String) {
     /** 排隊中，還沒輪到 */
     QUEUED("排隊中"),
-    /** 第一階段：解出聲音、切句、語音辨識 */
+    /** 第一階段：解出聲音、切句、語音辨識（翻譯能放 NPU 時同時翻已經辨識好的） */
     RECOGNIZING("辨識語音"),
-    /** 第二階段：逐句翻譯 */
+    /** 第二階段：把還沒翻的翻完 */
     TRANSLATING("翻譯"),
     /** 寫出字幕檔 */
     SAVING("儲存字幕"),
     DONE("完成"),
     FAILED("失敗"),
+    /** 使用者按了暫停：進度都有存檔，按「繼續」接著做 */
+    PAUSED("已暫停"),
     CANCELLED("已取消");
 
     /** 還在排隊或處理中（可以取消）。 */
@@ -93,7 +95,7 @@ data class VideoJob(
     val translationProgress: Float = 0f,
     /** 已辨識出幾段話 */
     val recognizedCount: Int = 0,
-    /** 斷句後一共幾句字幕（辨識完才知道，之前是 0） */
+    /** 斷句後一共幾句字幕（還在辨識時是到目前為止的句數） */
     val totalCues: Int = 0,
     /** 已處理（翻譯或確定翻不出來）幾句 */
     val translatedCues: Int = 0,
@@ -111,6 +113,12 @@ data class VideoJob(
     val error: String? = null,
     /** 不影響結果的提醒，例如「無法存在影片旁邊，已改存到下載資料夾」 */
     val note: String? = null,
+    /** 為了降溫休息了多久（算在 [elapsedMs] 裡） */
+    val restMs: Long = 0,
+    /** 處理時電池最高幾度；讀不到是 null */
+    val maxBatteryC: Float? = null,
+    /** 現在的溫度狀況，例如「電池 40.2°C・有點熱，放慢速度」；正常時是 null */
+    val heat: String? = null,
     /** 這次用的語音辨識模型（顯示用） */
     val asrModelName: String? = null,
     val createdAt: Long = 0,
@@ -131,7 +139,7 @@ data class VideoJob(
 
     /** 可以按「繼續」：失敗、取消的工作，或完成但有幾句翻譯失敗（會只重翻那幾句）。 */
     val canResume: Boolean
-        get() = phase == VideoJobPhase.FAILED || phase == VideoJobPhase.CANCELLED ||
+        get() = phase == VideoJobPhase.FAILED || phase == VideoJobPhase.CANCELLED || phase == VideoJobPhase.PAUSED ||
             (phase == VideoJobPhase.DONE && failedCues > 0)
 }
 
@@ -258,6 +266,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
                     phase = VideoJobPhase.FAILED,
                     error = INTERRUPTED_MESSAGE,
                     etaMs = null,
+                    heat = null,
                     finishedAt = job.finishedAt ?: now(),
                 )
             } else {
@@ -309,6 +318,9 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         for (line in readLines(translationsFile(id)) { json.decodeFromString<TranslatedLine>(it) }) map[line.index] = line
         return map
     }
+
+    /** 邊處理邊看全部內容用的（見 [VideoTranscript]）。 */
+    fun transcript(id: String) = VideoTranscript(dir(id))
 
     fun saveCues(id: String, cues: List<SubtitleCue>) {
         dir(id).mkdirs()
