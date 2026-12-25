@@ -35,6 +35,8 @@ enum class PromptStyle(val label: String, val onlyFrom: Lang? = null) {
     INDEX_TRANSLATE("Index-Translate"),
     /** SakuraLLM GalTransl：視覺小說、漫畫的日翻中，只會日文→中文。 */
     GALTRANSL("GalTransl（只會日翻中）", onlyFrom = Lang.JA),
+    /** SakuraLLM Sakura v2：輕小說的日翻中，只會日文→中文。 */
+    SAKURA("Sakura v2（只會日翻中）", onlyFrom = Lang.JA),
 }
 
 data class Sampling(
@@ -536,6 +538,35 @@ object ModelCatalog {
             sampling = hyMtSampling,
             files = listOf(hf("tencent/Hy-MT3-7B-GGUF", "Hy-MT3-7B-Q4_K_M.gguf", 5_145_531_232)),
         ),
+        // 下面兩個的速度是用同一批字幕、照 GalTransl 4B 的比例換算的
+        ModelSpec(
+            id = "galtransl-7b-v3.7",
+            kind = ModelKind.LLM,
+            name = "GalTransl 7B v3.7（漫畫、字幕・只會日翻中）",
+            publisher = "SakuraLLM 社群（sakuraumi、xd2333）",
+            released = "2025 年 8 月",
+            speed = "慢・一句約 2.3 秒（1.1～5.4 秒）",
+            description = "GalTransl 的 7B 版，只會日文翻中文。實測 64 句日常、動作、旅遊、新聞字幕，口語和 4B 差不多自然，偶爾會漏掉半句；" +
+                "多句一起翻時句數比 4B 少出錯。只比 4B 好一點點，想比較的人再下載。" +
+                "檔案大，記憶體 12 GB 以上的手機才適合，不會自動選用，要在「設定 → 用途」自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+            promptStyle = PromptStyle.GALTRANSL,
+            sampling = Sampling(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f),
+            files = listOf(hf("SakuraLLM/Sakura-GalTransl-7B-v3.7", "Sakura-Galtransl-7B-v3.7-IQ4_XS.gguf", 4_250_296_192)),
+        ),
+        ModelSpec(
+            id = "sakura-14b-v2",
+            kind = ModelKind.LLM,
+            name = "Sakura 14B v2.0 beta1（字幕、小說・只會日翻中）",
+            publisher = "SakuraLLM 社群（sakuraumi）",
+            released = "2026 年 12 月",
+            speed = "慢・一句約 4.2 秒（2.1～10.0 秒）",
+            description = "SakuraLLM 最新、最大的版本（還是測試版），只會日文翻中文。實測 64 句字幕是 Sakura 家族裡最通順、最少漏意思的，" +
+                "但比 GalTransl 4B 好得不多，時間是 2 倍多，手機上應該會很燙（還沒在手機上試過）。" +
+                "檔案 8.2 GB，記憶體 16 GB 以上的手機才適合，不會自動選用，要在「設定 → 用途」自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+            promptStyle = PromptStyle.SAKURA,
+            sampling = Sampling(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f),
+            files = listOf(hf("SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF", "sakura-14b-qwen3-v2.0beta1-iq4xs.gguf", 8_180_360_480)),
+        ),
     )
 
     // ── 文字辨識（相機、螢幕翻譯）────────────────────────────────
@@ -620,6 +651,8 @@ object ModelCatalog {
         "hy-mt3-1.8b", "plamo-3-translate-2b", "index-translate-2b", "qwen3.5-4b", "translategemma-4b", "hy-mt3-7b",
         // 1.3.0 新增
         "plamo-3-translate-0.8b", "gemma-4-e4b", "index-translate-9b", "galtransl-v4-4b",
+        // 1.9.0 新增
+        "galtransl-7b-v3.7", "sakura-14b-v2",
         // 語音：1.2.0 以前的順序
         "sensevoice", "qwen3-asr-0.6b", "reazonspeech-k2-v2", "moonshine-base-ja", "parakeet-tdt-ctc-0.6b-ja",
         "fire-red-asr2-ctc", "whisper-large-v3-turbo",
@@ -646,6 +679,7 @@ object ModelCatalog {
             "plamo" in n && "translate" in n -> PromptStyle.PLAMO
             "index-translate" in n -> PromptStyle.INDEX_TRANSLATE
             "galtransl" in n -> PromptStyle.GALTRANSL
+            "sakura" in n -> PromptStyle.SAKURA
             else -> PromptStyle.CHAT
         }
     }

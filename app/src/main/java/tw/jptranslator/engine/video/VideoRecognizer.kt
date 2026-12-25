@@ -18,6 +18,10 @@ import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.AudioFormat
+import tw.jptranslator.engine.audio.FireRedVad
+import tw.jptranslator.engine.audio.ForgivingSpeechModel
+import tw.jptranslator.engine.audio.SpeechCutter
+import tw.jptranslator.engine.audio.SpeechModel
 import tw.jptranslator.engine.audio.VadTuning
 import tw.jptranslator.models.ModelSpec
 import java.io.IOException
@@ -33,7 +37,7 @@ sealed interface RecognitionEvent {
 }
 
 /**
- * 整部影片的聲音 → 語音偵測（Silero VAD）切成一段段話 → 逐段語音辨識。
+ * 整部影片的聲音 → 語音偵測（FireRedVAD，不能用時 Silero）切成一段段話 → 逐段語音辨識。
  *
  * 三個步驟各自在自己的協程裡、用有上限的佇列串起來：辨識比較慢時，切句和解碼會停下來等，
  * 不會把還沒辨識的聲音一直堆在記憶體裡。
@@ -41,6 +45,8 @@ sealed interface RecognitionEvent {
 class VideoRecognizer(
     private val assets: AssetManager,
     private val asr: AsrEngine,
+    /** 抗噪的語音偵測；建立不了時丟例外，改用 Silero。 */
+    private val speechModel: () -> SpeechModel,
 ) {
     private sealed interface Item
 
@@ -70,11 +76,23 @@ class VideoRecognizer(
     ): Flow<RecognitionEvent> = channelFlow {
         val items = Channel<Item>(QUEUED_ITEMS)
         launch {
-            val vad = createVad(tuning)
-            try {
-                segment(audio, vad, tuning, items)
-            } finally {
-                vad.release()
+            val model = try {
+                NativeGuard.step("vad", "啟動語音偵測（FireRedVAD）") { speechModel() }
+            } catch (t: Throwable) {
+                Log.w(TAG, "抗噪語音偵測不能用，改用 Silero：${t.message}")
+                null
+            }
+            if (model != null) {
+                model.use { vad ->
+                    segment(audio, ForgivingSpeechModel(vad) { Log.w(TAG, "抗噪語音偵測出錯，這一塊全部送去辨識", it) }, items)
+                }
+            } else {
+                val vad = createVad(tuning)
+                try {
+                    segment(audio, vad, tuning, items)
+                } finally {
+                    vad.release()
+                }
             }
             items.close()
         }
@@ -115,6 +133,17 @@ class VideoRecognizer(
             }
         }
     }.flowOn(Dispatchers.Default)
+
+    /** 一次看一大塊聲音，切好的段落放進 [out]。 */
+    private suspend fun segment(audio: Flow<FloatArray>, model: SpeechModel, out: SendChannel<Item>) {
+        SpeechCutter(model, FireRedVad.GATE).cut(audio) { start, samples, scanned ->
+            if (samples != null) {
+                if (samples.size >= MIN_CLIP) out.send(Clip(start, samples))
+            } else {
+                out.send(Scanned(scanned))
+            }
+        }
+    }
 
     /** 把聲音餵給 VAD，切好的段落放進 [out]。 */
     private suspend fun segment(audio: Flow<FloatArray>, vad: Vad, tuning: VadTuning, out: SendChannel<Item>) {

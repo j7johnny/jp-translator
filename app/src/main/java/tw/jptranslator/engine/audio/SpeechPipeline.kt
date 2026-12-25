@@ -67,8 +67,11 @@ data class VadTuning(
     companion object {
         /** 面對面對話：等對方說完一整句。 */
         val CONVERSATION = VadTuning(minSilence = 0.7f, maxSpeech = 15f, earlySilence = 0.32f)
-        /** 影片字幕：句子短一點，字幕才不會延遲太久。 */
-        val SUBTITLE = VadTuning(threshold = 0.45f, minSilence = 0.35f, maxSpeech = 6f, partialIntervalMs = 900, earlySilence = 0.192f)
+        /**
+         * 影片字幕：句子短一點，字幕才不會延遲太久。
+         * 門檻低一點：影片常有配樂，0.45 時整句話漏掉的情況多很多（docs/抗噪與模型評估.md）。
+         */
+        val SUBTITLE = VadTuning(threshold = 0.3f, minSilence = 0.35f, maxSpeech = 6f, partialIntervalMs = 900, earlySilence = 0.192f)
     }
 }
 

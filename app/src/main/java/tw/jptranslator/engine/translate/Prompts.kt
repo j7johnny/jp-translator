@@ -169,6 +169,29 @@ object Prompts {
     }
 
     /**
+     * SakuraLLM Sakura v2（ChatML、沒有 system）：前幾句要做成「使用者給日文、模型回中文」的對話，
+     * 模型才知道是上文；名詞表用它自己的「术语表」格式。
+     */
+    fun sakura(text: String, context: List<ContextLine>, terms: List<Term> = emptyList()): String {
+        val ask = "将下面的日文文本翻译成中文："
+        val sb = StringBuilder()
+        val history = context.filter { it.from == Lang.JA && it.translation.isNotBlank() }
+        if (history.isNotEmpty()) {
+            sb.append("<|im_start|>user\n").append(ask).append(history.joinToString("\n") { it.source }).append("<|im_end|>\n")
+            sb.append("<|im_start|>assistant\n").append(history.joinToString("\n") { it.translation }).append("<|im_end|>\n")
+        }
+        sb.append("<|im_start|>user\n")
+        if (terms.isEmpty()) {
+            sb.append(ask)
+        } else {
+            sb.append("根据以下术语表（可以为空）：\n")
+            for (t in terms) sb.append(t.source).append("->").append(t.target).append(if (t.note.isNotBlank()) " #${t.note}" else "").append('\n')
+            sb.append("将下面的日文文本根据对应关系和备注翻译成中文：")
+        }
+        return sb.append(text).append("<|im_end|>\n<|im_start|>assistant\n").toString()
+    }
+
+    /**
      * 依模型的提示格式組出完整提示。[template] 用模型內建的 chat template 套用（system, user），
      * 套不上時回傳 null。inline 讓 [template] 可以呼叫 suspend 函式。
      */
@@ -188,6 +211,7 @@ object Prompts {
         PromptStyle.PLAMO -> plamo(text, from, to, context)
         PromptStyle.INDEX_TRANSLATE -> indexTranslate(text, to)
         PromptStyle.GALTRANSL -> galTranslUser(text, context, terms).let { template(GALTRANSL_SYSTEM, it) ?: chatMl(GALTRANSL_SYSTEM, it) }
+        PromptStyle.SAKURA -> sakura(text, context, terms)
         PromptStyle.CHAT -> {
             val system = localChatSystem(from, to, context, purpose, terms)
             template(system, text) ?: chatMl(system, text)
@@ -198,7 +222,7 @@ object Prompts {
      * 這種提示格式能不能直接帶名詞表。不能的（TranslateGemma、PLaMo、Index-Translate）改成先把原文裡的詞換成譯文再翻。
      */
     fun takesGlossary(style: PromptStyle): Boolean = when (style) {
-        PromptStyle.HY_MT, PromptStyle.HY_MT3, PromptStyle.GALTRANSL, PromptStyle.CHAT -> true
+        PromptStyle.HY_MT, PromptStyle.HY_MT3, PromptStyle.GALTRANSL, PromptStyle.SAKURA, PromptStyle.CHAT -> true
         PromptStyle.TRANSLATE_GEMMA, PromptStyle.PLAMO, PromptStyle.INDEX_TRANSLATE -> false
     }
 

@@ -18,6 +18,7 @@ import tw.jptranslator.AppGraph
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.engine.audio.FireRedVad
 import tw.jptranslator.engine.translate.Translation
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelSpec
@@ -56,7 +57,7 @@ class VideoSubtitleRunner(
     enum class Work { RECOGNIZE, TRANSLATE }
 
     private val exporter = SubtitleExporter(context)
-    private val recognizer = VideoRecognizer(context.assets, graph.asr)
+    private val recognizer = VideoRecognizer(context.assets, graph.asr) { FireRedVad.create(context) }
 
     /** 計算已用時間與粗估的剩餘時間。 */
     private class Clock(private val baseElapsedMs: Long) {

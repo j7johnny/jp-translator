@@ -86,7 +86,7 @@ fun ColumnScope.VideoSubtitlePage() {
     var mode by rememberSaveable { mutableStateOf(SrtMode.ZH_ONLY) }
     var autoLang by rememberSaveable { mutableStateOf(false) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
-    // 快速：這一批改用 Parakeet（只會日文）；準確：照「各用途的模型」選的
+    // 這一批改用 Parakeet（只會日文）；平常照「各用途的模型」選的（下載了 Parakeet 就會自動用它）
     var fast by rememberSaveable { mutableStateOf(false) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     val running by VideoSubtitleBus.running.collectAsState()
@@ -137,7 +137,7 @@ fun ColumnScope.VideoSubtitlePage() {
         if (!hasAsr) {
             item {
                 NoticeCard(
-                    "建議下載 SenseVoice（228 MB），或日文更準的 Parakeet 日文。",
+                    "建議下載 Parakeet 日文（625 MB）：有配樂、噪音時最準。中文影片用 SenseVoice（228 MB）。",
                     title = "還沒有語音辨識模型",
                     actionLabel = "去下載",
                     onAction = nav.openSpeechModels,
@@ -189,7 +189,7 @@ fun ColumnScope.VideoSubtitlePage() {
         optionsOpen,
         { optionsOpen = !optionsOpen },
         Modifier.padding(horizontal = 16.dp),
-        summary = modeLabel(mode) + "・" + (if (autoLang) "中日文自動判斷" else "日文") + if (useFast) "・快速" else "",
+        summary = modeLabel(mode) + "・" + (if (autoLang) "中日文自動判斷" else "日文") + if (useFast) "・Parakeet" else "",
     ) {
         Text("字幕內容", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SegmentedChoice(
@@ -208,19 +208,24 @@ fun ColumnScope.VideoSubtitlePage() {
             fill = true,
         )
         Text("語音辨識", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SegmentedChoice(
-            listOf(false to "準確優先", true to "快速・較不燙"),
-            useFast,
-            { fast = it },
-            Modifier.fillMaxWidth().padding(top = 6.dp),
-            fill = true,
-        )
-        val normal = remember(states, settings, autoLang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE)?.shortName }
+        val chosen = remember(states, settings, autoLang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE) }
+        val normal = chosen?.shortName
+        // 本來就用 Parakeet 時沒有什麼好選的
+        val canSwitch = !autoLang && chosen?.id != FAST_ASR
+        if (canSwitch) {
+            SegmentedChoice(
+                listOf(false to (normal ?: "設定裡的模型"), true to "Parakeet（建議）"),
+                useFast,
+                { fast = it },
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                fill = true,
+            )
+        }
         Text(
             when {
-                useFast -> "Parakeet 日文：電腦上實測比 Whisper 快約四倍，準確度接近，偶爾漏掉很短的句子。"
-                autoLang -> "用 ${normal ?: "設定裡選的模型"}。快速選項只會日文，影片語言選「日文」才能用。"
-                else -> "用 ${normal ?: "設定裡選的模型"}。"
+                autoLang -> "用 ${normal ?: "設定裡選的模型"}。日文影片請選「日文」，才能用抗噪比較好的 Parakeet。"
+                canSwitch -> "日文影片建議用 Parakeet：有配樂、噪音時錯字最少，比 Whisper 快約四倍，手機也比較不燙。"
+                else -> "用 $normal：有配樂、噪音時錯字最少，也比較不燙。要換別的模型：設定 → 用途。"
             },
             Modifier.padding(top = 6.dp),
             style = MaterialTheme.typography.bodySmall,
@@ -251,7 +256,7 @@ fun ColumnScope.VideoSubtitlePage() {
     )
 }
 
-/** 「快速」用的語音模型。 */
+/** 日文影片建議的語音模型。 */
 private const val FAST_ASR = "parakeet-tdt-ctc-0.6b-ja"
 
 private fun modeLabel(mode: SrtMode): String = when (mode) {

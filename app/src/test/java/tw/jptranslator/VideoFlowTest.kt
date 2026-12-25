@@ -92,6 +92,18 @@ class VideoFlowTest {
         assertFalse(SubtitleBatch.overrun("1. a\n2. b\n3. c", 3))
     }
 
+    @Test
+    fun plainLinesNeedTheSameCount() {
+        val src = listOf("はい", "うん", "え？\nなに")
+        assertEquals("はい\nうん\nえ？ なに", SubtitleBatch.plain(src))
+        assertEquals(listOf("好", "嗯", "咦？"), SubtitleBatch.parsePlain("好\n嗯\n\n 咦？\n", src))
+        assertNull("漏句", SubtitleBatch.parsePlain("好\n嗯", src))
+        assertNull("多句", SubtitleBatch.parsePlain("好\n嗯\n咦\n啊", src))
+        assertNull("照抄原文", SubtitleBatch.parsePlain("好\nうん\n咦", src))
+        assertTrue(SubtitleBatch.overrunPlain("a\nb\nc\nd", 3))
+        assertFalse(SubtitleBatch.overrunPlain("a\nb\nc\n", 3))
+    }
+
     /** 邊辨識邊翻靠這一點：後面又辨識出新的句子時，前面的序號和文字不會變。 */
     @Test
     fun earlierCuesStayTheSameWhenMoreIsRecognized() {

@@ -22,16 +22,19 @@ enum class Hardware(val label: String) {
  * - 整頁很多句的（相機、螢幕）：也放 NPU。只跑翻譯時 CPU 同時翻 4 句快一點（3.1 對 3.6 秒），第一句一樣快；
  *   但實際用的時候 CPU 同時還要播影片、跑遊戲、辨識文字，所以差不多快時以 NPU 為主。
  *   各種用法共用同一份 NPU 上的 Hy-MT3，記憶體也少佔約 1.3 GB。
- * - 語音放 CPU（SenseVoice）：NPU 版的 SenseVoice 和 NPU 翻譯會互搶，已停用。
- * - 即時字幕：最快的 PLaMo 0.8B。影片轉字幕：不趕時間，語音用 Whisper turbo（日文六段全對）。
+ * - 語音放 CPU：NPU 版的 SenseVoice 和 NPU 翻譯會互搶，已停用。
+ * - 日文語音用 Parakeet：有配樂、噪音時錯字最少，也不會像 Whisper 對著音樂自己編句子，還快約四倍（docs/抗噪與模型評估.md）。
+ *   中文、要自動判斷語言時用 SenseVoice；影片用 Whisper turbo。
+ * - 即時字幕：最快的 PLaMo 0.8B。
  *
- * 一鍵下載全部約 3 GB（Hy-MT3 1.8B、PLaMo 0.8B、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
+ * 一鍵下載全部約 3.7 GB（Hy-MT3 1.8B、PLaMo 0.8B、Parakeet、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
  */
 object Recommended {
 
     const val HY_MT3 = "hy-mt3-1.8b"
     const val PLAMO_08 = "plamo-3-translate-0.8b"
     const val SENSE_VOICE = "sensevoice"
+    const val PARAKEET = "parakeet-tdt-ctc-0.6b-ja"
     const val WHISPER = "whisper-large-v3-turbo"
 
     /** [useCase] 的 [slot] 建議用哪個模型（這個用法沒有這一樣時是 null）。 */
@@ -39,7 +42,7 @@ object Recommended {
         if (slot !in ModePlan.slots(useCase)) return null
         return when (slot) {
             ModelSlot.LLM -> if (useCase == UseCase.LIVE_SUBTITLE) PLAMO_08 else HY_MT3
-            ModelSlot.ASR_JA -> if (useCase == UseCase.VIDEO_SUBTITLE) WHISPER else SENSE_VOICE
+            ModelSlot.ASR_JA -> PARAKEET
             ModelSlot.ASR_ZH -> if (useCase == UseCase.VIDEO_SUBTITLE) WHISPER else SENSE_VOICE
             ModelSlot.OCR -> ModelCatalog.OCR_MANGA
         }
@@ -54,8 +57,8 @@ object Recommended {
         UseCase.CONVERSATION -> "一次一句：翻譯放 NPU 比較快，語音放 CPU，互不搶運算"
         UseCase.CAMERA -> "翻譯和文字辨識都放 NPU，CPU 留給鏡頭；漫畫版文字辨識直排橫排都準"
         UseCase.SCREEN -> "翻譯和文字辨識都放 NPU，不和正在看的影片、遊戲搶 CPU；漫畫版文字辨識讀得到直排對話框和手寫字"
-        UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU，語音放 CPU"
-        UseCase.VIDEO_SUBTITLE -> "不趕時間、準確優先：語音用 Whisper turbo（日文最準），翻譯放 NPU"
+        UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU；日文語音用抗噪最好的 Parakeet，放 CPU"
+        UseCase.VIDEO_SUBTITLE -> "日文語音用 Parakeet：有配樂、噪音時最準，又比 Whisper 快約四倍、比較不燙；翻譯放 NPU"
     }
 
     /** [useCase] 建議的所有模型 id。 */
@@ -83,14 +86,16 @@ object ModelFacts {
         "galtransl-v4-4b" to "漫畫、遊戲口語最自然；只會日翻中",
         "index-translate-9b" to "高品質，車站廣播最道地；慢、檔案大",
         "hy-mt3-7b" to "高品質、中翻日自然有禮；最慢",
+        "galtransl-7b-v3.7" to "口語自然，比 4B 好一點點；慢，只會日翻中",
+        "sakura-14b-v2" to "Sakura 家族最通順；最慢、最燙、檔案最大，只會日翻中",
         "sensevoice" to "中日自動判斷、有標點；偶爾聽錯專有名詞",
         ModelCatalog.ASR_SENSE_VOICE_NPU to "已停用：會和 NPU 翻譯互搶",
         "qwen3-asr-0.6b" to "中文最準（含中英夾雜）；日文較弱",
-        "whisper-large-v3-turbo" to "日文最準（連短句也不漏）；慢、耗電，沒有即時預覽",
+        "whisper-large-v3-turbo" to "乾淨的聲音很準、短句不漏；有配樂時會自己編句子，慢、耗電",
         "cohere-transcribe" to "日文專有名詞準；不會自動判斷語言，檔案最大",
         "reazonspeech-k2-v2" to "日文專有名詞準、最快；沒有標點",
         "moonshine-base-ja" to "日文、最小；偶爾聽錯",
-        "parakeet-tdt-ctc-0.6b-ja" to "日文專有名詞準、有標點；準確度接近 Whisper",
+        "parakeet-tdt-ctc-0.6b-ja" to "日文專有名詞準、有標點；有配樂、噪音時最準",
         "x-asr-zh-en" to "中英夾雜最漂亮、有標點",
         "fire-red-asr2-ctc" to "國語比 SenseVoice 準；英文會拼錯、沒有標點",
         "fire-red-asr2-aed" to "中文最準（含英文）；慢、沒有標點",

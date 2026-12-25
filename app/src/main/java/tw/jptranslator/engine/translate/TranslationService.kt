@@ -296,23 +296,33 @@ class TranslationService(
         if (texts.size < 2 || texts.any { it.isBlank() }) return null
         val pick = pickLocal(useCase, Lang.JA) ?: return null
         val spec = pick.spec
-        if (spec.promptStyle != PromptStyle.HY_MT3) return null
+        // Hy-MT3 要編號才對得準；GalTransl、Sakura 本來就是一次好幾行、一行對一行訓練的
+        val plain = spec.promptStyle == PromptStyle.GALTRANSL || spec.promptStyle == PromptStyle.SAKURA
+        if (!plain && spec.promptStyle != PromptStyle.HY_MT3) return null
         val terms = Glossaries.relevant(glossary(), texts.joinToString("\n"), Lang.JA)
-        val numbered = SubtitleBatch.number(texts)
+        val input = if (plain) SubtitleBatch.plain(texts) else SubtitleBatch.number(texts)
+        val ctx = contextLines.takeLast(3)
         val raw = try {
             llm.generate(
                 model = pick.on ?: llmModel(spec, useCase),
                 sampling = spec.sampling,
                 maxTokens = (texts.sumOf { it.length } * 3 + texts.size * 12 + 48).coerceIn(64, 960),
-                stop = { SubtitleBatch.overrun(it, texts.size) },
-            ) { Prompts.hyMt3Lines(numbered, Lang.ZH, contextLines.takeLast(3), terms) }
+                stop = { if (plain) SubtitleBatch.overrunPlain(it, texts.size) else SubtitleBatch.overrun(it, texts.size) },
+            ) { template ->
+                if (plain) {
+                    Prompts.localPrompt(spec.promptStyle, input, Lang.JA, Lang.ZH, ctx, Purpose.SUBTITLE, terms) { system, user -> template(system, user) }
+                } else {
+                    Prompts.hyMt3Lines(input, Lang.ZH, ctx, terms)
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             // 一句一句翻的那條路會自己改用 CPU 或雲端重試
             return null
         }
-        val lines = SubtitleBatch.parse(Prompts.stripThink(raw), texts) ?: return null
+        val text = Prompts.stripThink(raw)
+        val lines = (if (plain) SubtitleBatch.parsePlain(text, texts) else SubtitleBatch.parse(text, texts)) ?: return null
         val where = if (llm.lastDevice == LlmDevice.NPU) "（NPU）" else ""
         return lines.map { Translation(Glossaries.enforce(finish(it, Lang.ZH), terms), "本地・${spec.name}$where", local = true) }
             .takeIf { all -> all.none { it.text.isBlank() } }

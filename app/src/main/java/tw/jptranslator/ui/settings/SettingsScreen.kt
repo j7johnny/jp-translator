@@ -258,7 +258,7 @@ private val LICENSES = """
     • sherpa-onnx（Apache License 2.0）— 本地語音辨識與 VAD
     • ONNX Runtime（MIT License）— 含 QNN 執行方式（NPU／GPU 語音辨識）
     • Qualcomm AI Engine Direct（QNN）執行函式庫（Qualcomm 條款）— NPU／GPU 語音辨識
-    • Silero VAD（MIT License）
+    • Silero VAD（MIT License）、FireRedVAD（Apache License 2.0，小紅書）— 判斷有沒有人在說話
     • OpenCC（Apache License 2.0）— 簡繁與台灣用語轉換字典
     • Google ML Kit Text Recognition — 離線文字辨識（內建）
     • PP-OCRv6（Apache License 2.0，百度 PaddlePaddle／PaddleOCR）— 離線文字辨識（另外下載）
@@ -271,7 +271,7 @@ private val LICENSES = """
     • Index-Translate、Qwen3.5、Qwen3-ASR（Apache License 2.0）
     • Gemma 4（Apache License 2.0）
     • TranslateGemma（Gemma Terms of Use）
-    • SakuraLLM GalTransl v4（CC BY-NC-SA 4.0：限非商業使用）
+    • SakuraLLM GalTransl v4、GalTransl 7B v3.7、Sakura 14B v2（CC BY-NC-SA 4.0：限非商業使用）
     • SenseVoice（FunASR Model License）
     • NVIDIA Parakeet TDT-CTC 0.6B ja（CC BY 4.0）
     • FireRedASR2、X-ASR、Cohere Transcribe（Apache License 2.0）

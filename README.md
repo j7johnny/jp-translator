@@ -110,9 +110,11 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | GalTransl v4 4B 🆕 | 2.63 GB | SakuraLLM 社群・2026-01 | 偏慢・1.8 秒（0.9～4.3） | 漫畫、遊戲專用，**只會日翻中**。10 句全對，口語台詞最自然。限非商業使用 |
 | Index-Translate 9B 🆕 | 5.38 GB | Bilibili Index 團隊・2026-09 | 慢・2.2 秒（1.1～4.6） | 只有菜名「味玉」翻成「味增蛋」；車站廣播翻得最道地 |
 | Hy-MT3 7B | 4.79 GB | 騰訊混元・2026-11 | 慢・3.0 秒（1.6～5.9） | 句意都對（菜名「チャーシュー」翻成「滷肉」），中翻日自然有禮；最慢 |
-| 自訂 GGUF | — | — | — | 從檔案匯入，可選提示格式（一般聊天／HY-MT／Hy-MT3 1.8B／TranslateGemma／PLaMo／Index-Translate／GalTransl） |
+| GalTransl 7B v3.7 🆕 | 3.96 GB | SakuraLLM 社群・2025-08 | 慢・約 2.3 秒（換算） | **只會日翻中**，比 4B 好一點點。限非商業使用 |
+| Sakura 14B v2.0 beta1 🆕 | 7.62 GB | SakuraLLM 社群・2026-12 | 慢・約 4.2 秒（換算） | **只會日翻中**，家族裡最通順，但最慢最燙。限非商業使用 |
+| 自訂 GGUF | — | — | — | 從檔案匯入，可選提示格式（一般聊天／HY-MT／Hy-MT3 1.8B／TranslateGemma／PLaMo／Index-Translate／GalTransl／Sakura v2） |
 
-大型模型（Gemma 4 E4B、Index-Translate 9B、Hy-MT3 7B）適合記憶體 12 GB 以上的手機。GalTransl 只會日文翻中文：選了它之後，中翻日會改用雲端，沒有雲端就會提示換模型。
+大型模型（Gemma 4 E4B、Index-Translate 9B、Hy-MT3 7B、GalTransl 7B）適合記憶體 12 GB 以上的手機，Sakura 14B 要 16 GB 以上。GalTransl、Sakura 只會日文翻中文：選了它之後，中翻日會改用雲端，沒有雲端就會提示換模型。
 
 **語音辨識（sherpa-onnx，int8）**
 
@@ -124,7 +126,7 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | Cohere Transcribe 🆕 | 2.69 GB | 中、日（要指定語言） | Cohere・2026-03 | 中等・1.3 秒 | 日文專有名詞都對，比 Whisper 快三成；不能自動判斷語言 |
 | ReazonSpeech k2 v2 | 161 MB | 日 | 日本 Reazon Holdings・2024-07 | 很快・0.2 秒 | 最快，專有名詞都對；沒有標點 |
 | Moonshine Base ja | 135 MB | 日 | Moonshine AI・2025-10 | 很快・0.3 秒 | 最小；「測ります」聽成「わかります」。限非商業使用 |
-| Parakeet 0.6B 日文 | 625 MB | 日 | NVIDIA・2024-05 | 快・0.4 秒 | 專有名詞都對、有標點，準確度接近 Whisper 而快四倍 |
+| Parakeet 0.6B 日文 | 625 MB | 日 | NVIDIA・2024-05 | 快・0.4 秒 | 專有名詞都對、有標點，比 Whisper 快四倍；有配樂、噪音時比 Whisper 準很多 |
 | X-ASR 中英 🆕 | 168 MB | 中（可夾英文） | X-ASR 專案（上海交大等）・2026-05 | 很快・0.2 秒 | 中英夾雜最漂亮、有標點；「開放時間」聽成「開飯時間」 |
 | FireRedASR2 精簡版 | 740 MB | 中 | 小紅書 FireRedTeam・2026-02 | 中等・1.7 秒 | 國語比 SenseVoice 準；夾雜的英文會拼錯 |
 | FireRedASR2 完整版 🆕 | 1.15 GB | 中 | 小紅書 FireRedTeam・2026-02 | 慢・3 秒 | **中文 4 段全對**（含英文），是中文最準的；沒有標點 |
@@ -152,15 +154,15 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 
 ### 建議組合與在哪裡算（CPU／NPU）🆕
 
-「設定 → 用途」最上面是**建議組合**，可以一鍵下載全部建議模型（約 3 GB）；每個用法的卡片也能單獨一鍵下載、改回建議。
+「設定 → 用途」最上面是**建議組合**，可以一鍵下載全部建議模型（約 3.7 GB）；每個用法的卡片也能單獨一鍵下載、改回建議。
 每張卡片寫出用什麼模型、什麼推論（llama.cpp、sherpa-onnx、ONNX Runtime…）、在哪個硬體上算。
 
 | 用法 | 翻譯 | 語音（CPU） | 文字辨識 |
 |---|---|---|---|
-| 對話 | Hy-MT3 1.8B・NPU | SenseVoice Small | — |
+| 對話 | Hy-MT3 1.8B・NPU | 日文 Parakeet、中文 SenseVoice | — |
 | 相機、螢幕翻譯 | Hy-MT3 1.8B・NPU | — | PP-OCRv6 漫畫版・NPU |
-| 即時字幕 | PLaMo 0.8B・NPU | SenseVoice Small | — |
-| 影片轉字幕 | Hy-MT3 1.8B・NPU | Whisper turbo | — |
+| 即時字幕 | PLaMo 0.8B・NPU | 日文 Parakeet、中文 SenseVoice | — |
+| 影片轉字幕 | Hy-MT3 1.8B・NPU | 日文 Parakeet、中文和自動判斷 Whisper turbo | — |
 
 **為什麼這樣分**（ROG Phone 9，App 內建的測速，Hy-MT3 1.8B 翻 8 句，不同時候量了六次）：
 
@@ -188,6 +190,7 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 - NPU 用的是 Qualcomm GenieX 內附的 llama.cpp（Hexagon 後端）；App 自己的 llama.cpp 改名成 `libp*.so` 才能和它放在同一個 APK。
   GenieX 初始化需要的函式庫不能刪，CI 用 `scripts/check-apk-libs.py` 檢查。
 - 完整的實測過程見 [docs/手機推論實測報告.md](docs/手機推論實測報告.md)。
+- 噪音下的辨識、kotoba-whisper、SakuraLLM 家族的比較見 [docs/抗噪與模型評估.md](docs/抗噪與模型評估.md)（電腦上測的）。
 
 ### 每種用法用哪個模型
 
@@ -199,7 +202,7 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | 相機 | 招牌菜單：句子短、一次很多塊 | Hy-MT3 1.8B → PLaMo 0.8B → PLaMo 2B | — | — | 漫畫版 → 官方版 → ML Kit |
 | 螢幕翻譯 | 漫畫、遊戲的口語台詞 | GalTransl v4 4B → Gemma 4 E4B → Hy-MT3 1.8B | — | — | 漫畫版 → 官方版 → ML Kit |
 | 即時字幕 | 跟著聲音，越快越好 | PLaMo 0.8B → Hy-MT3 1.8B → PLaMo 2B | Parakeet → ReazonSpeech → SenseVoice | SenseVoice → X-ASR → Qwen3-ASR | — |
-| 影片轉字幕 | 不趕時間，準確優先 | Gemma 4 E4B → Hy-MT3 7B → GalTransl v4 4B | Whisper turbo → Parakeet → Cohere | FireRedASR2 完整版 → Qwen3-ASR → FireRedASR2 精簡版 | — |
+| 影片轉字幕 | 不趕時間，準確優先 | Gemma 4 E4B → Hy-MT3 7B → GalTransl v4 4B | Parakeet → Whisper turbo → Cohere | FireRedASR2 完整版 → Qwen3-ASR → FireRedASR2 精簡版 | — |
 
 - GalTransl 只會日翻中：螢幕翻譯中文畫面（中翻日）時會自動換下一個會中翻日的模型。
 - 自己匯入的 GGUF 不會被自動挑到；匯入時會先指定給所有用途，可以在「設定 → 用途」改回自動。
@@ -237,7 +240,9 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 |---|---|
 | PLaMo 3 Translate 8B（5.3 GB） | 和 Index-Translate 9B 一樣慢，但車站廣播那句翻亂了（漏掉「3 番線」、字重複），「退稅」翻成「税金の控除」，反而不如 0.8B |
 | Gemma 4 E2B（3.3 GB） | 很快（一句約 0.6 秒），意思都對，但中文不夠自然（「お会計は別々で」→「請另外收帳」）；比它小的翻譯專用模型翻得更好 |
-| Sakura GalTransl 7B v3.7（4.3 GB） | 比 4B 慢（一句約 2.5 秒）而沒有比較好，車站廣播還漏了「3 番線」 |
+| kotoba-whisper v2.2 | 沒有比 Whisper turbo 準，也沒有比較快；有配樂時自己編的字更多 |
+| Sakura 8B v1.1 | 驗證用的版本，沒有比 7B 好，還把「逼你說」翻成「逼我說」 |
+| Sakura GalTransl 14B v3.8 | 和 Sakura 14B v2.0 beta1 差不多好，稍慢一點 |
 | 小米 MiLMMT-46 4B | 比 1.8B 大且慢，チャーシュー翻成「豬肉」 |
 | Qwen3.5 2B | 中翻日把「請不要加花生」翻成相反意思 |
 | Breeze-ASR-25（聯發科，台灣國語） | 辨識正確、直接輸出繁體，但 10 秒語音要 20 秒，太慢 |
@@ -353,8 +358,8 @@ APK 在 `app/build/outputs/apk/release/`。沒有 `keystore.properties` 時會�
 - 本地模型第一次載入需要幾秒；打開 App 的畫面、或開始螢幕翻譯／字幕時，會在背景預先載入（只是下拉快速設定面板不會載入）。如果上次是在載入或使用模型時閃退，下次開啟會先暫停預載，避免一開就又閃退。
 - **App 閃退時：** 重新打開會自動跳出「上次 App 意外關閉」的紀錄（也可以在 設定 → 當機紀錄 查看），按「複製」或「分享」傳給開發者。紀錄包含 Java 錯誤堆疊、原生程式當機的 tombstone 摘要、被系統關閉的原因（記憶體不足、ANR），以及當時正在載入或使用哪個模型。
 - ROG Phone 9 的預設值：翻譯 6 執行緒、同時翻 4 句、語音 4 執行緒。建議到 **設定 → 一般設定 → 測速** 實測一次（約 1～3 分鐘），再按「套用測出來的設定」。執行緒數、同時翻幾句只影響 CPU；最後一步會比較翻整頁時 CPU 和 NPU 哪個快，相機、螢幕用快一成以上的那個。開著 X 模式效能最好。
-- **影片轉字幕：** 字幕檔會存在影片旁邊；系統不允許時改存到「下載／旅日翻譯字幕」。處理中可以照常用手機的其他 App，但這個 App 的其他翻譯功能（相機、螢幕、即時字幕、對話、測速）會停用；要用時按「暫停」，之後從停下來的地方繼續。純音樂、歌曲的段落語音辨識可能會亂出字。電量低於 15% 且沒在充電會停下來；超過 5 分鐘沒有進展會當作卡住而自動停止；這兩種都可以按「繼續」接著做。
-  - 邊辨識邊翻：Whisper 在 CPU 上辨識，Hy-MT3 在 NPU 上同時翻已經辨識好的句子（翻譯只能用 CPU 時不同時做）。一次翻 8 句並加編號，編號對不上就退回一句一句翻。
+- **影片轉字幕：** 字幕檔會存在影片旁邊；系統不允許時改存到「下載／旅日翻譯字幕」。處理中可以照常用手機的其他 App，但這個 App 的其他翻譯功能（相機、螢幕、即時字幕、對話、測速）會停用；要用時按「暫停」，之後從停下來的地方繼續。判斷有沒有人說話用 FireRedVAD（內建，不能用時改用 Silero），有配樂、噪音時比較不會整句漏掉；純音樂、歌曲的段落還是可能會亂出字。電量低於 15% 且沒在充電會停下來；超過 5 分鐘沒有進展會當作卡住而自動停止；這兩種都可以按「繼續」接著做。
+  - 邊辨識邊翻：語音在 CPU 上辨識，Hy-MT3 在 NPU 上同時翻已經辨識好的句子（翻譯只能用 CPU 時不同時做）。一次翻 8 句，句數對不上就退回一句一句翻（Hy-MT3、GalTransl、Sakura 才會多句一起翻）。
   - 溫度：電池 38°C 開始放慢、41°C 做一半休息一半、44°C 停下來，降到 40°C 自動繼續（`HeatGovernor`）；停了 10 分鐘還降不下來，但已經低於 43°C，就用一半的速度繼續。
   - 點工作卡片可以看全部內容（翻好的、等待翻譯的），處理中也能往回拉。
 - 大型翻譯模型（Gemma 4 E4B、Index-Translate 9B、Hy-MT3 7B，檔案約 5 GB）需要 12 GB 以上記憶體的機型，載入也比較久。

@@ -47,6 +47,23 @@ object AsrTextFilter {
 
     /** 同一小段文字連續重複 4 次以上（辨識模型卡住時的典型輸出）。數字不算，免得把 10000 縮短。 */
     private val REPEATED = Regex("""([^\d０-９\s]{1,10}?)\1{3,}""")
+
+    /** 一整句話連續重複 3 次以上：Whisper 碰到音樂時會卡住（「○○さんの登場です！○○さんの登場です！…」）。 */
+    private val REPEATED_SENTENCE = Regex("""([^\d０-９\s][^\n]{5,39}?)\1{2,}""")
+
+    /** Whisper 對著音樂、雜音自己編出來的字：訓練資料裡影片字幕的製作說明，不會有人真的這樣說。 */
+    private val MADE_UP = Regex("""^[※【\[（(]?(この動画の字幕は.{0,20}作成されました|字幕.{0,8}(視聴者|Amara).{0,20}|bgm|music|setting roadside of life)[】\]）)]?$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * 影片結尾的客套話：Whisper 也很常自己編，但真的有人會說。
+     * 用聲音的長度分辨：說這句話大約要 1～5 秒，太短、太長的都是編的。
+     */
+    private val CLOSING = Regex(
+        """^(最後まで)?(ご|御)(視聴|清聴)(いただき|くださり|頂き)?(まして)?(誠に|本当に)?ありがとうござい(ました|ます)$|""" +
+            """^(高評価と|高評価)?チャンネル登録(を)?(よろしく)?(お願い(いた)?します)?$|""" +
+            """^((それ)?では)?また(次回の|次の)(動画|映像)でお会いしましょう$""",
+    )
+    private val PUNCTUATION = Regex("""[\s、。．，！？!?,.…・]+""")
     private val SPACES = Regex("""\s+""")
 
     /**
@@ -58,9 +75,13 @@ object AsrTextFilter {
         // （音楽）、[拍手] 這類聲音說明不是台詞
         t = BRACKETED.replace(t) { m -> if (m.groupValues[1].trim().lowercase() in NOISE_WORDS) " " else m.value }
         t = REPEATED.replace(t) { m -> m.groupValues[1].repeat(2) }
+        t = REPEATED_SENTENCE.replace(t) { m -> m.groupValues[1] }
         t = SPACES.replace(t, " ").trim()
         val letters = t.count { it.isLetterOrDigit() }
         if (letters == 0) return ""
+        val bare = PUNCTUATION.replace(t, "")
+        if (MADE_UP.matches(bare) || MADE_UP.matches(t)) return ""
+        if (durationMs > 0 && durationMs !in 1000L..5000L && CLOSING.matches(bare)) return ""
         // 一秒鐘講不了 30 個字：短短的聲音卻冒出一大串文字，多半是模型自己編的
         if (durationMs > 0 && letters > 12 + durationMs * 30 / 1000) return ""
         return t

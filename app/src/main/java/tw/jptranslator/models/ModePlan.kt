@@ -50,8 +50,10 @@ object ModePlan {
      * - 即時字幕：聲音不等人，最快的 PLaMo 0.8B 優先。
      * - 影片轉字幕：不趕時間，用翻得最好的（Gemma 4 E4B、Hy-MT3 7B）。
      *
+     * Sakura 7B、14B 都排最後：又慢又燙，要自己指定才會用。
+     *
      * 語音：
-     * - 日文：Parakeet 又快又有標點；影片轉字幕用最準的 Whisper turbo。
+     * - 日文：Parakeet 又快又有標點，有配樂、噪音時也最準（影片轉字幕也一樣）。
      * - 中文：平常用 SenseVoice／X-ASR（快）；影片轉字幕用最準的 FireRedASR2 完整版、Qwen3-ASR。
      *
      * 不用下載的語音辨識（手機內建、ML Kit）排在最後：都沒下載語音模型時還是能用。
@@ -64,27 +66,32 @@ object ModePlan {
             UseCase.CONVERSATION -> listOf(
                 "hy-mt3-1.8b", "gemma-4-e4b", "plamo-3-translate-2b", "plamo-3-translate-0.8b", "index-translate-2b",
                 "translategemma-4b", "hy-mt3-7b", "index-translate-9b", "qwen3.5-4b", "galtransl-v4-4b",
+                "galtransl-7b-v3.7", "sakura-14b-v2",
             )
             UseCase.CAMERA -> listOf(
                 "hy-mt3-1.8b", "plamo-3-translate-0.8b", "plamo-3-translate-2b", "index-translate-2b", "gemma-4-e4b",
                 "translategemma-4b", "qwen3.5-4b", "hy-mt3-7b", "index-translate-9b", "galtransl-v4-4b",
+                "galtransl-7b-v3.7", "sakura-14b-v2",
             )
             UseCase.SCREEN -> listOf(
                 "galtransl-v4-4b", "gemma-4-e4b", "hy-mt3-1.8b", "plamo-3-translate-2b", "index-translate-2b",
                 "plamo-3-translate-0.8b", "translategemma-4b", "qwen3.5-4b", "index-translate-9b", "hy-mt3-7b",
+                "galtransl-7b-v3.7", "sakura-14b-v2",
             )
             UseCase.LIVE_SUBTITLE -> listOf(
                 "plamo-3-translate-0.8b", "hy-mt3-1.8b", "plamo-3-translate-2b", "index-translate-2b", "gemma-4-e4b",
                 "translategemma-4b", "qwen3.5-4b", "galtransl-v4-4b", "index-translate-9b", "hy-mt3-7b",
+                "galtransl-7b-v3.7", "sakura-14b-v2",
             )
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "gemma-4-e4b", "hy-mt3-7b", "galtransl-v4-4b", "index-translate-9b", "hy-mt3-1.8b",
                 "plamo-3-translate-2b", "translategemma-4b", "index-translate-2b", "qwen3.5-4b", "plamo-3-translate-0.8b",
+                "galtransl-7b-v3.7", "sakura-14b-v2",
             )
         }
         ModelSlot.ASR_JA -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
-                "whisper-large-v3-turbo", "parakeet-tdt-ctc-0.6b-ja", "cohere-transcribe", "reazonspeech-k2-v2",
+                "parakeet-tdt-ctc-0.6b-ja", "whisper-large-v3-turbo", "cohere-transcribe", "reazonspeech-k2-v2",
                 "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja",
                 ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )

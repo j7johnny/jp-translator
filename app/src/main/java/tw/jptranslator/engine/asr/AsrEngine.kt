@@ -323,6 +323,10 @@ class AsrEngine(
                 if (spec.asrArch == AsrArch.QWEN3_ASR && lang != null) {
                     stream.setOption("language", if (lang == Lang.JA) "Japanese" else "Chinese")
                 }
+                if (spec.asrArch == AsrArch.WHISPER) {
+                    // 預設一秒最多輸出 6 個符號：日文講得快一點，句子後半就會被切掉
+                    stream.setOption("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND)
+                }
                 if (spec.asrArch == AsrArch.COHERE_TRANSCRIBE) {
                     // 沒有指定語言時（不該發生：modelFor(null) 不會選它）用這個模型的第一個語言
                     stream.setOption("language", (lang ?: spec.languages.first()).code)
@@ -495,6 +499,7 @@ class AsrEngine(
 
         /** 最多同時留幾個辨識器（各種用法的日文、中文模型可能都不一樣）。 */
         private const val MAX_LOADED = 3
+        private const val WHISPER_TOKENS_PER_SECOND = "15"
 
         /** 加起來最大多少（照模型檔的大小算）；一個自己就超過時還是可以載入，只是會先把其他的卸掉。 */
         private const val MAX_LOADED_BYTES = 3L * 1024 * 1024 * 1024

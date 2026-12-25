@@ -252,6 +252,24 @@ class VideoSubtitleTest {
         assertEquals("ご視聴ありがとうございました", AsrTextFilter.clean("ご視聴ありがとうございました", durationMs = 1500))
     }
 
+    @Test
+    fun madeUpWhisperTextIsDropped() {
+        assertEquals("アーダウォーさんの登場です!", AsrTextFilter.clean("アーダウォーさんの登場です!".repeat(8)))
+        assertEquals("短い掛け声は 2 回", "もう一回！もう一回！", AsrTextFilter.clean("もう一回！もう一回！"))
+        assertEquals("", AsrTextFilter.clean("BGM", 3000))
+        assertEquals("", AsrTextFilter.clean("※この動画の字幕は視聴者によって作成されました。", 3000))
+        // 客套話：長度合理就當成真的有人說
+        val thanks = "ご視聴ありがとうございました。"
+        assertEquals("", AsrTextFilter.clean(thanks, 600))
+        assertEquals("", AsrTextFilter.clean(thanks, 9000))
+        assertEquals(thanks, AsrTextFilter.clean(thanks, 2000))
+        assertEquals("", AsrTextFilter.clean("チャンネル登録お願いいたします", 9000))
+        // 整句才算，夾在別的話裡的不動
+        val real = "ご視聴ありがとうございました、次は天気です"
+        assertEquals(real, AsrTextFilter.clean(real, 9000))
+        assertEquals("BGMが大きい", AsrTextFilter.clean("BGMが大きい", 2000))
+    }
+
     // ── 取樣率轉換 ──────────────────────────────────────────────
 
     private fun sine(freq: Double, rate: Int, samples: Int, amplitude: Double = 0.5) =

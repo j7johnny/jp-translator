@@ -106,7 +106,7 @@ class ModePlanTest {
         val asr = setOf("sensevoice", "parakeet-tdt-ctc-0.6b-ja", "whisper-large-v3-turbo", "fire-red-asr2-aed")
         assertEquals("parakeet-tdt-ctc-0.6b-ja", pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, asr).spec?.id)
         assertEquals("sensevoice", pick(UseCase.CONVERSATION, ModelSlot.ASR_ZH, asr).spec?.id)
-        assertEquals("whisper-large-v3-turbo", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_JA, asr).spec?.id)
+        assertEquals("parakeet-tdt-ctc-0.6b-ja", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_JA, asr).spec?.id)
         assertEquals("fire-red-asr2-aed", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_ZH, asr).spec?.id)
         // 中文模型不會被挑去辨識日文
         assertEquals("sensevoice", pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, setOf("sensevoice", "fire-red-asr2-aed")).spec?.id)

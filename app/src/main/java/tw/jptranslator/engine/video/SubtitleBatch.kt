@@ -66,6 +66,17 @@ object SubtitleBatch {
             if (m.groupValues[1].toInt() != out.size + 1 || out.size == sources.size) return null
             out += m.groupValues[2]
         }
+        return checked(out, sources)
+    }
+
+    /** 不用編號、一行對一行的模型（GalTransl 的訓練格式就是這樣）用的。 */
+    fun plain(lines: List<String>): String = lines.joinToString("\n") { it.replace('\n', ' ').trim() }
+
+    /** [plain] 的輸出拆成 [sources].size 句；行數對不上、照抄日文原文都回傳 null。 */
+    fun parsePlain(raw: String, sources: List<String>): List<String>? =
+        checked(raw.lines().map { it.trim() }.filter { it.isNotEmpty() }, sources)
+
+    private fun checked(out: List<String>, sources: List<String>): List<String>? {
         if (out.size != sources.size) return null
         if (out.indices.any { KANA.containsMatchIn(out[it]) && out[it].trim() == sources[it].trim() }) return null
         return out
@@ -73,4 +84,7 @@ object SubtitleBatch {
 
     /** 已經寫到第 [count] 句之後還在寫：可以停了。 */
     fun overrun(partial: String, count: Int): Boolean = partial.contains("\n${count + 1}.")
+
+    /** [plain] 用的：已經多寫了一行。 */
+    fun overrunPlain(partial: String, count: Int): Boolean = partial.lineSequence().count { it.isNotBlank() } > count
 }

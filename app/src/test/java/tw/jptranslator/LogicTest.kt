@@ -111,12 +111,29 @@ class LogicTest {
         assertTrue(p.endsWith("ありがとう<|im_end|>\n<|im_start|>assistant\n"))
 
         assertEquals(Lang.JA, PromptStyle.GALTRANSL.onlyFrom)
-        assertTrue(PromptStyle.entries.filter { it != PromptStyle.GALTRANSL }.all { it.onlyFrom == null })
+        assertTrue(PromptStyle.entries.filter { it != PromptStyle.GALTRANSL && it != PromptStyle.SAKURA }.all { it.onlyFrom == null })
         assertEquals(PromptStyle.GALTRANSL, ModelCatalog.guessPromptStyle("Galtransl-v4-4B-2601-Q5_K_S.gguf"))
         val gal = ModelCatalog.llm.first { it.id == "galtransl-v4-4b" }
         assertEquals("只會日本語 → 中文", gal.languagesLabel)
         assertEquals("日本語、中文", ModelCatalog.llm.first { it.id == "hy-mt3-1.8b" }.languagesLabel)
         assertEquals("GalTransl v4 4B", gal.shortName)
+    }
+
+    /** Sakura v2：沒有 system，前文做成一來一往的對話。 */
+    @Test
+    fun sakuraPrompt() {
+        val ask = "将下面的日文文本翻译成中文："
+        val tail = "<|im_end|>\n<|im_start|>assistant\n"
+        assertEquals("<|im_start|>user\n${ask}ありがとう$tail", Prompts.sakura("ありがとう", emptyList()))
+        val ctx = listOf(ContextLine(Lang.JA, "おはよう", "早安"), ContextLine(Lang.ZH, "你好", "こんにちは"), ContextLine(Lang.JA, "元気？", "你好嗎？"))
+        assertEquals(
+            "<|im_start|>user\n${ask}おはよう\n元気？<|im_end|>\n<|im_start|>assistant\n早安\n你好嗎？<|im_end|>\n<|im_start|>user\n${ask}ありがとう$tail",
+            Prompts.sakura("ありがとう", ctx),
+        )
+        assertTrue(Prompts.sakura("リムル", emptyList(), listOf(tw.jptranslator.core.Term("リムル", "利姆路", "主角"))).contains("リムル->利姆路 #主角\n将下面的日文文本根据对应关系和备注翻译成中文：リムル"))
+        assertEquals(PromptStyle.SAKURA, ModelCatalog.guessPromptStyle("sakura-14b-qwen3-v2.0beta1-iq4xs.gguf"))
+        assertEquals(PromptStyle.GALTRANSL, ModelCatalog.guessPromptStyle("Sakura-Galtransl-7B-v3.7-IQ4_XS.gguf"))
+        assertEquals(Lang.JA, PromptStyle.SAKURA.onlyFrom)
     }
 
     /** 每個內建模型的說明都是同樣的三段：誰什麼時候發布、速度（等級・實測數字）、綜合說明。 */
@@ -188,7 +205,7 @@ class LogicTest {
             order(ModelKind.ASR).take(7),
         )
         // 只會一個方向的模型最後才用；自己匯入的模型排在內建的後面
-        assertEquals("galtransl-v4-4b", order(ModelKind.LLM).last())
+        assertEquals(listOf("galtransl-v4-4b", "galtransl-7b-v3.7", "sakura-14b-v2"), order(ModelKind.LLM).takeLast(3))
         assertEquals(Int.MAX_VALUE, ModelCatalog.fallbackRank("custom-1234"))
     }
 
