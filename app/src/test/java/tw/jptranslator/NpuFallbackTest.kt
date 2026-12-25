@@ -15,7 +15,9 @@ import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.llm.NpuLlmBackend
 import tw.jptranslator.engine.llm.RoutingLlmBackend
+import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.translate.BenchRow
+import tw.jptranslator.engine.translate.BenchState
 import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.PageCompare
 import tw.jptranslator.models.Sampling
@@ -101,21 +103,32 @@ class NpuFallbackTest {
     @Test
     fun pageComparisonPicksTheClearlyFasterOne() {
         fun page(cpuMs: Long, npuMs: Long, error: String? = null) = PageCompare(8, 6, 4, cpuMs, 0, npuMs, 0, error)
-        // 差不多：照建議（NPU）
-        assertEquals(LlmDevice.NPU, page(2000, 2100).winner)
-        assertEquals(LlmDevice.CPU, page(2000, 3000).winner)
-        assertEquals(LlmDevice.NPU, page(2000, 1500).winner)
+        // 差不多：照建議（相機、螢幕是 CPU）
+        assertEquals(LlmDevice.CPU, page(2000, 1900).winner)
+        // 手機實測的兩種情況：平常 CPU 快、很熱時 NPU 快
+        assertEquals(LlmDevice.CPU, page(2900, 3500).winner)
+        assertEquals(LlmDevice.NPU, page(4500, 3600).winner)
         assertNull(page(2000, 1500, "壞了").winner)
 
-        val best = BenchRow(6, 8)
-        val toCpu = Benchmark.applied(Settings(), best, LlmDevice.CPU)
-        assertEquals(8, toCpu.llmParallel)
-        assertEquals(LlmDevice.CPU, toCpu.pinnedDevice(UseCase.SCREEN))
-        assertEquals(LlmDevice.CPU, toCpu.pinnedDevice(UseCase.CAMERA))
-        assertNull(toCpu.pinnedDevice(UseCase.CONVERSATION))
-        // 再測一次改成 NPU 比較好：回到建議組合（不留指定）
-        assertTrue(Benchmark.applied(toCpu, best, LlmDevice.NPU).modeDevices.isEmpty())
+        val best = BenchRow(6, 4)
+        val toNpu = Benchmark.applied(Settings(llmParallel = 8), best, LlmDevice.NPU)
+        assertEquals(4, toNpu.llmParallel)
+        assertEquals(LlmDevice.NPU, toNpu.pinnedDevice(UseCase.SCREEN))
+        assertEquals(LlmDevice.NPU, toNpu.pinnedDevice(UseCase.CAMERA))
+        assertNull(toNpu.pinnedDevice(UseCase.CONVERSATION))
+        // 再測一次改成 CPU 比較好：回到建議組合（不留指定）
+        assertTrue(Benchmark.applied(toNpu, best, LlmDevice.CPU).modeDevices.isEmpty())
         // 沒有比較到 NPU：不動
-        assertEquals(toCpu.modeDevices, Benchmark.applied(toCpu, best, null).modeDevices)
+        assertEquals(toNpu.modeDevices, Benchmark.applied(toNpu, best, null).modeDevices)
+    }
+
+    @Test
+    fun nearlyEqualSpeedsPreferFewerSentencesAtOnce() {
+        // 2026-12-25 手機測速的實際數字：36.5 和 36.9 tok/s 差不到 5%，選同時 4 句的（第一句早出來）
+        fun row(parallel: Int, speed: Double) = BenchRow(6, parallel, LlmPerf(145, (speed * 10).toInt(), 0, 10_000, 1, parallel, 8))
+        assertEquals(4, BenchState(rows = listOf(row(1, 23.3), row(4, 36.5), row(8, 36.9))).best?.parallel)
+        // 明顯比較快才選同時 8 句
+        assertEquals(8, BenchState(rows = listOf(row(1, 23.3), row(4, 30.0), row(8, 36.9))).best?.parallel)
+        assertNull(BenchState().best)
     }
 }

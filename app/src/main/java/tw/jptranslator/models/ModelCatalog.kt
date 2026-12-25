@@ -75,6 +75,8 @@ data class ModelSpec(
     val livePreview: Boolean = true,
     /** 使用者自己匯入的 GGUF */
     val custom: Boolean = false,
+    /** 停用了：不會被用到、也不能再下載；已經下載的在模型頁還看得到，可以刪掉釋放空間。 */
+    val retired: Boolean = false,
 ) {
     val totalBytes: Long get() = files.sumOf { it.size }
 
@@ -155,13 +157,10 @@ object ModelCatalog {
             publisher = "中國 阿里巴巴 FunAudioLLM",
             released = "2024 年 7 月",
             speed = "很快・10 秒語音約 0.13 秒（ROG Phone 9 實機，NPU）",
-            description = "和上面的 SenseVoice 是同一個模型，改成能在 Snapdragon 的 NPU、GPU 上跑的版本" +
-                "（LayerNorm 改寫、輸入固定 15 秒；探測時 NPU 辨識結果和 CPU 每一幀都相同）。" +
-                "一般不建議：實測和翻譯一起放 NPU 會互搶，翻譯慢四倍，所以用它的時候翻譯會自動改用 CPU；" +
-                "一般版在 CPU 上 10 秒語音也只要約 0.3 秒。" +
-                "第一次用 NPU 要在手機上編譯約 2 分鐘（只有第一次）。檔案是未量化的原始精度，比較大。" +
-                "在哪裡算可以在「設定 → SenseVoice NPU 版的執行位置」選。",
+            description = "已停用，不會再用到，可以刪除來釋放空間。實測和 NPU 翻譯在同一個 App 裡會互搶：" +
+                "一次讓翻譯慢四倍，另一次它自己執行失敗。請用一般版的 SenseVoice，在 CPU 上 10 秒語音約 0.3 秒，結果相同。",
             asrArch = AsrArch.SENSE_VOICE_ACCEL,
+            retired = true,
             files = listOf(
                 ModelFile(
                     "sensevoice-npu-15s.onnx",

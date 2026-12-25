@@ -34,7 +34,7 @@ class ModePlanTest {
         for (u in UseCase.entries) {
             for (slot in ModePlan.slots(u)) {
                 val order = ModePlan.preference(u, slot)
-                val fits = all.filter { it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) }.map { it.id }
+                val fits = all.filter { !it.retired && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) }.map { it.id }
                 assertEquals("$u $slot 的順序要剛好包含所有適用的模型", fits.toSet(), order.toSet())
                 assertEquals("$u $slot 沒有重複", order.size, order.toSet().size)
             }
@@ -161,8 +161,10 @@ class ModePlanTest {
             assertTrue("$u $slot", id != null && ModelCatalog.builtIn.any { it.id == id })
             // 一鍵下載全部之後，每種用法自動用的就是建議的那個
             assertEquals("$u $slot", id, pick(u, slot, tw.jptranslator.models.Recommended.allIds().toSet()).spec?.id)
-            // 翻譯放 NPU，語音就不要也建議 NPU 版（兩個互搶，實測翻譯慢四倍）
-            assertTrue(id != ModelCatalog.ASR_SENSE_VOICE_NPU)
+            // 停用的模型就算下載了、指定了也不會被用到
+            val retired = ModelCatalog.builtIn.filter { it.retired }.map { it.id }.toSet()
+            assertTrue(retired.isNotEmpty() && id !in retired)
+            for (r in retired) assertTrue(pick(u, slot, retired, pinned = r).spec?.id !in retired)
         }
         // 建議的翻譯模型都在手機的 NPU 上實測過
         for (u in UseCase.entries) {

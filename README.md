@@ -128,7 +128,6 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | X-ASR 中英 🆕 | 168 MB | 中（可夾英文） | X-ASR 專案（上海交大等）・2026-05 | 很快・0.2 秒 | 中英夾雜最漂亮、有標點；「開放時間」聽成「開飯時間」 |
 | FireRedASR2 精簡版 | 740 MB | 中 | 小紅書 FireRedTeam・2026-02 | 中等・1.7 秒 | 國語比 SenseVoice 準；夾雜的英文會拼錯 |
 | FireRedASR2 完整版 🆕 | 1.15 GB | 中 | 小紅書 FireRedTeam・2026-02 | 慢・3 秒 | **中文 4 段全對**（含英文），是中文最準的；沒有標點 |
-| SenseVoice Small NPU 版 🆕 | 894 MB | 中、日（自動判斷） | 阿里巴巴 FunAudioLLM・2024-07 | 很快・0.13 秒（ROG Phone 9 實機，NPU） | 同一個模型改成能在 NPU／GPU 跑（LayerNorm 改寫、輸入固定 15 秒，`models-npu/`）；第一次在 NPU 上編譯約 2 分鐘。**一般不建議**：用它時翻譯要改用 CPU。「設定 → SenseVoice NPU 版的執行位置」選自動／NPU／GPU／CPU |
 | 手機內建語音辨識 🆕 | 不用下載 | 中、日（要指定） | Google（Android System Intelligence） | 中等・約 1.5 秒（ROG Phone 9 實機） | 系統的離線辨識，把錄音直接交給它（不讀畫面）；7.2 秒日文錯一個字。第一次用某語言時手機自己下載語言包 |
 | Google ML Kit 語音辨識 🆕 | 不用下載 | 中、日（要指定） | Google ML Kit・2026-01 | 中等・約 1.6 秒（ROG Phone 9 實機） | Google Play 服務的裝置上辨識，有標點；第一次用要下載語言模型 |
 
@@ -156,23 +155,25 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 「設定 → 用途」最上面是**建議組合**，可以一鍵下載全部建議模型（約 3 GB）；每個用法的卡片也能單獨一鍵下載、改回建議。
 每張卡片寫出用什麼模型、什麼推論（llama.cpp、sherpa-onnx、ONNX Runtime…）、在哪個硬體上算。
 
-| 用法 | 翻譯（NPU） | 語音（CPU） | 文字辨識（CPU） |
+| 用法 | 翻譯 | 語音（CPU） | 文字辨識（CPU） |
 |---|---|---|---|
-| 對話 | Hy-MT3 1.8B | SenseVoice Small | — |
-| 相機、螢幕翻譯 | Hy-MT3 1.8B | — | PP-OCRv6 漫畫版 |
-| 即時字幕 | PLaMo 0.8B | SenseVoice Small | — |
-| 影片轉字幕 | Hy-MT3 1.8B | Whisper turbo | — |
+| 對話 | Hy-MT3 1.8B・NPU | SenseVoice Small | — |
+| 相機、螢幕翻譯 | Hy-MT3 1.8B・CPU（同時 4 句） | — | PP-OCRv6 漫畫版 |
+| 即時字幕 | PLaMo 0.8B・NPU | SenseVoice Small | — |
+| 影片轉字幕 | Hy-MT3 1.8B・NPU | Whisper turbo | — |
 
-**為什麼翻譯放 NPU、語音放 CPU**（ROG Phone 9，App 內建的測速，Hy-MT3 1.8B 翻整頁 8 句）：
+**為什麼這樣分**（ROG Phone 9，App 內建的測速，Hy-MT3 1.8B 翻 8 句，不同時候量了四次）：
 
-| | 整頁 | 第一句 |
-|---|---|---|
-| NPU（一次 1 句） | **3.6 秒** | **1.0 秒** |
-| CPU（6 執行緒、同時 4 句） | 4.5 秒 | 1.6 秒 |
-| NPU，語音也載入 NPU（SenseVoice NPU 版） | 15.4 秒 | — |
+| 第幾次 | CPU 同時 4 句 | CPU 一次 1 句 | NPU 一次 1 句 |
+|---|---|---|---|
+| 1 | 3.1 秒 | 5.0 秒 | —（當時的測試版 NPU 沒有啟動） |
+| 2（手機狀態較差） | 4.5 秒 | 7.2 秒 | 3.6 秒 |
+| 3 | 2.9 秒 | 4.8 秒 | 3.5 秒 |
+| 4 | 2.9 秒 | 4.6 秒 | 3.5 秒 |
 
-- 翻譯和語音**不能同時放 NPU**：會互搶，翻譯慢四倍。指定用 SenseVoice NPU 版時，翻譯會自動改用 CPU。
-- CPU 的速度受手機溫度、效能模式影響很大（同樣的測試在 3.1～4.6 秒之間），所以 NPU 快多少只能當參考。
+- **一句一句來的（對話、字幕）用 NPU**：每次都比 CPU 一句一句翻快約四分之一以上，而且很穩定。
+- **整頁很多句的（相機、螢幕）用 CPU**：平常同時翻 4 句比 NPU 快一點；手機很熱時相反。可以自己跑一次測速再套用。
+- 語音不放 NPU：SenseVoice NPU 版和 NPU 翻譯會互搶（一次讓翻譯從 3.6 秒變 15.4 秒，一次自己執行失敗），1.8.1 停用。
 - 只有在手機 NPU 上實測過的模型（Hy-MT3 1.8B、PLaMo 0.8B／2B、Index-Translate 2B）預設用 NPU；其他的和自己匯入的用 CPU，可以自己指定 NPU 試試。
 - NPU 載入失敗、或翻到一半失敗時，那一句馬上用 CPU 重翻，這次開 App 之後都用 CPU（指定 NPU 的除外）；上次在 NPU 上被關掉的話，這次先用 CPU。
 - NPU 用的是 Qualcomm GenieX 內附的 llama.cpp（Hexagon 後端）；App 自己的 llama.cpp 改名成 `libp*.so` 才能和它放在同一個 APK。

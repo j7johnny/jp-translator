@@ -15,10 +15,13 @@ enum class Hardware(val label: String) {
 /**
  * 每一種用法的建議組合（模型＋在哪裡算）：「一鍵下載」下載的就是這些。依 ROG Phone 9 實測（docs/手機推論實測報告.md）：
  *
- * - 翻譯放 NPU：Hy-MT3 1.8B 整頁 8 句 3.6 秒、第一句 1.0 秒；CPU（同時翻 4 句）4.5 秒、1.6 秒（App 內建的測速，輪流各跑兩次）。
- *   相機、螢幕、對話、字幕共用記憶體裡的同一份，換頁不用重新載入，文字辨識也不用和翻譯搶 CPU。
- * - 語音放 CPU（SenseVoice 一般版）：**翻譯和語音不能同時放 NPU**。SenseVoice NPU 版一起載入後，
- *   同樣 8 句的翻譯從 3.6 秒變成 15.4 秒；語音自己只從 0.28 秒快到 0.13 秒（10 秒語音），划不來。
+ * App 內建的測速（Hy-MT3 1.8B，8 句，不同時候量了四次）：NPU 一直是 3.5～3.6 秒；CPU 看手機的溫度和狀態，
+ * 同時翻 4 句是 2.9～4.5 秒，一句一句翻是 4.6～7.2 秒。所以：
+ *
+ * - 一句一句來的（對話、字幕）：翻譯放 NPU，比 CPU 快約四分之一以上。
+ * - 整頁很多句的（相機、螢幕）：翻譯放 CPU 同時翻 4 句，平常比 NPU 快一點（2.9 對 3.5 秒），第一句一樣快。
+ *   手機很熱時 NPU 反而比較快，但差別都在一秒上下。
+ * - 語音放 CPU（SenseVoice）：NPU 版的 SenseVoice 和 NPU 翻譯會互搶，已停用。
  * - 即時字幕：最快的 PLaMo 0.8B。影片轉字幕：不趕時間，語音用 Whisper turbo（日文六段全對）。
  *
  * 一鍵下載全部約 3 GB（Hy-MT3 1.8B、PLaMo 0.8B、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
@@ -41,15 +44,17 @@ object Recommended {
         }
     }
 
-    /** [useCase] 的翻譯模型建議在哪裡算：都用 NPU（沒實測過的模型、語音也用 NPU 時例外，見 AppGraph.llmDevice）。 */
-    @Suppress("UNUSED_PARAMETER")
-    fun llmDevice(useCase: UseCase): LlmDevice = LlmDevice.NPU
+    /** [useCase] 的翻譯模型建議在哪裡算：整頁很多句的用 CPU 同時翻，一句一句來的用 NPU（沒實測過的模型例外，見 AppGraph.llmDevice）。 */
+    fun llmDevice(useCase: UseCase): LlmDevice = when (useCase) {
+        UseCase.CAMERA, UseCase.SCREEN -> LlmDevice.CPU
+        else -> LlmDevice.NPU
+    }
 
     /** 為什麼這樣搭（顯示在用途卡片上）。 */
     fun why(useCase: UseCase): String = when (useCase) {
-        UseCase.CONVERSATION -> "翻譯放 NPU，語音放 CPU：兩個都放 NPU 會互搶，翻譯反而慢好幾倍"
-        UseCase.CAMERA -> "翻譯放 NPU，整頁比 CPU 快約兩成、第一句也比較早出來；漫畫版文字辨識直排橫排都準"
-        UseCase.SCREEN -> "翻譯放 NPU，整頁比 CPU 快約兩成；漫畫版文字辨識讀得到直排對話框和手寫字"
+        UseCase.CONVERSATION -> "一次一句：翻譯放 NPU 比較快，語音放 CPU，互不搶運算"
+        UseCase.CAMERA -> "一次很多塊字：翻譯用 CPU 同時翻好幾句；漫畫版文字辨識直排橫排都準"
+        UseCase.SCREEN -> "整頁很多句：翻譯用 CPU 同時翻好幾句；漫畫版文字辨識讀得到直排對話框和手寫字"
         UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU，語音放 CPU"
         UseCase.VIDEO_SUBTITLE -> "不趕時間、準確優先：語音用 Whisper turbo（日文最準），翻譯放 NPU"
     }
@@ -80,7 +85,7 @@ object ModelFacts {
         "index-translate-9b" to "高品質，車站廣播最道地；慢、檔案大",
         "hy-mt3-7b" to "高品質、中翻日自然有禮；最慢",
         "sensevoice" to "中日自動判斷、有標點；偶爾聽錯專有名詞",
-        ModelCatalog.ASR_SENSE_VOICE_NPU to "語音比較快，但翻譯要改用 CPU（兩個都放 NPU 會互搶）；第一次要編譯約 2 分鐘",
+        ModelCatalog.ASR_SENSE_VOICE_NPU to "已停用：會和 NPU 翻譯互搶",
         "qwen3-asr-0.6b" to "中文最準（含中英夾雜）；日文較弱",
         "whisper-large-v3-turbo" to "日文最準（連短句也不漏）；慢、耗電，沒有即時預覽",
         "cohere-transcribe" to "日文專有名詞準；不會自動判斷語言，檔案最大",
