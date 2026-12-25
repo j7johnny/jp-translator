@@ -35,7 +35,7 @@ jobs:
         run: |
           ./gradlew --no-daemon :app:testDebugUnitTest -PvisualCheck -PbetaApp=true \
             --tests '*VisualCheckTest.settingsUses*' --tests '*VisualCheckTest.engineSheet*' --tests '*VisualCheckTest.settingsModels*' \
-            --tests '*VisualCheckTest.settingsSpeech*' --tests '*VisualCheckTest.settingsGeneral*' --tests '*VisualCheckTest.speedTest*'
+            --tests '*VisualCheckTest.settingsSpeech*' --tests '*VisualCheckTest.settingsGeneral*' --tests '*VisualCheckTest.speedTest*' --tests '*VisualCheckTest.settingsExperiments*'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

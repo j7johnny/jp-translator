@@ -305,6 +305,31 @@ class VisualCheckTest(private val dark: Boolean) {
         }
     }
 
+    /** 設定裡的「實驗」：一項有結果、一項正在跑（假的）。 */
+    @Test
+    fun settingsExperiments() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val ex = g.experiments
+        @Suppress("UNCHECKED_CAST")
+        val flow = ex.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            .get(ex) as MutableStateFlow<tw.jptranslator.engine.experiment.ExperimentState>
+        val old = flow.value
+        val busy = tw.jptranslator.engine.experiment.Experiment.BUSY
+        flow.value = tw.jptranslator.engine.experiment.ExperimentState(
+            tw.jptranslator.engine.experiment.Experiment.PERF_HINT, "第 3／16 組：開",
+            mapOf(busy to "旅日翻譯 1.9.0-beta1 實驗：${busy.title}\n12-25 12:00，開始時 電池 33.0°C\n── 手機同時在忙（3 條執行緒）──\nCPU：整頁 4.4 秒，第一句 1.5 秒，別的事慢了 38%\nNPU（睡著等，預設）：整頁 3.7 秒，第一句 1.0 秒，別的事慢了 2%\n（完成）"),
+        )
+        try {
+            shot("5-settings-experiments") {
+                androidx.compose.foundation.layout.Column(
+                    Modifier.fillMaxSize().pageGround().verticalScroll(rememberScrollState()).padding(16.dp),
+                ) { tw.jptranslator.ui.settings.ExperimentSection() }
+            }
+        } finally {
+            flow.value = old
+        }
+    }
+
     @Test
     fun subtitlesIdle() {
         fakeModels("hy-mt3-1.8b", "sensevoice")
