@@ -62,13 +62,18 @@ data class BenchState(
     /** 正在比較 CPU 和 NPU（最後一步）。 */
     val comparing: Boolean = false,
     val page: PageCompare? = null,
-    /** 「SenseVoice NPU 版」實測的結果，和它一起載入之後翻譯還能不能在 NPU 上跑（只在有 NPU 的版本）。 */
-    val asrCheck: String? = null,
-    val together: String? = null,
     /** NPU 有失敗時的系統記錄（只放進複製的報告）。 */
     val log: String = "",
 ) {
-    val best: BenchRow? get() = rows.filter { it.perf != null }.maxByOrNull { it.speed }
+    /**
+     * 建議的組合：最快的；差不到 5% 時選同時翻比較少句的——整頁一樣快，但第一句早出來
+     * （手機實測：同時 4 句第一句 1.0 秒，同時 8 句 1.8 秒）。
+     */
+    val best: BenchRow? get() {
+        val ok = rows.filter { it.perf != null }
+        val top = ok.maxOfOrNull { it.speed } ?: return null
+        return ok.filter { it.speed >= top * 0.95 }.minWithOrNull(compareBy({ it.parallel }, { -it.speed }))
+    }
 
     /** 一句一句翻（同時 1 句）裡最快的，用來算「快了幾倍」。 */
     val bestSingle: BenchRow? get() = rows.filter { it.perf != null && it.parallel == 1 }.maxByOrNull { it.speed }
@@ -89,7 +94,7 @@ data class BenchState(
                 )
             }
         }
-        best?.let { appendLine("最快：執行緒 ${it.threads}・同時 ${it.parallel} 句") }
+        best?.let { appendLine("建議：執行緒 ${it.threads}・同時 ${it.parallel} 句") }
         page?.let { p ->
             appendLine("整頁 ${p.sentences} 句（相機、螢幕翻譯）：")
             if (p.error != null) {
@@ -100,8 +105,6 @@ data class BenchState(
                 appendLine("相機、螢幕建議用：${p.winner?.label}")
             }
         }
-        asrCheck?.let { appendLine("SenseVoice NPU 版：$it") }
-        together?.let { appendLine("翻譯和語音都載入後：$it") }
         if (log.isNotBlank()) appendLine("── NPU 相關記錄 ──\n$log")
         if (systemInfo.isNotBlank()) appendLine(systemInfo.trim())
     }
@@ -120,8 +123,6 @@ class Benchmark(
     private val npuBundled: Boolean = false,
     /** NPU 翻譯最近一次失敗的原因。 */
     private val npuError: () -> String? = { null },
-    /** 實測 SenseVoice NPU 版（AsrEngine.checkAccel）；還沒下載時是 null。 */
-    private val asrCheck: suspend () -> String? = { null },
     /** 這個 App 最近和 NPU 有關的 logcat。 */
     private val npuLog: () -> String = { "" },
     private val systemInfo: () -> String = { "" },
@@ -158,24 +159,7 @@ class Benchmark(
                     _state.update { it.copy(current = null, comparing = true) }
                     val page = comparePage(best)
                     _state.update { it.copy(page = page) }
-                    val asr = asrCheck()
-                    _state.update { it.copy(asrCheck = asr ?: "還沒下載，沒有測") }
-                    // 語音也佔用 NPU 之後，翻譯還能不能在 NPU 上跑（對話、即時字幕就是這樣用）
-                    if (asr != null && page.error == null) {
-                        val t = try {
-                            val p = translator.benchmark(best.threads, 1, LlmDevice.AUTO)
-                            if (p.device == LlmDevice.NPU) "翻譯在 NPU 上正常，整頁 ${sec(p.wallMs)}" +
-                                if (p.wallMs > page.npuMs * 1.5) "（互搶、變慢：用 NPU 版語音時，翻譯會自動改用 CPU）" else "" else "翻譯退到 CPU（${npuError() ?: "原因不明"}）"
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            "翻譯失敗：${e.message ?: e}（${npuError() ?: ""}）"
-                        }
-                        _state.update { it.copy(together = t) }
-                    }
-                    val st = _state.value
-                    val bad = page.error != null || st.together?.contains("正常") == false || asr?.contains("失敗") == true
-                    if (bad) _state.update { it.copy(log = npuLog()) }
+                    if (page.error != null) _state.update { it.copy(log = npuLog()) }
                 }
             } finally {
                 _state.update { it.copy(running = false, current = null, comparing = false, systemInfo = systemInfo()) }

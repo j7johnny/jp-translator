@@ -141,7 +141,7 @@ internal fun SlotPicker(useCase: UseCase, slot: ModelSlot, onDismiss: () -> Unit
     val placements by g.llm.placements.collectAsState()
     val choice = remember(settings, states, useCase, slot) { g.chooser.choose(useCase, slot) }
     val options = remember(models, states, slot) {
-        models.filter { it.kind == slot.kind && states[it.id] == InstallState.Installed && (slot.lang == null || slot.lang in it.languages) }
+        models.filter { !it.retired && it.kind == slot.kind && states[it.id] == InstallState.Installed && (slot.lang == null || slot.lang in it.languages) }
     }
     val rec = remember(models, useCase, slot) { EngineInfo.recommended(useCase, slot) }
     val openModels = {

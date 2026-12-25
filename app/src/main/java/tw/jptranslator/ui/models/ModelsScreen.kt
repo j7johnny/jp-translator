@@ -250,12 +250,13 @@ fun ModelsScreen(kind: ModelKind) {
                 )
             }
         } else {
-            items(models.filter { it.kind == ModelKind.ASR }, key = { it.id }) { spec ->
+            // 停用的只有已經下載時才列出來，讓人刪掉
+            items(models.filter { it.kind == ModelKind.ASR && (!it.retired || states[it.id] == InstallState.Installed) }, key = { it.id }) { spec ->
                 ModelCard(
                     spec = spec,
                     state = states[spec.id] ?: InstallState.NotInstalled,
                     inUse = usage[spec.id].orEmpty().isNotEmpty(),
-                    selectedContent = { UsageContent(usage[spec.id].orEmpty()) { pinning = spec } },
+                    selectedContent = { UsageContent(usage[spec.id].orEmpty(), spec.retired) { pinning = spec } },
                     onDownload = { g.models.download(spec) },
                     onCancel = { g.models.cancel(spec.id) },
                     onDelete = { confirmDelete = spec },
@@ -313,13 +314,14 @@ private fun seconds(ms: Long): String = "${ms / 1000}.${(ms % 1000) / 100} 秒"
  * 模型卡片上「用在哪裡」：被哪些用法用到（語音模型再分日文、中文），以及「指定用途…」的按鈕。
  */
 @Composable
-private fun UsageContent(uses: List<Pair<UseCase, ModelSlot>>, onPin: () -> Unit) {
+private fun UsageContent(uses: List<Pair<UseCase, ModelSlot>>, retired: Boolean = false, onPin: () -> Unit) {
     if (uses.isNotEmpty()) {
         Text("用在", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
         Text(usageLabel(uses), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
     } else {
-        Text("目前沒有用到", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+        Text(if (retired) "已停用，可以刪除" else "目前沒有用到", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
     }
+    if (retired) return
     Spacer(Modifier.height(6.dp))
     OutlinedButton(onClick = onPin) { Text("指定用途…") }
 }

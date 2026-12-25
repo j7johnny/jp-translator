@@ -62,7 +62,7 @@ internal fun SpeedTestSection() {
             val done = bench.rows.size
             val cur = bench.current
             Text(
-                if (bench.comparing) "最後一步：測 NPU（翻整頁、語音辨識；語音第一次要編譯約 2 分鐘）"
+                if (bench.comparing) "最後一步：翻整頁，比較 CPU 和 NPU"
                 else "第 ${(done + 1).coerceAtMost(bench.total)}／${bench.total} 組" +
                     (cur?.let { "：CPU・執行緒 ${it.threads}・同時 ${it.parallel} 句" } ?: ""),
                 style = MaterialTheme.typography.bodyMedium.plain(),
@@ -84,8 +84,6 @@ internal fun SpeedTestSection() {
             }
             SpeedTable(bench)
             bench.page?.let { PageCompareView(it) }
-            bench.asrCheck?.let { Text("SenseVoice NPU 版：$it", style = MaterialTheme.typography.bodySmall) }
-            bench.together?.let { Text("翻譯和語音都載入後：$it", style = MaterialTheme.typography.bodySmall) }
             if (!bench.running) SpeedSummary(bench, s)
         }
 
@@ -119,7 +117,7 @@ private fun SpeedTable(bench: BenchState) {
                         fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Normal,
                     )
                     if (isBest) {
-                        Seal("最快", style = MaterialTheme.typography.labelSmall)
+                        Seal("建議", style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
@@ -162,7 +160,7 @@ private fun SpeedSummary(bench: BenchState, settings: Settings) {
     val gain = if (single != null && single.speed > 0) best.speed / single.speed else 0.0
     Text(
         buildString {
-            append("CPU 最快的組合：執行緒 ${best.threads}・同時 ${best.parallel} 句")
+            append("CPU 建議的組合：執行緒 ${best.threads}・同時 ${best.parallel} 句")
             if (best.parallel > 1 && gain >= 1.05) append("，整頁翻完大約是一句一句翻的 ${"%.1f".format(gain)} 倍快")
             append("。")
         },

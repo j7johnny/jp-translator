@@ -86,24 +86,24 @@ object ModePlan {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "whisper-large-v3-turbo", "parakeet-tdt-ctc-0.6b-ja", "cohere-transcribe", "reazonspeech-k2-v2",
                 "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja",
-                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
                 "parakeet-tdt-ctc-0.6b-ja", "reazonspeech-k2-v2", "sensevoice", "moonshine-base-ja",
                 "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe",
-                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }
         ModelSlot.ASR_ZH -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "fire-red-asr2-aed", "qwen3-asr-0.6b", "fire-red-asr2-ctc", "whisper-large-v3-turbo",
                 "cohere-transcribe", "x-asr-zh-en", "sensevoice",
-                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
                 "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "fire-red-asr2-ctc",
                 "whisper-large-v3-turbo", "cohere-transcribe", "fire-red-asr2-aed",
-                ModelCatalog.ASR_SENSE_VOICE_NPU, ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+                ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
         }
         ModelSlot.OCR -> listOf(ModelCatalog.OCR_MANGA, "pp-ocrv6-small", ModelCatalog.OCR_BUILT_IN)
@@ -131,7 +131,7 @@ object ModePlan {
         pinnedId: String? = null,
         accept: (ModelSpec) -> Boolean = { true },
     ): Choice {
-        val candidates = all.filter { it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) && accept(it) }
+        val candidates = all.filter { !it.retired && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) && accept(it) }
         candidates.firstOrNull { it.id == pinnedId && installed(it) }?.let { return Choice(it, pinned = true, better = null) }
         val order = preference(useCase, slot)
         fun rank(spec: ModelSpec): Int = order.indexOf(spec.id).let { if (it >= 0) it else order.size + 1 }

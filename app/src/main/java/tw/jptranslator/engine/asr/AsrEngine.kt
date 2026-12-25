@@ -27,7 +27,6 @@ import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.core.TaiwanTerms
 import tw.jptranslator.models.AsrArch
-import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSlot
@@ -456,30 +455,6 @@ class AsrEngine(
             modelConfig = model,
             decodingMethod = "greedy_search",
         )
-    }
-
-    /**
-     * 實測 SenseVoice NPU 版（測速用）：載入後辨識 10 秒的靜音兩次，回報第二次的時間和實際在哪裡算。
-     * 還沒下載時回傳 null。第一次用 NPU 要先編譯約 2 分鐘。
-     */
-    suspend fun checkAccel(): String? {
-        val spec = models.spec(ModelCatalog.ASR_SENSE_VOICE_NPU)?.takeIf { models.isInstalled(it) } ?: return null
-        return withContext(dispatcher) {
-            try {
-                val accel = loadAccel(spec)
-                val silence = FloatArray(AudioFormat.SAMPLE_RATE * 10)
-                var ms = 0L
-                repeat(2) {
-                    val t0 = System.nanoTime()
-                    NativeGuard.step("asr", "測速：${spec.name}") { accel.transcribe(silence, Lang.JA) }
-                    ms = (System.nanoTime() - t0) / 1_000_000
-                }
-                "在 ${accelUsed?.label} 上，10 秒語音 $ms 毫秒" + (accel.loadErrors?.let { "（失敗過：$it）" } ?: "")
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                "失敗：${e.message ?: e}"
-            }
-        }
     }
 
     /** 釋放所有辨識器（例如刪除模型、改執行緒數之後）。 */

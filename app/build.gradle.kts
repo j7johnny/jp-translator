@@ -131,8 +131,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.8.0"
+        versionCode = 26
+        versionName = "1.8.2"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 

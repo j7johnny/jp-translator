@@ -198,7 +198,6 @@ class AppGraph(val app: Application) {
             a.avoid(AsrAccel.GPU)
         }
     }
-    val accelAsrBundled: Boolean get() = accelAsr != null
     val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app), accelAsr).also {
         // 手機內建的語音辨識要有 Android System Intelligence（被停用時不列為可用）；查一次要問套件管理員，30 秒內沿用
         var checkedAt = 0L
@@ -216,7 +215,7 @@ class AppGraph(val app: Application) {
     }
     val benchmark = Benchmark(
         scope, translator, settings, npuBundled = llmBackend.npuBundled,
-        npuError = { llmBackend.npuError.value }, asrCheck = { asr.checkAccel() }, npuLog = { npuLog() },
+        npuError = { llmBackend.npuError.value }, npuLog = { npuLog() },
     ) { llm.systemInfo() }
     val speech = SpeechPipeline(app.assets, asr)
     val ocr = OcrEngine(models, chooser)
