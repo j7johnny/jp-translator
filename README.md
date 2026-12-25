@@ -173,7 +173,7 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 
 - **一句一句來的（對話、字幕）用 NPU**：每次都比 CPU 一句一句翻快約四分之一以上，而且很穩定。
 - **整頁很多句的（相機、螢幕）用 CPU**：平常同時翻 4 句比 NPU 快一點；手機很熱時相反。可以自己跑一次測速再套用。
-- 語音不放 NPU：SenseVoice NPU 版和 NPU 翻譯會互搶（一次讓翻譯從 3.6 秒變 15.4 秒，一次自己執行失敗），1.8.1 停用。
+- 語音不放 NPU：SenseVoice NPU 版和 NPU 翻譯會互搶（一次讓翻譯從 3.6 秒變 15.4 秒，一次自己執行失敗），1.8.2 停用。
 - 只有在手機 NPU 上實測過的模型（Hy-MT3 1.8B、PLaMo 0.8B／2B、Index-Translate 2B）預設用 NPU；其他的和自己匯入的用 CPU，可以自己指定 NPU 試試。
 - NPU 載入失敗、或翻到一半失敗時，那一句馬上用 CPU 重翻，這次開 App 之後都用 CPU（指定 NPU 的除外）；上次在 NPU 上被關掉的話，這次先用 CPU。
 - NPU 用的是 Qualcomm GenieX 內附的 llama.cpp（Hexagon 後端）；App 自己的 llama.cpp 改名成 `libp*.so` 才能和它放在同一個 APK。
