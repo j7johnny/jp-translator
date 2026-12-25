@@ -146,10 +146,7 @@ class AsrEngine(
         if (partial && local?.asrArch == AsrArch.SENSE_VOICE_ACCEL && accelAsr?.isLoaded(models.fileOf(local, local.files.first()), settings.current.asrAccel) != true) {
             return AsrResult("", lang ?: Lang.JA, "", 0)
         }
-        val useCloudFirst = !partial && cloudEnabled() &&
-            (s.engineMode == EngineMode.CLOUD_FIRST || s.engineMode == EngineMode.CLOUD_ONLY || local == null)
-
-        if (useCloudFirst) {
+        if (!partial && cloudFirst(local)) {
             try {
                 return transcribeCloud(samples, lang)
             } catch (e: CancellationException) {
@@ -177,6 +174,26 @@ class AsrEngine(
             }
         }
     }
+
+    /** 這一句會先送雲端辨識。 */
+    private fun cloudFirst(local: ModelSpec?): Boolean {
+        val mode = settings.current.engineMode
+        return cloudEnabled() && (mode == EngineMode.CLOUD_FIRST || mode == EngineMode.CLOUD_ONLY || local == null)
+    }
+
+    /**
+     * 可不可以提前辨識（還不確定說完了沒，見 EarlyEndpoint）：辨識到一半停不下來，所以只用夠快的本地模型
+     * （SenseVoice 十秒語音約 0.3 秒），雲端、慢的模型、手機內建的都不做。
+     */
+    fun canTranscribeEarly(lang: Lang?, useCase: UseCase): Boolean {
+        if (!settings.current.earlyTranslate) return false
+        val local = modelFor(lang, useCase) ?: return false
+        return local.livePreview && !local.asrArch.external && local.asrArch != AsrArch.SENSE_VOICE_ACCEL && !cloudFirst(local)
+    }
+
+    /** 提前辨識：和 [transcribe] 用同一個本地模型，失敗就算了（正式的會照平常的方式再辨識）。 */
+    suspend fun transcribeEarly(samples: FloatArray, lang: Lang?, useCase: UseCase): AsrResult? =
+        modelFor(lang, useCase)?.let { transcribeLocal(it, samples, lang) }
 
     /**
      * 用指定的本地模型辨識：不看設定裡選的是哪個模型，也不會改用雲端。

@@ -19,6 +19,10 @@ enum class EngineMode(val label: String, val description: String) {
     LOCAL_FIRST("本地優先", "用手機上的模型；本地失敗或沒有模型時才改用雲端"),
     CLOUD_FIRST("雲端優先", "有網路時用雲端 AI；沒網路或失敗時改用本地模型"),
     CLOUD_ONLY("只用雲端", "一律用雲端 AI（需要網路與 API Key）"),
+    ;
+
+    /** 會先用手機上的模型。 */
+    val localFirst: Boolean get() = this == LOCAL_ONLY || this == LOCAL_FIRST
 }
 
 /** 螢幕翻譯的方式（浮動按鈕「譯」怎麼用）。 */
@@ -100,6 +104,14 @@ data class Settings(
     /** SenseVoice NPU／GPU 版的執行位置。 */
     val asrAccel: AsrAccel = AsrAccel.AUTO,
     val asrThreads: Int = 4,
+    /** 對話、字幕：停頓一下就先開始辨識和翻譯，真的說完時直接用；接著說就丟掉。 */
+    val earlyTranslate: Boolean = true,
+    /** CPU 翻譯時告訴系統「正在趕工」（Android 的效能提示），不要太早降頻。 */
+    val perfHint: Boolean = true,
+    /** 等 NPU 回覆時空轉：可能快一點，但每次翻譯都多佔滿一顆核心。 */
+    val npuBusyWait: Boolean = false,
+    /** 實驗：相機、螢幕翻過的句子存在手機裡，下次直接用（見 TranslationStore）。 */
+    val rememberTranslations: Boolean = false,
     /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
     val forceTaiwanChinese: Boolean = true,
 
@@ -281,6 +293,10 @@ class SettingsStore(context: Context) {
             bubbleHolder = prefs.getBoolean("bubbleHolder", d.bubbleHolder),
             bubbleHints = prefs.getBoolean("bubbleHints", d.bubbleHints),
             heatReminder = prefs.getBoolean("heatReminder", d.heatReminder),
+            earlyTranslate = prefs.getBoolean("earlyTranslate", d.earlyTranslate),
+            perfHint = prefs.getBoolean("perfHint", d.perfHint),
+            npuBusyWait = prefs.getBoolean("npuBusyWait", d.npuBusyWait),
+            rememberTranslations = prefs.getBoolean("rememberTranslations", d.rememberTranslations),
             bubblePull = prefs.getString("bubblePull", null)
                 ?.let { runCatching { BubblePull.valueOf(it) }.getOrNull() } ?: d.bubblePull,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
@@ -369,6 +385,10 @@ class SettingsStore(context: Context) {
             .putBoolean("bubbleHolder", s.bubbleHolder)
             .putBoolean("bubbleHints", s.bubbleHints)
             .putBoolean("heatReminder", s.heatReminder)
+            .putBoolean("earlyTranslate", s.earlyTranslate)
+            .putBoolean("perfHint", s.perfHint)
+            .putBoolean("npuBusyWait", s.npuBusyWait)
+            .putBoolean("rememberTranslations", s.rememberTranslations)
             .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)

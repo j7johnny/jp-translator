@@ -212,8 +212,8 @@ private fun RecommendedCard() {
     ) {
         Text("建議組合", style = MaterialTheme.typography.titleMedium)
         Text(
-            "依 ROG Phone 9 實測，替每一種用法搭好模型和硬體：一句一句來的（對話、字幕）翻譯放 NPU，" +
-                "整頁很多句的（相機、螢幕）用 CPU 同時翻好幾句。下面每張卡片都寫了用什麼模型、什麼推論、在哪個硬體上算。",
+            "依 ROG Phone 9 實測，替每一種用法搭好模型和硬體：翻譯都放 NPU，" +
+                "把 CPU 留給語音、文字辨識和你正在用的其他 App。下面每張卡片都寫了用什麼模型、什麼推論、在哪個硬體上算。",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )

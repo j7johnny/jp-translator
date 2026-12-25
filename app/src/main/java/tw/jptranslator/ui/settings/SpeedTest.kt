@@ -205,7 +205,8 @@ private fun PageCompareView(p: PageCompare) {
         }
     }
     Text(
-        "相機、螢幕建議用 ${p.winner?.label}。",
+        "相機、螢幕建議用 ${p.winner?.label}。" +
+            if (p.winner == LlmDevice.NPU && p.cpuMs < p.npuMs) "這時手機沒有別的事；實際用的時候 CPU 還要忙影片、遊戲、文字辨識，差不多快就用 NPU。" else "",
         style = MaterialTheme.typography.bodySmall,
         color = scheme.onSurfaceVariant,
     )

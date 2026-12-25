@@ -23,6 +23,12 @@ interface LlmBackend {
 
     fun free(handle: Long)
     fun setThreads(handle: Long, threads: Int, threadsBatch: Int)
+
+    /** 效能提示（告訴系統這幾條執行緒正在趕工），只對 CPU 有用；下一次 [run] 生效。 */
+    fun setPerfHint(handle: Long, on: Boolean) {}
+
+    /** 效能提示目前的狀態（顯示、測試用）；沒有就是空的。 */
+    fun perfHintInfo(handle: Long): String = ""
     fun modelInfo(handle: Long): String
     fun hasChatTemplate(handle: Long): Boolean
     fun applyTemplate(handle: Long, system: ByteArray?, user: ByteArray, enableThinking: Boolean): ByteArray?
@@ -42,6 +48,8 @@ class JniLlmBackend(private val initNative: () -> Unit) : LlmBackend {
 
     override fun free(handle: Long) = LlamaNative.nativeFree(handle)
     override fun setThreads(handle: Long, threads: Int, threadsBatch: Int) = LlamaNative.nativeSetThreads(handle, threads, threadsBatch)
+    override fun setPerfHint(handle: Long, on: Boolean) = LlamaNative.nativeSetPerfHint(handle, on)
+    override fun perfHintInfo(handle: Long): String = LlamaNative.nativePerfHintInfo(handle)?.toString(Charsets.UTF_8).orEmpty()
     override fun modelInfo(handle: Long): String = LlamaNative.nativeModelInfo(handle)?.toString(Charsets.UTF_8).orEmpty()
     override fun hasChatTemplate(handle: Long): Boolean = LlamaNative.nativeHasChatTemplate(handle)
 

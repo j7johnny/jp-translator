@@ -112,7 +112,7 @@ fun SettingsScreen() {
                 Text(
                     if (!g.llmBackend.npuBundled) "這個版本只有 CPU。"
                     else "每一種用法各自選，在「用途」那一頁點用法的卡片 → 翻譯模型下面。預設照建議組合：" +
-                        "一句一句來的（對話、字幕）用 NPU，整頁很多句的（相機、螢幕）用 CPU 同時翻好幾句。" +
+                        "都用 NPU，把 CPU 留給影片、遊戲、語音和文字辨識。" +
                         "NPU 不能用、或模型沒在 NPU 上實測過時，自動改用 CPU。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -182,7 +182,7 @@ fun SettingsScreen() {
                     valueRange = 2f..8f,
                     steps = 5,
                 )
-                Text("畫面上有很多句時，同時翻幾句", style = MaterialTheme.typography.bodyMedium)
+                Text("畫面上有很多句時，同時翻幾句（只對 CPU 有用）", style = MaterialTheme.typography.bodyMedium)
                 SegmentedChoice(
                     listOf(1 to "1 句", 2 to "2 句", 4 to "4 句", 8 to "8 句"),
                     s.llmParallel,
@@ -214,6 +214,8 @@ fun SettingsScreen() {
         item { SpeedTestSection() }
 
         item { SelfTestSection() }
+
+        item { ExperimentSection() }
 
         item {
             Section("關於") {

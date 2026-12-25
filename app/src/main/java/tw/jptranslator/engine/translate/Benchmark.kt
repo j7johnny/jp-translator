@@ -37,12 +37,14 @@ data class PageCompare(
     val npuFirstMs: Long = 0,
     val error: String? = null,
 ) {
-    /** 相機、螢幕用哪一個比較好：整頁快一成以上的那個；差不多就照建議組合。 */
+    /**
+     * 相機、螢幕用哪一個比較好。測速時手機沒有別的事，實際用的時候 CPU 還要播影片、跑遊戲、辨識文字，
+     * 所以 CPU 要快三成以上才選它，不然就用 NPU。
+     */
     val winner: LlmDevice? get() = when {
         error != null || cpuMs <= 0 || npuMs <= 0 -> null
-        npuMs < cpuMs * 0.9 -> LlmDevice.NPU
-        cpuMs < npuMs * 0.9 -> LlmDevice.CPU
-        else -> Recommended.llmDevice(UseCase.SCREEN)
+        npuMs > cpuMs * 1.3 -> LlmDevice.CPU
+        else -> LlmDevice.NPU
     }
 
     companion object {

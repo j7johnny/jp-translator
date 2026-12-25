@@ -1,0 +1,122 @@
+package tw.jptranslator.ui.settings
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tw.jptranslator.App
+import tw.jptranslator.engine.experiment.Experiment
+import tw.jptranslator.ui.common.OutlinedButton
+import tw.jptranslator.ui.common.TextButton
+import tw.jptranslator.ui.theme.InkRule
+import tw.jptranslator.ui.theme.plain
+
+/** 設定裡的「實驗」：還在試的加速做法（可以關掉），和在這支手機上量它們有沒有用的測試。 */
+@Composable
+internal fun ExperimentSection() {
+    val g = App.graph
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val s by g.settings.state.collectAsState()
+    val score by g.earlyStats.score.collectAsState()
+    val ex by g.experiments.state.collectAsState()
+    val bench by g.benchmark.state.collectAsState()
+    val scheme = MaterialTheme.colorScheme
+
+    @Composable
+    fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall.plain(), color = scheme.onSurfaceVariant)
+
+    Section("實驗：加速") {
+        SwitchRow(
+            "停頓時先翻（對話、字幕）", s.earlyTranslate,
+            "停頓一下就先開始辨識和翻譯，真的說完時直接用；接著說就馬上停掉、丟掉，不會顯示也不會念出來。只用本地模型時有效。",
+        ) { v -> g.settings.update { it.copy(earlyTranslate = v) } }
+        if (score.begun > 0) Note("這次開 App 以來：${score.report()}")
+        SwitchRow(
+            "CPU 翻譯時的效能提示", s.perfHint,
+            "告訴系統正在趕工，不要太早降速。只影響 CPU 上的翻譯。",
+        ) { v -> g.settings.update { it.copy(perfHint = v) } }
+        if (g.llmBackend.npuBundled) {
+            SwitchRow(
+                "等 NPU 時空轉", s.npuBusyWait,
+                "關著時睡著等，每次 NPU 翻譯少佔一顆 CPU 核心；開著可能快一點點。",
+            ) { v -> g.settings.update { it.copy(npuBusyWait = v) } }
+        }
+
+        var stored by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(s.rememberTranslations) {
+            if (s.rememberTranslations) stored = withContext(Dispatchers.IO) { runCatching { g.translationStore.size() }.getOrDefault(-1) }
+        }
+        SwitchRow(
+            "記住翻過的句子（相機、螢幕）", s.rememberTranslations,
+            "存在這支手機裡，下次看到同樣的字直接用，不用再翻。裡面會有畫面上出現過的文字，可能包含私人內容；關掉就全部刪除。",
+        ) { v ->
+            g.settings.update { it.copy(rememberTranslations = v) }
+            if (!v) scope.launch(Dispatchers.IO) { runCatching { g.translationStore.clear() } }
+        }
+        if (s.rememberTranslations && stored >= 0) Note("存了 $stored 句，這次開 App 直接用了 ${g.translationStore.hits} 次")
+    }
+
+    Spacer(Modifier.height(20.dp))
+
+    Section("實驗：在這支手機上測") {
+        Note("只量速度，不會改任何設定。測的時候其他翻譯會排在後面等；每一項各自獨立，失敗會寫出原因。")
+        ex.running?.let { r ->
+            Text("${r.title}：${ex.step}", style = MaterialTheme.typography.bodyMedium.plain())
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        for (e in Experiment.entries) {
+            // 沒有打包 NPU 的版本只剩效能提示可以測
+            if (e != Experiment.PERF_HINT && !g.llmBackend.npuBundled) continue
+            InkRule()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(e.title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                if (ex.running == e) {
+                    OutlinedButton(onClick = { g.experiments.cancel() }) { Text("停止") }
+                } else {
+                    OutlinedButton(
+                        onClick = { g.experiments.start(e) },
+                        enabled = ex.running == null && !bench.running,
+                    ) { Text(if (e in ex.results) "再測一次" else "開始") }
+                }
+            }
+            Note(e.blurb)
+            // 前兩行是版本和時間，畫面上不用
+            ex.results[e]?.lines()?.drop(1)?.joinToString("\n")?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall.plain())
+            }
+        }
+        if (ex.results.isNotEmpty() && ex.running == null) {
+            InkRule()
+            TextButton(onClick = {
+                val text = listOf(g.experiments.report(), "停頓時先翻：${score.report()}").joinToString("\n\n──────────\n\n")
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("實驗結果", text))
+                Toast.makeText(context, "已複製，可以貼給開發者看", Toast.LENGTH_SHORT).show()
+            }) { Text("複製全部結果") }
+        }
+    }
+}

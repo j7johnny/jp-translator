@@ -77,6 +77,8 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
     }
 
     override fun setThreads(handle: Long, threads: Int, threadsBatch: Int) = of(handle).setThreads(handle, threads, threadsBatch)
+    override fun setPerfHint(handle: Long, on: Boolean) = of(handle).setPerfHint(handle, on)
+    override fun perfHintInfo(handle: Long): String = of(handle).perfHintInfo(handle)
     override fun modelInfo(handle: Long): String = of(handle).modelInfo(handle)
     override fun hasChatTemplate(handle: Long): Boolean = of(handle).hasChatTemplate(handle)
 

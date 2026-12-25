@@ -33,6 +33,7 @@ class NpuFallbackTest {
         val next = AtomicLong(firstHandle)
         var loadFails = false
         var runStatus = 1
+        var tokenMs = 0L
         override var hung = false
         val live = HashSet<Long>()
         override var lastError: String? = null
@@ -52,6 +53,7 @@ class NpuFallbackTest {
             check(handle in live) { "$name 用了不存在的 $handle" }
             while (true) {
                 val p = callback.next(0) ?: break
+                if (tokenMs > 0) Thread.sleep(tokenMs)
                 if (runStatus >= 0) callback.onToken(0, "$name:${p.toString(Charsets.UTF_8)}".toByteArray())
                 callback.onDone(0, runStatus)
             }
@@ -112,26 +114,49 @@ class NpuFallbackTest {
         assertTrue(routing.npuFailed(file.path))
     }
 
+    /** 實驗「一起翻」：每一句剛好翻一次，兩邊都有份；NPU 壞掉時是失敗，不會卡住，之後照常。 */
+    @Test
+    fun cpuAndNpuShareOnePage() = runBlocking {
+        cpu.tokenMs = 5
+        npu.tokenMs = 5
+        val prompts = List(8) { i -> { _: tw.jptranslator.engine.llm.ChatTemplater -> "第 $i 句" } }
+        suspend fun together() = llm.benchmarkTogether(model(LlmDevice.CPU), model(LlmDevice.AUTO), Sampling(), 4, 4, 8, prompts)
+        val p = together()
+        assertEquals(8, p.onCpu + p.onNpu)
+        assertTrue("$p", p.onCpu > 0 && p.onNpu > 0)
+        npu.runStatus = -1
+        assertTrue(runCatching { together() }.isFailure)
+        assertEquals("cpu:x", say(LlmDevice.CPU))
+        // 記憶體放不下兩份：說清楚，不要偷偷只用一邊
+        val small = LocalLlm(RoutingLlmBackend(Fake("cpu", 1_000_000), Fake("npu", 1)), budget = { LlmBudget(1, Long.MAX_VALUE) })
+        val e = runCatching { small.benchmarkTogether(model(LlmDevice.CPU), model(LlmDevice.AUTO), Sampling(), 4, 4, 8, prompts) }.exceptionOrNull()
+        assertTrue("$e", "記憶體" in e?.message.orEmpty())
+    }
+
     @Test
     fun pageComparisonPicksTheClearlyFasterOne() {
         fun page(cpuMs: Long, npuMs: Long, error: String? = null) = PageCompare(8, 6, 4, cpuMs, 0, npuMs, 0, error)
-        // 差不多：照建議（相機、螢幕是 CPU）
-        assertEquals(LlmDevice.CPU, page(2000, 1900).winner)
-        // 手機實測的兩種情況：平常 CPU 快、很熱時 NPU 快
-        assertEquals(LlmDevice.CPU, page(2900, 3500).winner)
+        // 差不多：用 NPU（實際用的時候 CPU 還有別的事）。手機實測的三種情況都是
+        assertEquals(LlmDevice.NPU, page(2900, 3500).winner)
+        assertEquals(LlmDevice.NPU, page(3100, 3600).winner)
         assertEquals(LlmDevice.NPU, page(4500, 3600).winner)
+        // CPU 明顯快才用 CPU
+        assertEquals(LlmDevice.CPU, page(2000, 3500).winner)
         assertNull(page(2000, 1500, "壞了").winner)
 
         val best = BenchRow(6, 4)
         val toNpu = Benchmark.applied(Settings(llmParallel = 8), best, LlmDevice.NPU)
         assertEquals(4, toNpu.llmParallel)
-        assertEquals(LlmDevice.NPU, toNpu.pinnedDevice(UseCase.SCREEN))
-        assertEquals(LlmDevice.NPU, toNpu.pinnedDevice(UseCase.CAMERA))
-        assertNull(toNpu.pinnedDevice(UseCase.CONVERSATION))
-        // 再測一次改成 CPU 比較好：回到建議組合（不留指定）
-        assertTrue(Benchmark.applied(toNpu, best, LlmDevice.CPU).modeDevices.isEmpty())
+        // 和建議組合一樣：不留指定
+        assertTrue(toNpu.modeDevices.isEmpty())
+        val toCpu = Benchmark.applied(toNpu, best, LlmDevice.CPU)
+        assertEquals(LlmDevice.CPU, toCpu.pinnedDevice(UseCase.SCREEN))
+        assertEquals(LlmDevice.CPU, toCpu.pinnedDevice(UseCase.CAMERA))
+        assertNull(toCpu.pinnedDevice(UseCase.CONVERSATION))
+        // 再測一次改成 NPU 比較好：回到建議組合
+        assertTrue(Benchmark.applied(toCpu, best, LlmDevice.NPU).modeDevices.isEmpty())
         // 沒有比較到 NPU：不動
-        assertEquals(toNpu.modeDevices, Benchmark.applied(toNpu, best, null).modeDevices)
+        assertEquals(toCpu.modeDevices, Benchmark.applied(toCpu, best, null).modeDevices)
     }
 
     @Test

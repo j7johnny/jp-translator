@@ -35,6 +35,7 @@ import tw.jptranslator.engine.asr.CloudAsr
 import tw.jptranslator.engine.asr.MlKitAsr
 import tw.jptranslator.engine.asr.SystemAsr
 import tw.jptranslator.engine.audio.SpeechPipeline
+import tw.jptranslator.engine.early.EarlyStats
 import tw.jptranslator.engine.cloud.CloudService
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.llm.NpuBackends
@@ -45,9 +46,12 @@ import tw.jptranslator.engine.llm.LlamaNative
 import tw.jptranslator.engine.llm.LlmBudget
 import tw.jptranslator.engine.llm.LlmConfig
 import tw.jptranslator.engine.llm.LocalLlm
+import tw.jptranslator.engine.experiment.Experiments
+import tw.jptranslator.engine.ocr.AccelOcrs
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.TranslationService
+import tw.jptranslator.engine.translate.TranslationStore
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelCatalog
@@ -129,6 +133,10 @@ class AppGraph(val app: Application) {
         info.totalMem
     }.getOrDefault(8L shl 30)
 
+    /** 實驗進行中：暫時改用這種等待方式（null 是照設定）。 */
+    @Volatile
+    var npuBusyWaitTest: Boolean? = null
+
     /**
      * 翻譯模型的執行位置：CPU（正式版的 llama.cpp）或 NPU（GenieX）。
      * 沒有打包 GenieX 的版本（-Pnpu=false）只有 CPU。
@@ -141,7 +149,7 @@ class AppGraph(val app: Application) {
                 File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
             )
         },
-        NpuBackends.create(app) { what ->
+        NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }) { what ->
             CrashReporter.note("NPU 沒有回應，已改用 CPU", "$what\n\n── NPU 相關記錄 ──\n${npuLog()}")
             restartWhenUnused()
         },
@@ -203,6 +211,7 @@ class AppGraph(val app: Application) {
             val s = settings.current
             LlmConfig(
                 nCtx = s.llmContext, threads = s.llmThreads, parallel = s.llmParallel, gpuLayers = if (s.llmGpu) 99 else 0,
+                perfHint = s.perfHint,
             )
         },
         budget = { LlmBudget.forDevice(totalMemBytes, settings.current.llmKeepLoaded) },
@@ -210,10 +219,16 @@ class AppGraph(val app: Application) {
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
     val thermal = ThermalWatch(app)
-    val translator = TranslationService(app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() }) { u, spec, file ->
-        // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
-        llmDevice(u, spec).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
-    }
+    /** 實驗：翻過的句子存在手機裡。 */
+    val translationStore = TranslationStore(File(app.filesDir, "translations.jsonl"))
+    val translator = TranslationService(
+        app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() },
+        deviceFor = { u, spec, file ->
+            // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
+            llmDevice(u, spec).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
+        },
+        store = translationStore,
+    )
     private val systemAsr = SystemAsr(app)
     /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
     private val accelAsr = AccelAsrs.create(app)?.also { a ->
@@ -243,10 +258,13 @@ class AppGraph(val app: Application) {
         scope, translator, settings, npuBundled = llmBackend.npuBundled,
         npuError = { llmBackend.npuError.value }, npuLog = { npuLog() },
     ) { llm.systemInfo() }
-    val speech = SpeechPipeline(app.assets, asr)
+    /** 提前辨識、翻譯的成績（設定 → 實驗）。 */
+    val earlyStats = EarlyStats()
+    val speech = SpeechPipeline(app.assets, asr, earlyStats)
     val ocr = OcrEngine(models, chooser)
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
+    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, AccelOcrs.create(app), { npuBusyWaitTest = it }, ::npuLog)
 
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {

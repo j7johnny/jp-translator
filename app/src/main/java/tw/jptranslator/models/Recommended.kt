@@ -19,8 +19,9 @@ enum class Hardware(val label: String) {
  * 同時翻 4 句是 2.9～4.5 秒，一句一句翻是 4.6～7.2 秒。所以：
  *
  * - 一句一句來的（對話、字幕）：翻譯放 NPU，比 CPU 快約四分之一以上。
- * - 整頁很多句的（相機、螢幕）：翻譯放 CPU 同時翻 4 句，平常比 NPU 快一點（2.9 對 3.5 秒），第一句一樣快。
- *   手機很熱時 NPU 反而比較快，但差別都在一秒上下。
+ * - 整頁很多句的（相機、螢幕）：也放 NPU。只跑翻譯時 CPU 同時翻 4 句快一點（3.1 對 3.6 秒），第一句一樣快；
+ *   但實際用的時候 CPU 同時還要播影片、跑遊戲、辨識文字，所以差不多快時以 NPU 為主。
+ *   各種用法共用同一份 NPU 上的 Hy-MT3，記憶體也少佔約 1.3 GB。
  * - 語音放 CPU（SenseVoice）：NPU 版的 SenseVoice 和 NPU 翻譯會互搶，已停用。
  * - 即時字幕：最快的 PLaMo 0.8B。影片轉字幕：不趕時間，語音用 Whisper turbo（日文六段全對）。
  *
@@ -44,17 +45,15 @@ object Recommended {
         }
     }
 
-    /** [useCase] 的翻譯模型建議在哪裡算：整頁很多句的用 CPU 同時翻，一句一句來的用 NPU（沒實測過的模型例外，見 AppGraph.llmDevice）。 */
-    fun llmDevice(useCase: UseCase): LlmDevice = when (useCase) {
-        UseCase.CAMERA, UseCase.SCREEN -> LlmDevice.CPU
-        else -> LlmDevice.NPU
-    }
+    /** [useCase] 的翻譯模型建議在哪裡算：都用 NPU，把 CPU 留給別的事（沒實測過的模型例外，見 AppGraph.llmDevice）。 */
+    @Suppress("UNUSED_PARAMETER")
+    fun llmDevice(useCase: UseCase): LlmDevice = LlmDevice.NPU
 
     /** 為什麼這樣搭（顯示在用途卡片上）。 */
     fun why(useCase: UseCase): String = when (useCase) {
         UseCase.CONVERSATION -> "一次一句：翻譯放 NPU 比較快，語音放 CPU，互不搶運算"
-        UseCase.CAMERA -> "一次很多塊字：翻譯用 CPU 同時翻好幾句；漫畫版文字辨識直排橫排都準"
-        UseCase.SCREEN -> "整頁很多句：翻譯用 CPU 同時翻好幾句；漫畫版文字辨識讀得到直排對話框和手寫字"
+        UseCase.CAMERA -> "翻譯放 NPU，CPU 留給鏡頭和文字辨識；漫畫版文字辨識直排橫排都準"
+        UseCase.SCREEN -> "翻譯放 NPU，不和正在看的影片、遊戲搶 CPU；漫畫版文字辨識讀得到直排對話框和手寫字"
         UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU，語音放 CPU"
         UseCase.VIDEO_SUBTITLE -> "不趕時間、準確優先：語音用 Whisper turbo（日文最準），翻譯放 NPU"
     }

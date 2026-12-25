@@ -21,6 +21,7 @@ import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.audio.AudioSources
 import tw.jptranslator.engine.audio.SpeechEvent
 import tw.jptranslator.engine.audio.VadTuning
+import tw.jptranslator.engine.early.EarlyTranslator
 import tw.jptranslator.engine.translate.Purpose
 
 data class Message(
@@ -63,6 +64,17 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     private var nextId = 1L
     /** 翻譯依序進行，前一句翻完才翻下一句（上下文才正確）。 */
     private val translateLock = Mutex()
+
+    /** 停頓時先翻：猜對就直接用，猜錯就丟掉（見 [EarlyTranslator]）。 */
+    private val early = EarlyTranslator(viewModelScope, g.earlyStats) { r, ticket, onPartial ->
+        g.translator.translate(r.text, r.from, r.from.other, r.context, Purpose.CONVERSATION, UseCase.CONVERSATION, early = ticket, onPartial = onPartial)
+    }
+
+    /** 翻 [before] 這一則之前的對話，給模型當上下文。 */
+    private fun contextLines(before: Long): List<ContextLine> = _messages.value
+        .filter { it.id < before && !it.pending && it.error == null }
+        .takeLast(4)
+        .map { ContextLine(it.from, it.source, it.translation) }
 
     fun consumeToast() {
         _toast.value = null
@@ -109,12 +121,22 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                         is SpeechEvent.Level -> _listen.update { it.copy(level = ev.rms) }
                         SpeechEvent.SpeechStarted -> _listen.update { it.copy(speaking = true, status = "聆聽中…") }
                         is SpeechEvent.Partial -> _listen.update { it.copy(partial = ev.text) }
+                        is SpeechEvent.Early -> {
+                            // 整句已經辨識好了，先顯示出來；譯文等真的說完才顯示
+                            _listen.update { it.copy(partial = ev.result.text) }
+                            // 前面還有句子沒翻完時不提前翻（上下文還不完整，也會搶資源）
+                            val text = ev.result.text.trim()
+                            if (text.isNotEmpty() && _messages.value.none { it.pending } && g.translator.canTranslateEarly(UseCase.CONVERSATION, ev.result.lang)) {
+                                early.begin(ev.id, EarlyTranslator.Request(text, ev.result.lang, contextLines(nextId)))
+                            }
+                        }
+                        is SpeechEvent.EarlyDropped -> early.drop(ev.id)
                         is SpeechEvent.Final -> {
                             _listen.update { it.copy(partial = "", speaking = false, status = statusText(mode)) }
                             // 譯文下方的小字也寫是哪一種語音辨識（例如「SenseVoice（NPU）0.06 秒」）
                             val asr = ev.result.engineLabel.removePrefix("本地・").takeIf { it.isNotBlank() }
                                 ?.let { "$it ${"%.2f".format(ev.result.decodeMs / 1000.0)} 秒" }
-                            submit(ev.result.text, ev.result.lang, speak = true, asrLabel = asr)
+                            submit(ev.result.text, ev.result.lang, speak = true, asrLabel = asr, ahead = early.take(ev.earlyId), heard = ev)
                             if (mode != ListenMode.AUTO) stopRequested = true
                         }
                         SpeechEvent.Discarded -> _listen.update { it.copy(partial = "", speaking = false) }
@@ -129,6 +151,8 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Throwable) {
                 _toast.value = e.message ?: "無法收音"
             } finally {
+                // 停止收音：還沒確定的不要了（已經交給 submit 的不受影響）
+                early.cancel()
                 if (listenJob == coroutineContext[Job]) _listen.value = ListenState()
             }
         }
@@ -154,21 +178,35 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 送出一句話（語音辨識結果、打字、分享進來的文字）。 */
-    fun submit(text: String, from: Lang, speak: Boolean, asrLabel: String? = null) {
+    fun submit(
+        text: String,
+        from: Lang,
+        speak: Boolean,
+        asrLabel: String? = null,
+        /** 提前翻好（或正在翻）的這一句，和聽到它的事件。 */
+        ahead: EarlyTranslator.Work? = null,
+        heard: SpeechEvent.Final? = null,
+    ) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) {
+            ahead?.cancel()
+            return
+        }
         val id = nextId++
         _messages.update { it + Message(id, from, clean) }
         viewModelScope.launch {
             val translated: String? = translateLock.withLock {
-                val context = _messages.value
-                    .filter { it.id < id && !it.pending && it.error == null }
-                    .takeLast(4)
-                    .map { ContextLine(it.from, it.source, it.translation) }
+                val context = contextLines(id)
+                val show = { partial: String -> updateMessage(id) { it.copy(translation = partial) } }
                 try {
-                    val t = g.translator.translate(clean, from, from.other, context, Purpose.CONVERSATION, UseCase.CONVERSATION) { partial ->
-                        updateMessage(id) { it.copy(translation = partial) }
+                    // 內容和上下文完全一樣才用提前翻的，不然照平常的方式翻
+                    val done = if (ahead != null && heard != null && ahead.request == EarlyTranslator.Request(clean, from, context)) {
+                        ahead.use(heard.endedAt, heard.result.decodeMs, show)
+                    } else {
+                        ahead?.cancel()
+                        null
                     }
+                    val t = done ?: g.translator.translate(clean, from, from.other, context, Purpose.CONVERSATION, UseCase.CONVERSATION, onPartial = show)
                     val engine = if (asrLabel != null) "辨識：$asrLabel｜翻譯：${t.engineLabel}" else t.engineLabel
                     updateMessage(id) { it.copy(translation = t.text, engine = engine, pending = false) }
                     t.text
@@ -177,6 +215,8 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: Throwable) {
                     updateMessage(id) { it.copy(pending = false, error = e.message ?: "翻譯失敗") }
                     null
+                } finally {
+                    ahead?.cancel()
                 }
             }
             // 我說的中文翻成日文後，自動念給對方聽

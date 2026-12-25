@@ -56,6 +56,10 @@ object LlamaNative {
 
     /** 換執行緒數（不用重新載入）。不能在 [nativeRun] 進行中呼叫。 */
     external fun nativeSetThreads(handle: Long, nThreads: Int, nThreadsBatch: Int)
+
+    /** 效能提示（ADPF）與固定的執行緒池，見 llama_jni.cpp。不能在 [nativeRun] 進行中呼叫，下一次執行時生效。 */
+    external fun nativeSetPerfHint(handle: Long, on: Boolean)
+    external fun nativePerfHintInfo(handle: Long): ByteArray?
     external fun nativeModelInfo(handle: Long): ByteArray?
     external fun nativeHasChatTemplate(handle: Long): Boolean
     // 文字一律用 UTF-8 的 ByteArray 傳給原生端（jstring 是 modified UTF-8，emoji 會出錯）

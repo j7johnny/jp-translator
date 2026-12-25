@@ -37,6 +37,7 @@ import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.UseCase
+import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
@@ -170,25 +171,34 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
             }
         }
 
+    /** 一個 PP-OCR 模型的檔案、字表和設定。 */
+    class PaddleFiles(val det: File, val rec: File, val keys: List<String>, val params: PaddleParams)
+
+    fun files(spec: ModelSpec): PaddleFiles {
+        fun file(path: String) = models.fileOf(spec, spec.files.first { it.path == path })
+        val keysFile = spec.files.first { it.path == ModelCatalog.OCR_KEYS || it.path == ModelCatalog.OCR_KEYS_TXT }
+        val keys = PaddleKeys.load(keysFile.path, models.fileOf(spec, keysFile).readText())
+        check(keys.size > 1000) { "字表讀不到（${keys.size} 個字）" }
+        val params = if (spec.id == ModelCatalog.OCR_MANGA) PaddleParams.MANGA else PaddleParams.STOCK
+        return PaddleFiles(file(ModelCatalog.OCR_DET), file(ModelCatalog.OCR_REC), keys, params)
+    }
+
     private fun ensurePaddle(spec: ModelSpec): Loaded {
         paddle?.let { if (it.specId == spec.id) return it }
         releasePaddle()
         return NativeGuard.step(OCR_SLOT, "載入${OCR_STEP}模型（${spec.shortName}）") {
             OrtNative.load()
-            val keysFile = spec.files.first { it.path == ModelCatalog.OCR_KEYS || it.path == ModelCatalog.OCR_KEYS_TXT }
-            val keys = PaddleKeys.load(keysFile.path, models.fileOf(spec, keysFile).readText())
-            check(keys.size > 1000) { "字表讀不到（${keys.size} 個字）" }
-            val det = OrtModel(models.fileOf(spec, spec.files.first { it.path == ModelCatalog.OCR_DET }).path, THREADS)
+            val f = files(spec)
+            val det = OrtModel(f.det.path, THREADS)
             val rec = try {
-                OrtModel(models.fileOf(spec, spec.files.first { it.path == ModelCatalog.OCR_REC }).path, THREADS)
+                OrtModel(f.rec.path, THREADS)
             } catch (t: Throwable) {
                 det.close()
                 throw t
             }
-            val params = if (spec.id == ModelCatalog.OCR_MANGA) PaddleParams.MANGA else PaddleParams.STOCK
-            Loaded(spec.id, det, rec, PaddleOcr(det, rec, keys, params)).also {
+            Loaded(spec.id, det, rec, PaddleOcr(det, rec, f.keys, f.params)).also {
                 paddle = it
-                Log.i(TAG, "已載入 ${spec.shortName}（ONNX Runtime ${OrtNative.nativeVersion()}，字表 ${keys.size} 字）")
+                Log.i(TAG, "已載入 ${spec.shortName}（ONNX Runtime ${OrtNative.nativeVersion()}，字表 ${f.keys.size} 字）")
             }
         }
     }
@@ -250,7 +260,7 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
         private const val OCR_STEP = "文字辨識"
 
         /** PP-OCR 用幾條執行緒。翻譯模型同時也在跑，開太多會互搶。 */
-        private const val THREADS = 4
+        const val THREADS = 4
 
         private val CJK = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}]")
 

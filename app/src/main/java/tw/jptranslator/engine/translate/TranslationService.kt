@@ -5,6 +5,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.LruCache
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import tw.jptranslator.BuildConfig
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Glossaries
@@ -16,7 +19,10 @@ import tw.jptranslator.core.TaiwanTerms
 import tw.jptranslator.engine.cloud.CloudException
 import tw.jptranslator.engine.cloud.CloudService
 import tw.jptranslator.engine.cloud.cloudConfig
+import tw.jptranslator.engine.llm.EarlyTicket
+import tw.jptranslator.engine.llm.ChatTemplater
 import tw.jptranslator.engine.llm.LlmModel
+import tw.jptranslator.engine.llm.TogetherPerf
 import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LocalLlm
@@ -55,6 +61,8 @@ class TranslationService(
     private val glossary: () -> List<Term> = { emptyList() },
     /** 各種用法的翻譯模型（檔案）在哪裡算（CPU／NPU，見 AppGraph.llmDevice）。 */
     private val deviceFor: (UseCase, ModelSpec, File) -> LlmDevice = { _, _, _ -> LlmDevice.CPU },
+    /** 實驗：翻過的句子存在手機裡（[Settings.rememberTranslations] 開著才用）。 */
+    val store: TranslationStore? = null,
 ) {
     /** 相機與螢幕翻譯會反覆看到同樣的文字，翻過的直接拿快取。 */
     private val cache = LruCache<String, Translation>(500)
@@ -174,6 +182,20 @@ class TranslationService(
         return if (localFirst) s.llmParallel else minOf(s.llmParallel, CLOUD_PARALLEL)
     }
 
+    /**
+     * 現在可不可以提前翻一句（還不確定對方說完了沒）：不能影響真的要用的翻譯，所以只在
+     * 會先用本地模型、那個模型已經載好、而且沒有任何翻譯在跑或排隊的時候。
+     */
+    fun canTranslateEarly(useCase: UseCase, from: Lang): Boolean {
+        val s = settings.current
+        if (!s.earlyTranslate) return false
+        val localFirst = s.engineMode.localFirst ||
+            (s.engineMode == EngineMode.CLOUD_FIRST && !cloudAvailable())
+        if (!localFirst || !llm.idle) return false
+        val best = localModel(useCase, from) ?: return false
+        return llm.isReady(llmModel(best, useCase))
+    }
+
     suspend fun translate(
         text: String,
         from: Lang,
@@ -183,6 +205,8 @@ class TranslationService(
         /** 哪一種用法（決定用哪個本地模型）。 */
         useCase: UseCase = UseCase.CONVERSATION,
         useCache: Boolean = purpose == Purpose.SIGN || purpose == Purpose.SCREEN,
+        /** 提前翻譯（見 [canTranslateEarly]）：只用本地模型，失敗就算了，不重試也不改用雲端。 */
+        early: EarlyTicket? = null,
         onPartial: (String) -> Unit = {},
     ): Translation {
         val input = text.trim()
@@ -192,6 +216,17 @@ class TranslationService(
         if (useCache) cache.get(key(input, from, to, useCase, terms))?.let { return it }
 
         val s = settings.current
+        // 會先用本地模型時，看看以前是不是用同一個模型翻過
+        val storeKey = if (useCache && s.rememberTranslations && store != null && s.engineMode.localFirst) {
+            localModel(useCase, from)?.let { "${BuildConfig.VERSION_CODE}|${it.id}|${s.forceTaiwanChinese}|${key(input, from, to, useCase, terms)}" }
+        } else {
+            null
+        }
+        if (storeKey != null) {
+            withContext(Dispatchers.IO) { runCatching { store?.get(storeKey) }.getOrNull() }?.let { e ->
+                return Translation(e.text, "${e.engine}（記住的）", local = true).also { cache.put(key(input, from, to, useCase, terms), it) }
+            }
+        }
         val pick = if (s.engineMode == EngineMode.CLOUD_ONLY) null else pickLocal(useCase, from)
         val local = pick?.spec
         val canCloud = cloudAvailable()
@@ -201,7 +236,7 @@ class TranslationService(
             EngineMode.LOCAL_FIRST -> listOf(true, false)
             EngineMode.CLOUD_FIRST -> if (isOnline()) listOf(false, true) else listOf(true, false)
             EngineMode.CLOUD_ONLY -> listOf(false)
-        }.filter { useLocal -> if (useLocal) localCan else canCloud }
+        }.filter { useLocal -> if (useLocal) localCan else canCloud && early == null }
 
         if (order.isEmpty()) {
             // 有下載翻譯模型，但都只會另一個方向（例如只有只會日翻中的 GalTransl）
@@ -226,13 +261,16 @@ class TranslationService(
         for (useLocal in order) {
             try {
                 val result = if (useLocal) {
-                    translateLocal(local!!, pick?.on ?: llmModel(local, useCase), useCase, input, from, to, contextLines, purpose, terms, onPartial)
+                    translateLocal(local!!, pick?.on ?: llmModel(local, useCase), useCase, input, from, to, contextLines, purpose, terms, early, onPartial)
                 } else {
                     translateCloud(input, from, to, contextLines, purpose, terms, onPartial)
                 }
                 if (result.text.isNotBlank()) {
                     // 借用的模型翻的不記：最適合的模型載好之後，同樣的字要用它重翻
                     if (useCache && !(useLocal && pick?.standIn == true)) cache.put(key(input, from, to, useCase, terms), result)
+                    if (storeKey != null && useLocal && pick?.standIn != true) {
+                        withContext(Dispatchers.IO) { runCatching { store?.put(storeKey, TranslationStore.Entry(result.text, result.engineLabel)) } }
+                    }
                     return result
                 }
             } catch (e: CancellationException) {
@@ -263,6 +301,7 @@ class TranslationService(
         contextLines: List<ContextLine>,
         purpose: Purpose,
         terms: List<Term>,
+        early: EarlyTicket?,
         onPartial: (String) -> Unit,
     ): Translation {
         val ctx = contextLines.takeLast(3)
@@ -280,6 +319,7 @@ class TranslationService(
             onText = { partial -> onPartial(Glossaries.enforce(finish(partial, to), terms)) },
             // 已經翻完一段又開始寫說明時就停
             stop = Prompts::localStop,
+            early = early,
         ) { template ->
             // 輪到這一句時才組提示（在翻譯執行緒上，用當時載入的模型的 chat template）
             Prompts.localPrompt(spec.promptStyle, input, from, to, ctx, purpose, promptTerms) { system, user -> template(system, user) }
@@ -290,8 +330,9 @@ class TranslationService(
             throw e
         } catch (e: Throwable) {
             // 在 NPU 上失敗、而這個用法是照建議的（自動），或 NPU 整個沒有回應：這一句馬上用 CPU 重翻，之後也都用 CPU
+            // （提前翻的不重試：真的說完時會照平常的方式再翻一次）
             val retry = llmModel(spec, useCase)
-            if (model.device?.wantsNpu != true || retry.device != LlmDevice.CPU) throw e
+            if (early != null || model.device?.wantsNpu != true || retry.device != LlmDevice.CPU) throw e
             run(retry)
         }
         // 小模型有時把人名照抄成原文：換成名詞表的譯文
@@ -305,22 +346,40 @@ class TranslationService(
      * 用螢幕翻譯的本地模型測速：在 [device] 上用 [threads] 條執行緒、同時翻 [parallel] 句，把幾句固定的日文各翻一遍。
      * 要指定 [device]：執行緒數、同時翻幾句只對 CPU 有用，NPU 一次只翻一句。
      */
-    suspend fun benchmark(threads: Int, parallel: Int, device: LlmDevice): LlmPerf {
-        val spec = localModel(UseCase.SCREEN, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型")
+    suspend fun benchmark(
+        threads: Int,
+        parallel: Int,
+        device: LlmDevice,
+        /** 用不用效能提示；null 是照設定。 */
+        perfHint: Boolean? = null,
+        spec: ModelSpec = localModel(UseCase.SCREEN, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型"),
+    ): LlmPerf {
         return llm.benchmark(
             model = LlmModel(models.primaryFile(spec), spec.name, device),
             sampling = spec.sampling,
             threads = threads,
             parallel = parallel,
             maxTokens = 64,
-            prompts = BENCH_TEXTS.map { text ->
-                { template ->
-                    Prompts.localPrompt(spec.promptStyle, text, Lang.JA, Lang.ZH, emptyList(), Purpose.SCREEN) { system, user ->
-                        template(system, user)
-                    }
-                }
-            },
+            prompts = benchPrompts(spec),
+            perfHint = perfHint,
         )
+    }
+
+    /** 實驗：CPU 和 NPU 一起翻同樣那幾句，見 [LocalLlm.benchmarkTogether]。 */
+    suspend fun benchmarkTogether(spec: ModelSpec, threads: Int, parallel: Int): TogetherPerf {
+        val file = models.primaryFile(spec)
+        return llm.benchmarkTogether(
+            LlmModel(file, spec.name, LlmDevice.CPU), LlmModel(file, spec.name, LlmDevice.AUTO),
+            spec.sampling, threads, parallel, maxTokens = 64, prompts = benchPrompts(spec),
+        )
+    }
+
+    private fun benchPrompts(spec: ModelSpec): List<(ChatTemplater) -> String> = BENCH_TEXTS.map { text ->
+        { template ->
+            Prompts.localPrompt(spec.promptStyle, text, Lang.JA, Lang.ZH, emptyList(), Purpose.SCREEN) { system, user ->
+                template(system, user)
+            }
+        }
     }
 
     private suspend fun translateCloud(

@@ -36,10 +36,10 @@ import tw.jptranslator.App
 import tw.jptranslator.R
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
-import tw.jptranslator.engine.asr.AsrResult
 import tw.jptranslator.engine.audio.AudioSources
 import tw.jptranslator.engine.audio.SpeechEvent
 import tw.jptranslator.engine.audio.VadTuning
+import tw.jptranslator.engine.early.EarlyTranslator
 import tw.jptranslator.engine.translate.Purpose
 import tw.jptranslator.ui.MainActivity
 
@@ -155,29 +155,46 @@ class SubtitleService : LifecycleService() {
 
     private suspend fun runPipeline(audio: Flow<FloatArray>, lang: Lang?) {
         val g = App.graph
-        val queue = Channel<AsrResult>(Channel.UNLIMITED)
+        val queue = Channel<Heard>(Channel.UNLIMITED)
+        val firstId = nextId // 上次停下來時沒翻完的字幕可能還留著，不算
+        // 停頓時先翻：猜對就直接用，猜錯就丟掉
+        val early = EarlyTranslator(lifecycleScope, g.earlyStats) { r, ticket, onPartial ->
+            withContext(Dispatchers.Default) {
+                g.translator.translate(r.text, r.from, Lang.ZH, r.context, Purpose.SUBTITLE, UseCase.LIVE_SUBTITLE, early = ticket, onPartial = onPartial)
+            }
+        }
+        fun contextLines(before: Long) = SubtitleBus.lines.value.filter { it.done && !it.error && it.id < before }.takeLast(2)
+            .map { ContextLine(it.from, it.source, it.translation) }
 
         // 翻譯跟不上時，把排隊中的幾句合併成一次翻譯，字幕才不會越來越落後
         val translatorJob = lifecycleScope.launch {
             for (first in queue) {
                 val batch = mutableListOf(first)
                 while (true) batch += queue.tryReceive().getOrNull() ?: break
-                val from = batch.first().lang
-                val text = batch.joinToString(if (from == Lang.JA || from == Lang.ZH) "" else " ") { it.text }
+                val from = batch.first().ev.result.lang
+                val text = batch.joinToString(if (from == Lang.JA || from == Lang.ZH) "" else " ") { it.ev.result.text }
                 val id = nextId++
                 if (from == Lang.ZH) {
                     // 本來就是中文，直接顯示
+                    batch.forEach { it.ahead?.cancel() }
                     upsert(SubtitleLine(id, from, text, text, done = true))
                     continue
                 }
                 upsert(SubtitleLine(id, from, text, "", done = false))
-                val context = SubtitleBus.lines.value.filter { it.done && !it.error && it.id != id }.takeLast(2)
-                    .map { ContextLine(it.from, it.source, it.translation) }
+                val context = contextLines(id)
+                val show = { partial: String -> upsert(SubtitleLine(id, from, text, partial, done = false)) }
                 try {
-                    val t = withContext(Dispatchers.Default) {
-                        g.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.LIVE_SUBTITLE) { partial ->
-                            upsert(SubtitleLine(id, from, text, partial, done = false))
-                        }
+                    // 內容和上下文完全一樣（也沒有和別句合併）才用提前翻的
+                    val want = EarlyTranslator.Request(text, from, context)
+                    val ahead = batch.firstNotNullOfOrNull { h -> h.ahead?.takeIf { it.request == want } }
+                    batch.forEach { if (it.ahead !== ahead) it.ahead?.cancel() }
+                    val done = try {
+                        ahead?.use(first.ev.endedAt, first.ev.result.decodeMs, show)
+                    } finally {
+                        ahead?.cancel()
+                    }
+                    val t = done ?: withContext(Dispatchers.Default) {
+                        g.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.LIVE_SUBTITLE, onPartial = show)
                     }
                     upsert(SubtitleLine(id, from, text, t.text, done = true))
                 } catch (e: CancellationException) {
@@ -196,9 +213,17 @@ class SubtitleService : LifecycleService() {
                         val last = SubtitleBus.lines.value.lastOrNull()
                         overlay?.setTexts(ev.text, last?.translation ?: "")
                     }
+                    is SpeechEvent.Early -> {
+                        // 前面還有字幕沒翻完時不提前翻（上下文還不完整，也會搶資源）
+                        val r = ev.result
+                        if (r.lang != Lang.ZH && SubtitleBus.lines.value.none { !it.done && it.id >= firstId } && g.translator.canTranslateEarly(UseCase.LIVE_SUBTITLE, r.lang)) {
+                            early.begin(ev.id, EarlyTranslator.Request(r.text, r.lang, contextLines(nextId)))
+                        }
+                    }
+                    is SpeechEvent.EarlyDropped -> early.drop(ev.id)
                     is SpeechEvent.Final -> {
                         SubtitleBus._partial.value = ""
-                        queue.send(ev.result)
+                        queue.send(Heard(ev, early.take(ev.earlyId)))
                     }
                     is SpeechEvent.Error -> SubtitleBus._status.value = ev.message
                     else -> {}
@@ -210,10 +235,16 @@ class SubtitleService : LifecycleService() {
             SubtitleBus._status.value = "字幕停止：${e.message}"
         } finally {
             queue.close()
+            early.cancel()
             translatorJob.cancel()
+            // 排隊中、還沒翻的提前翻譯也停掉
+            while (true) (queue.tryReceive().getOrNull() ?: break).ahead?.cancel()
         }
         stopSelf()
     }
+
+    /** 聽到的一句，和提前翻好（或正在翻）的譯文。 */
+    private class Heard(val ev: SpeechEvent.Final, val ahead: EarlyTranslator.Work?)
 
     private fun upsert(line: SubtitleLine) {
         SubtitleBus._lines.update { list ->

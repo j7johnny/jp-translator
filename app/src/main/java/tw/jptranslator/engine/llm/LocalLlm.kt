@@ -9,9 +9,12 @@ import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.models.Sampling
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /** 本地 LLM 的狀態，給 UI 顯示用。 */
@@ -51,7 +54,26 @@ data class LlmConfig(
     val gpuLayers: Int = 0,
     /** 在 CPU 還是 NPU 上算（見 [LlmDevice]；後端不支援 NPU 時一律是 CPU）。 */
     val device: LlmDevice = LlmDevice.CPU,
+    /** CPU 上用效能提示（ADPF）和固定的執行緒池，見 llama_jni.cpp。 */
+    val perfHint: Boolean = false,
 )
+
+/**
+ * 提前翻譯（說話停頓時先猜「說完了」就開始翻）的憑證。真的說完時呼叫 [adopt]，之後就和一般的翻譯一樣重要；
+ * 在那之前只要有別的翻譯進來，它就會被停掉、讓位（見 [LocalLlm.generate]）。
+ */
+class EarlyTicket(
+    /** 叫停之後真的停下來時呼叫（在翻譯執行緒上），參數是花了幾毫秒。 */
+    internal val onStopped: (Long) -> Unit = {},
+) {
+    @Volatile
+    var adopted = false
+        private set
+
+    fun adopt() {
+        adopted = true
+    }
+}
 
 /**
  * 記憶體裡最多同時留幾個翻譯模型、加起來最大多少（位元組，照模型檔的大小算）。
@@ -101,6 +123,9 @@ data class LlmPerf(
     val genPerSec: Double get() = genTokens * 1000.0 / wallMs.coerceAtLeast(1)
 }
 
+/** CPU 和 NPU 一起翻的結果，見 [LocalLlm.benchmarkTogether]。 */
+data class TogetherPerf(val wallMs: Long, val firstDoneMs: Long, val onCpu: Int, val onNpu: Int)
+
 /** 組提示時用來套模型內建 chat template 的函式；模型沒有模板、或套不上時回傳 null。 */
 typealias ChatTemplater = (system: String?, user: String) -> String?
 
@@ -137,6 +162,7 @@ class LocalLlm(
         val maxTokens: Int,
         val onText: (String) -> Unit,
         val stop: (String) -> Boolean,
+        val early: EarlyTicket? = null,
         val prompt: (ChatTemplater) -> String,
     ) : Task {
         val result = CompletableDeferred<String>()
@@ -144,6 +170,20 @@ class LocalLlm(
         /** 呼叫端不要這個結果了（換頁、畫面變了）。 */
         @Volatile
         var cancelled = false
+            private set
+        private var cancelledAt = 0L
+
+        fun cancel() {
+            if (cancelled) return
+            cancelledAt = System.nanoTime()
+            cancelled = true
+        }
+
+        /** 叫停之後真的停下來了。 */
+        fun stopped() {
+            early?.onStopped?.invoke((System.nanoTime() - cancelledAt) / 1_000_000)
+            fail(LlmException("已取消"))
+        }
 
         /** 失敗的原因（測速時用來回報）。 */
         @Volatile
@@ -164,6 +204,7 @@ class LocalLlm(
     /** 一個載入好的模型。 */
     private class Session(val key: String, val model: LlmModel, val handle: Long, val gpu: Boolean, val bytes: Long) {
         var threads = 0
+        var perfHint = false
 
         /** 最近一次用它翻譯的時間（[clock]）。 */
         var lastUsed = 0L
@@ -231,6 +272,20 @@ class LocalLlm(
     /** 記憶體裡的模型各在哪裡算（模型名稱 → CPU／NPU；自動模式下 NPU 失敗改用 CPU 的會寫 CPU）。 */
     val placements: StateFlow<Map<String, Set<LlmDevice>>> = _placements.asStateFlow()
 
+    /** 呼叫端還在等的翻譯有幾句（包含排隊中的）。 */
+    private val waiting = AtomicInteger(0)
+
+    /** 正在跑、還沒確定要用的提前翻譯。 */
+    private val earlyJobs: MutableSet<Gen> = ConcurrentHashMap.newKeySet()
+
+    /** 沒有任何翻譯在跑或排隊：提前翻譯只在這種時候開始，不和真的要用的搶。 */
+    val idle: Boolean get() = waiting.get() == 0
+
+    /** 最近一次在 CPU 上翻譯時，效能提示的狀態。 */
+    @Volatile
+    var perfHintInfo: String = ""
+        private set
+
     private val _perf = MutableStateFlow<LlmPerf?>(null)
 
     /** 最近一趟翻譯的速度。 */
@@ -291,9 +346,14 @@ class LocalLlm(
 
     private suspend fun <T> control(block: () -> T): T {
         val task = Control(block)
-        queue.put(task)
-        @Suppress("UNCHECKED_CAST")
-        return task.done.await() as T
+        waiting.incrementAndGet()
+        try {
+            queue.put(task)
+            @Suppress("UNCHECKED_CAST")
+            return task.done.await() as T
+        } finally {
+            waiting.decrementAndGet()
+        }
     }
 
     /** 不等結果的小事（見 [inbox]）：正在跑的這一趟一結束就處理。 */
@@ -492,6 +552,10 @@ class LocalLlm(
             return existing
         }
         val s = Session(key, model, h, gpu, bytes).also { it.threads = threads }
+        if (config().perfHint) {
+            backend.setPerfHint(h, true)
+            s.perfHint = true
+        }
         sessions[key] = s
         publish()
         val info = runCatching { backend.modelInfo(h) }.getOrDefault("")
@@ -582,6 +646,10 @@ class LocalLlm(
             backend.setThreads(s.handle, threads, threads)
             s.threads = threads
         }
+        if (cfg.perfHint != s.perfHint) {
+            backend.setPerfHint(s.handle, cfg.perfHint)
+            s.perfHint = cfg.perfHint
+        }
     }
 
     private fun templater(h: Long): ChatTemplater = { system, user ->
@@ -602,15 +670,26 @@ class LocalLlm(
         maxTokens: Int,
         onText: (String) -> Unit = {},
         stop: (String) -> Boolean = { false },
+        /** 提前翻譯的憑證；null 是一般的翻譯。 */
+        early: EarlyTicket? = null,
         prompt: (ChatTemplater) -> String,
     ): String {
-        val job = Gen(model, sampling, maxTokens, onText, stop, prompt)
-        queue.put(job)
+        val job = Gen(model, sampling, maxTokens, onText, stop, early, prompt)
+        waiting.incrementAndGet()
+        if (early != null) {
+            earlyJobs += job
+        } else {
+            // 真的要用的來了：還沒確定要用的提前翻譯馬上讓位
+            for (e in earlyJobs) if (e.early?.adopted != true) e.cancel()
+        }
         try {
+            queue.put(job)
             return job.result.await()
         } finally {
+            earlyJobs -= job
+            waiting.decrementAndGet()
             // 協程被取消（使用者換頁、畫面變了）：還在排隊就跳過，已經在跑就在下一個 token 停下來
-            if (!job.result.isCompleted) job.cancelled = true
+            if (!job.result.isCompleted) job.cancel()
         }
     }
 
@@ -619,7 +698,7 @@ class LocalLlm(
         val head = queue.peekFirst() as? Gen ?: return
         if (head.cancelled) {
             queue.pollFirst()
-            head.fail(LlmException("已取消"))
+            head.stopped()
             return
         }
         val session = try {
@@ -665,7 +744,7 @@ class LocalLlm(
                 while (hasNext()) {
                     val job = queue.pollFirst() as? Gen ?: return null
                     if (job.cancelled) {
-                        job.fail(LlmException("已取消"))
+                        job.stopped()
                         continue
                     }
                     val text = try {
@@ -709,6 +788,8 @@ class LocalLlm(
                 val error = r.error
                 when {
                     error != null -> r.job.fail(error)
+                    // 被叫停的只翻了一半：不能當成翻好了交出去
+                    r.job.cancelled -> r.job.stopped()
                     status == LlamaNative.ERR_CANCELLED -> r.job.fail(LlmException("已取消"))
                     status == LlamaNative.ERR_PROMPT_TOO_LONG ->
                         r.job.fail(LlmException("內容太長，請分段翻譯"))
@@ -723,6 +804,7 @@ class LocalLlm(
         val rc = NativeGuard.step("llm", label) { backend.run(h, slots, params, stats, callback) }
         // 正常情況下每一格都已經回報結束；保險起見，還留著的一律以錯誤結束，呼叫端才不會一直等
         for (r in running) r?.job?.fail(LlmException("本地模型產生失敗（錯誤碼 $rc）"))
+        if (lastDevice != LlmDevice.NPU) perfHintInfo = backend.perfHintInfo(h)
         session.lastUsed = clock()
         usedAt = sessions.mapValues { it.value.lastUsed }
         if (requests == 0) return null
@@ -752,11 +834,14 @@ class LocalLlm(
         parallel: Int,
         maxTokens: Int,
         prompts: List<(ChatTemplater) -> String>,
+        /** 用不用效能提示；null 是照設定。 */
+        perfHint: Boolean? = null,
     ): LlmPerf = control {
         val session = sessionFor(model)
         val h = session.handle
-        val jobs = prompts.map { Gen(model, sampling, maxTokens, {}, { false }, it) }
+        val jobs = prompts.map { Gen(model, sampling, maxTokens, {}, { false }, prompt = it) }
         backend.setThreads(h, threads, threads)
+        if (perfHint != null) backend.setPerfHint(h, perfHint)
         try {
             // 測速的請求不走共用的佇列：暫時放到最前面，跑完才輪到別人
             for (job in jobs.asReversed()) queue.addFirst(job)
@@ -768,6 +853,85 @@ class LocalLlm(
             // 萬一中途失敗，還沒跑到的測速請求要從佇列拿掉
             queue.removeAll(jobs.toSet())
             backend.setThreads(h, session.threads, session.threads)
+            if (perfHint != null) backend.setPerfHint(h, session.perfHint)
+        }
+    }
+
+    /**
+     * 實驗：同一個模型在 CPU 和 NPU 上各載一份，兩邊一起翻 [prompts]——誰有空誰就拿下一句。
+     * 記憶體放不下兩份、或 NPU 不能用時丟例外。回傳全部翻完、第一句翻好各幾毫秒，和兩邊各翻了幾句。
+     */
+    suspend fun benchmarkTogether(
+        cpu: LlmModel,
+        npu: LlmModel,
+        sampling: Sampling,
+        threads: Int,
+        parallel: Int,
+        maxTokens: Int,
+        prompts: List<(ChatTemplater) -> String>,
+    ): TogetherPerf = control {
+        val c = sessionFor(cpu)
+        val n = sessionFor(npu)
+        if (backend.placement(n.handle) != LlmDevice.NPU) throw LlmException("這個模型不能在 NPU 上跑")
+        if (sessions[c.key] !== c) throw LlmException("記憶體放不下兩份模型（CPU 和 NPU 各一份）")
+        val left = ConcurrentLinkedQueue(prompts)
+        val done = AtomicInteger(0)
+        val firstMs = AtomicLong(0)
+        val failure = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val start = System.nanoTime()
+
+        /** 在目前的執行緒上跑 [s]，直到沒有句子了；回傳翻了幾句。 */
+        fun work(s: Session, slots: Int): Int {
+            val params = FloatArray(LlamaNative.MAX_SLOTS * LlamaNative.PARAMS_PER_SLOT)
+            val template = templater(s.handle)
+            var count = 0
+            val rc = backend.run(s.handle, slots, params, null, object : LlamaNative.RunCallback {
+                override fun next(slot: Int): ByteArray? {
+                    val p = left.poll() ?: return null
+                    val v = floatArrayOf(maxTokens.toFloat(), sampling.temperature, sampling.topK.toFloat(), sampling.topP, sampling.minP, sampling.repeatPenalty)
+                    v.copyInto(params, slot * LlamaNative.PARAMS_PER_SLOT)
+                    return p(template).toByteArray()
+                }
+
+                override fun onToken(slot: Int, bytes: ByteArray) = true
+
+                override fun onDone(slot: Int, status: Int) {
+                    if (status < 0) failure.compareAndSet(null, "錯誤碼 $status（${backend.placement(s.handle).label}）")
+                    firstMs.compareAndSet(0, ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1))
+                    count++
+                    done.incrementAndGet()
+                }
+            })
+            if (rc < 0) failure.compareAndSet(null, "錯誤碼 $rc（${backend.placement(s.handle).label}）")
+            return count
+        }
+
+        backend.setThreads(c.handle, threads, threads)
+        try {
+            NativeGuard.step("llm", "實驗：用 ${cpu.name} 在 CPU 和 NPU 上一起翻譯$NPU_MARK") {
+                var onNpu = 0
+                val other = thread(name = "llm-npu-test") {
+                    try {
+                        onNpu = work(n, 1)
+                    } catch (t: Throwable) {
+                        failure.compareAndSet(null, t.message ?: t.javaClass.simpleName)
+                    }
+                }
+                val onCpu = try {
+                    work(c, parallel.coerceIn(1, LlamaNative.MAX_SLOTS))
+                } finally {
+                    other.join()
+                }
+                val wall = (System.nanoTime() - start) / 1_000_000
+                failure.get()?.let { throw LlmException(it) }
+                if (done.get() != prompts.size) throw LlmException("只翻了 ${done.get()}／${prompts.size} 句")
+                TogetherPerf(wall, firstMs.get(), onCpu, onNpu)
+            }
+        } finally {
+            backend.setThreads(c.handle, c.threads, c.threads)
+            val now = clock()
+            c.lastUsed = now
+            n.lastUsed = now
         }
     }
 

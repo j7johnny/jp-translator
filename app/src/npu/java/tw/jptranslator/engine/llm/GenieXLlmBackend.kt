@@ -37,6 +37,8 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class GenieXLlmBackend(
     private val context: Context,
+    /** 等 NPU 回覆時要不要空轉（可能快一點，但每次翻譯都佔滿一顆核心）。 */
+    private val busyWait: () -> Boolean = { false },
     /** NPU 沒有回應時呼叫一次，參數是給開發者看的經過。 */
     private val onHung: (String) -> Unit = {},
 ) : NpuLlmBackend {
@@ -193,6 +195,7 @@ class GenieXLlmBackend(
 
     override fun run(handle: Long, maxSlots: Int, params: FloatArray, stats: LongArray?, callback: LlamaNative.RunCallback): Int {
         val s = sessions[handle] ?: return ERR_GENERIC
+        if (!hung) runCatching { LlamaNative.nativeNpuBusyWait(busyWait()) }
         val start = System.nanoTime()
         var promptTokens = 0L
         var genTokens = 0L

@@ -19,6 +19,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,7 @@
 #include "common.h"
 #include "ggml.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "llama.h"
 #include "sampling.h"
 
@@ -72,6 +75,53 @@ constexpr int kParamsPerSlot = 6;
 /** run() 回報的統計欄位數：提示 token、產生 token、解碼次數、解碼微秒、總微秒、同時最多幾格。 */
 constexpr int kStatsSize = 6;
 
+// ── 效能提示（Android ADPF）──────────────────────────────────
+// 告訴系統「這幾條執行緒正在趕工」，讓它不要太早降頻、也不要把它們排到慢的核心。
+// 系統要知道是哪幾條執行緒，所以要用固定的執行緒池；llama.cpp 沒有指定時，每次解碼都會建一組新的再丟掉。
+// 函式用 dlsym 拿：找不到（電腦上的測試、舊系統）就只是沒有提示，翻譯照常。
+struct HintApi {
+    void * (*manager)() = nullptr;
+    void * (*create)(void *, const int32_t *, size_t, int64_t) = nullptr;
+    int (*report)(void *, int64_t) = nullptr;
+    void (*close)(void *) = nullptr;
+    int (*prefer_power)(void *, bool) = nullptr;  // Android 15 起才有
+
+    static const HintApi & get() {
+        static const HintApi api = [] {
+            HintApi a;
+            void * lib = dlopen("libandroid.so", RTLD_NOW);
+            if (!lib) return a;
+            a.manager = (decltype(a.manager)) dlsym(lib, "APerformanceHint_getManager");
+            a.create = (decltype(a.create)) dlsym(lib, "APerformanceHint_createSession");
+            a.report = (decltype(a.report)) dlsym(lib, "APerformanceHint_reportActualWorkDuration");
+            a.close = (decltype(a.close)) dlsym(lib, "APerformanceHint_closeSession");
+            a.prefer_power = (decltype(a.prefer_power)) dlsym(lib, "APerformanceHint_setPreferPowerEfficiency");
+            return a;
+        }();
+        return api;
+    }
+    bool ok() const { return manager && create && report && close; }
+};
+
+// ggml 的 CPU 後端是執行時才載入的，執行緒池的函式要向它問
+struct PoolApi {
+    decltype(ggml_threadpool_new) * create = nullptr;
+    decltype(ggml_threadpool_free) * destroy = nullptr;
+    decltype(ggml_threadpool_pause) * pause = nullptr;
+
+    static PoolApi get() {
+        PoolApi a;
+        ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        if (!reg) return a;
+        a.create = (decltype(a.create)) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
+        a.destroy = (decltype(a.destroy)) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+        a.pause = (decltype(a.pause)) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_pause");
+        return a;
+    }
+    bool ok() const { return create && destroy && pause; }
+};
+
 struct Session {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
@@ -82,12 +132,130 @@ struct Session {
     int n_slots = 1;
     std::atomic<bool> cancel{false};
 
+    // 效能提示（以下都只在 run() 的執行緒上動）
+    bool hint_wanted = false;
+    bool hint_failed = false;                   // 建立執行緒池失敗過：不再試，照原本的方式算
+    ggml_threadpool * pool = nullptr;
+    int pool_threads = 0;
+    pid_t pool_owner = 0;                       // 建立時是哪一條執行緒在跑 run()（它自己也負責一份運算）
+    std::vector<ggml_threadpool *> old_pools;   // 換下來的：CPU 後端還記著它，要等下一次解碼之後才能釋放
+    void * hint = nullptr;
+    int hint_tids = 0;
+    int64_t best_us[kMaxSlots + 1] = {0};       // 同時跑幾格 → 產生一輪最快幾微秒
+    std::string hint_info;
+
     ~Session() {
+        if (hint) HintApi::get().close(hint);
         templates.reset();
-        if (ctx) llama_free(ctx);
+        if (ctx) llama_free(ctx);  // 連同 CPU 後端一起釋放之後，才能釋放執行緒池
+        const PoolApi api = PoolApi::get();
+        if (api.destroy) {
+            for (auto * p : old_pools) api.destroy(p);
+            if (pool) api.destroy(pool);
+        }
         if (model) llama_model_free(model);
     }
 };
+
+// 這個行程裡，名字和 [like] 這條執行緒一樣的執行緒（新執行緒會繼承建立者的名字）
+std::set<pid_t> threads_named_like(pid_t like) {
+    auto name_of = [](const std::string & tid) {
+        std::string out;
+        if (FILE * f = fopen(("/proc/self/task/" + tid + "/comm").c_str(), "r")) {
+            char buf[64] = {0};
+            if (fgets(buf, sizeof(buf), f)) out = buf;
+            fclose(f);
+        }
+        return out;
+    };
+    std::set<pid_t> out;
+    const std::string want = name_of(std::to_string(like));
+    if (DIR * d = opendir("/proc/self/task")) {
+        while (dirent * e = readdir(d)) {
+            if (e->d_name[0] != '.' && name_of(e->d_name) == want) out.insert((pid_t) atoi(e->d_name));
+        }
+        closedir(d);
+    }
+    return out;
+}
+
+constexpr int64_t kHintTargetNs = 16'000'000;
+
+void drop_hint(Session * s) {
+    if (s->hint) HintApi::get().close(s->hint);
+    s->hint = nullptr;
+    s->hint_tids = 0;
+    if (s->pool) {
+        llama_detach_threadpool(s->ctx);
+        s->old_pools.push_back(s->pool);
+        s->pool = nullptr;
+    }
+}
+
+// run() 開始時呼叫：要效能提示的話，準備好固定的執行緒池和 hint session（執行緒數、呼叫的執行緒變了就重建）
+void prepare_hint(Session * s) {
+    if (!s->hint_wanted) {
+        if (s->pool || s->hint) drop_hint(s);
+        s->hint_info = "關閉";
+        return;
+    }
+    if (s->hint_failed) return;
+    const int n = (int) llama_n_threads(s->ctx);
+    const pid_t me = (pid_t) syscall(SYS_gettid);
+    if (s->pool && s->pool_threads == n && s->pool_owner == me) return;
+    drop_hint(s);
+    std::fill(std::begin(s->best_us), std::end(s->best_us), 0);
+
+    const PoolApi pools = PoolApi::get();
+    if (!pools.ok()) {
+        s->hint_failed = true;
+        s->hint_info = "不能用：CPU 後端沒有執行緒池";
+        return;
+    }
+    const std::set<pid_t> before = threads_named_like(me);
+    ggml_threadpool_params params = ggml_threadpool_params_default(n);
+    s->pool = pools.create(&params);
+    if (!s->pool) {
+        s->hint_failed = true;
+        s->hint_info = "不能用：建立執行緒池失敗";
+        return;
+    }
+    s->pool_threads = n;
+    s->pool_owner = me;
+    llama_attach_threadpool(s->ctx, s->pool, nullptr);
+
+    std::vector<int32_t> tids = {(int32_t) me};
+    for (pid_t t : threads_named_like(me)) if (!before.count(t)) tids.push_back((int32_t) t);
+    const HintApi & api = HintApi::get();
+    if (!api.ok()) {
+        s->hint_info = "只有固定執行緒池（系統沒有效能提示）";
+        return;
+    }
+    void * manager = api.manager();
+    s->hint = manager ? api.create(manager, tids.data(), tids.size(), kHintTargetNs) : nullptr;
+    if (!s->hint) {
+        s->hint_info = "只有固定執行緒池（系統不接受效能提示）";
+        return;
+    }
+    s->hint_tids = (int) tids.size();
+    if (api.prefer_power) api.prefer_power(s->hint, false);
+    s->hint_info = "使用中（" + std::to_string(tids.size()) + " 條執行緒）";
+    LOGI("效能提示：%zu 條執行緒", tids.size());
+}
+
+// 一次解碼花了 [us] 微秒。每一輪該花多久和同時跑幾格有關，所以和「同樣幾格時最快的一次」比，
+// 換算成固定的目標時間：一直回報比目標慢一點（1.25 倍，探測時的做法），變慢時回報得更慢。
+// [active] 是 0 代表這一輪有在讀提示（長短不一定），只回報「還在趕」。
+void report_hint(Session * s, int64_t us, int active) {
+    if (!s->hint) return;
+    double ratio = 1.0;
+    if (active > 0 && us > 0) {
+        int64_t & best = s->best_us[std::min(active, kMaxSlots)];
+        if (best == 0 || us < best) best = us;
+        ratio = std::min(8.0, (double) us / (double) best);
+    }
+    HintApi::get().report(s->hint, (int64_t) (kHintTargetNs * 1.25 * ratio));
+}
 
 // llama.cpp / ggml 中止（GGML_ASSERT 失敗等）時，先把原因寫進檔案再結束，
 // 讓 App 下次啟動時可以顯示給使用者（Android 上 stderr 看不到）。
@@ -378,6 +546,19 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeSetThreads(JNIEnv * /*env*/, j
     llama_set_n_threads(s->ctx, n_threads, n_threads_batch > 0 ? n_threads_batch : n_threads);
 }
 
+// 要不要用效能提示（下一次 run() 開始時生效）。不能在 run() 進行中呼叫。
+JNIEXPORT void JNICALL
+Java_tw_jptranslator_engine_llm_LlamaNative_nativeSetPerfHint(JNIEnv * /*env*/, jobject /*thiz*/, jlong handle, jboolean on) {
+    if (Session * s = from_handle(handle)) s->hint_wanted = on == JNI_TRUE;
+}
+
+// 效能提示目前的狀態（顯示、診斷用）。
+JNIEXPORT jbyteArray JNICALL
+Java_tw_jptranslator_engine_llm_LlamaNative_nativePerfHintInfo(JNIEnv * env, jobject /*thiz*/, jlong handle) {
+    Session * s = from_handle(handle);
+    return s ? to_bytes(env, s->hint_info) : nullptr;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeModelInfo(JNIEnv * env, jobject /*thiz*/, jlong handle) {
     Session * s = from_handle(handle);
@@ -470,6 +651,10 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeRun(JNIEnv * env, jobject /*th
 
     const int n_slots = std::max(1, std::min(s->n_slots, (int) max_slots));
     if (!jparams || env->GetArrayLength(jparams) < n_slots * kParamsPerSlot) return kErrCallback;
+
+    prepare_hint(s);
+    // 一開始就先說「來不及了」，讓頻率早點拉上來
+    if (s->hint) HintApi::get().report(s->hint, kHintTargetNs * 2);
 
     const llama_vocab * vocab = llama_model_get_vocab(s->model);
     const llama_token bos = llama_vocab_bos(vocab);
@@ -668,6 +853,7 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeRun(JNIEnv * env, jobject /*th
             room--;
             stat_gen++;
         }
+        const int batch_gen = kBatchSize - room;
         for (int i = 0; i < n_slots && room > 0; i++) {
             Slot & sl = slots[(size_t) i];
             if (sl.state == Slot::PREFIX) {
@@ -699,7 +885,8 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeRun(JNIEnv * env, jobject /*th
         // 3. 解碼
         const int64_t t0 = now_us();
         const int32_t rc = llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
-        stat_decode_us += now_us() - t0;
+        const int64_t took = now_us() - t0;
+        stat_decode_us += took;
         stat_calls++;
         if (rc != 0) {
             if (s->cancel.load()) {
@@ -712,6 +899,14 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeRun(JNIEnv * env, jobject /*th
             }
             break;
         }
+
+        // 這次解碼已經換成新的執行緒池，舊的可以放掉了
+        if (!s->old_pools.empty()) {
+            const PoolApi pools = PoolApi::get();
+            for (auto * p : s->old_pools) if (pools.destroy) pools.destroy(p);
+            s->old_pools.clear();
+        }
+        report_hint(s, took, room == kBatchSize - batch_gen ? batch_gen : 0);
 
         // 4. 保管處建好了：建立它的請求自己也共用過去，接著讀提示剩下的部分
         for (int i = 0; i < n_slots; i++) {
@@ -756,6 +951,12 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeRun(JNIEnv * env, jobject /*th
             }
             sl.pending = tok;
         }
+    }
+
+    // 翻完了就讓執行緒睡著：不暫停的話，它們會忙等一陣子，白白耗電、和收音搶處理器
+    if (s->pool) {
+        const PoolApi pools = PoolApi::get();
+        if (pools.pause) pools.pause(s->pool);
     }
 
     // 只留保管處的前綴，其他序列都清掉
