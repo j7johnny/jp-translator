@@ -68,6 +68,10 @@ class NpuOcrTest {
         var wrong = false
         var savedBroken = false
 
+        /** 接下來幾次載入會遇到 NPU 中斷。 */
+        var interruptions = 0
+        var compileInterrupted = false
+
         private fun make(): OcrModel = object : Fake("npu", runs) {
             override fun run(input: FloatArray, shape: IntArray): Tensor {
                 broken?.invoke()
@@ -80,7 +84,9 @@ class NpuOcrTest {
             }
         }.also { opened += it }
 
-        override fun open(model: File, shape: IntArray, strict: Boolean, saveTo: File?): OcrModel {
+        override fun open(model: File, shape: IntArray, strict: Boolean, saveTo: File?, bestOnly: Boolean): OcrModel {
+            if (compileInterrupted) error("QNN finalize failed. Error code: 1007")
+            assertEquals(model.name == "rec", bestOnly)
             log += "編譯 ${model.name} ${shape.joinToString("x")}"
             saveTo!!.writeText("m")
             File(saveTo.parentFile, "m_qnn.bin").writeText("weights")
@@ -90,6 +96,10 @@ class NpuOcrTest {
         override fun openSaved(saved: File): OcrModel {
             log += "載入 ${saved.parentFile!!.name}"
             if (savedBroken) error("版本不合")
+            if (interruptions > 0) {
+                interruptions--
+                error("LoadCachedQnnContextFromBuffer Failed to create context from binary. Error code: 1007")
+            }
             check(File(saved.parentFile, "m_qnn.bin").isFile)
             return make()
         }
@@ -101,7 +111,7 @@ class NpuOcrTest {
     private var on = true
     private var translating = false
     private var hungNote = ""
-    private fun npu() = NpuOcr(accel, cache, { on }, { translating }, timeoutMs = 300, onHung = { hungNote = it })
+    private fun npu() = NpuOcr(accel, cache, { on }, { translating }, timeoutMs = 300, recoverMs = 10, onHung = { hungNote = it })
     private fun NpuOcr.start() = attach("manga", detFile, recFile, cpu, cpu)
 
     private val page = IntArray(4).also { it[0] = 1; it[1] = 3; it[2] = 64; it[3] = 32 }
@@ -170,6 +180,56 @@ class NpuOcrTest {
         third.warm(c)
         assertEquals(5, accel.log.count { it.startsWith("編譯") })
         assertEquals(Phase.READY, third.status.value.phase)
+    }
+
+    /** NPU 那端的程式中斷（錯誤 1007）多半不是檔案的錯：等一下再試，不要急著把存檔刪掉重新編譯。 */
+    @Test
+    fun interruptedNpuKeepsTheFilesAndTriesAgain() {
+        val first = npu()
+        first.warm(first.start())
+        fun saved() = cache.walk().count { it.name == "ok" }
+        // 中斷一次：等一下再試就好了
+        accel.interruptions = 1
+        val second = npu()
+        second.start()
+        second.awaitPrepared()
+        assertEquals(Phase.READY, second.status.value.phase)
+        assertEquals(1, second.history.count { "再試一次" in it })
+        // 一直中斷：這次用 CPU，不再碰 NPU，存檔留著
+        accel.interruptions = 2
+        accel.log.clear()
+        val third = npu()
+        val c = third.start()
+        third.warm(c)
+        assertEquals(Phase.FAILED, third.status.value.phase)
+        assertEquals(2, accel.log.size)
+        assertEquals(5, saved())
+        assertArrayEquals(cpu.run(picture, page).data, c.det.run(picture, page).data, 0f)
+        // 下次開 App 同一個還是這樣：那個檔案才刪掉
+        accel.interruptions = 2
+        npu().apply { start(); awaitPrepared() }
+        assertEquals(4, saved())
+        // 再下次：其他四個直接用，少的那個重新編譯
+        accel.log.clear()
+        val last = npu()
+        last.warm(last.start())
+        assertEquals(Phase.READY, last.status.value.phase)
+        assertEquals(1, accel.log.count { it.startsWith("編譯") })
+        assertEquals(5, saved())
+    }
+
+    @Test
+    fun interruptedWhileCompilingStopsRightAway() {
+        accel.compileInterrupted = true
+        val n = npu()
+        val a = n.start()
+        n.warm(a)
+        assertEquals(Phase.FAILED, n.status.value.phase)
+        assertFalse(n.usable)
+        // 只試一次，不會每一種大小都去撞
+        assertEquals(1, n.history.count { "編譯失敗" in it })
+        assertFalse(AccelOcr.interrupted(IllegalStateException("QNN graph execute error 1003")))
+        assertFalse(AccelOcr.interrupted(IllegalStateException("shape 1007x48")))
     }
 
     @Test

@@ -185,10 +185,17 @@ class AsrEngine(
      * 可不可以提前辨識（還不確定說完了沒，見 EarlyEndpoint）：辨識到一半停不下來，所以只用夠快的本地模型
      * （SenseVoice 十秒語音約 0.3 秒），雲端、慢的模型、手機內建的都不做。
      */
-    fun canTranscribeEarly(lang: Lang?, useCase: UseCase): Boolean {
-        if (!settings.current.earlyTranslate) return false
-        val local = modelFor(lang, useCase) ?: return false
-        return local.livePreview && !local.asrArch.external && local.asrArch != AsrArch.SENSE_VOICE_ACCEL && !cloudFirst(local)
+    fun canTranscribeEarly(lang: Lang?, useCase: UseCase): Boolean = earlyBlocker(lang, useCase) == null
+
+    /** 不能提前辨識的原因；可以的話是 null。 */
+    fun earlyBlocker(lang: Lang?, useCase: UseCase): String? {
+        if (!settings.current.earlyTranslate) return "開關是關著的"
+        val local = modelFor(lang, useCase) ?: return "沒有本地語音模型"
+        return when {
+            cloudFirst(local) -> "語音辨識用雲端"
+            !local.livePreview || local.asrArch.external || local.asrArch == AsrArch.SENSE_VOICE_ACCEL -> "${local.shortName} 不適合（要用 SenseVoice 這類夠快的）"
+            else -> null
+        }
     }
 
     /** 提前辨識：和 [transcribe] 用同一個本地模型，失敗就算了（正式的會照平常的方式再辨識）。 */

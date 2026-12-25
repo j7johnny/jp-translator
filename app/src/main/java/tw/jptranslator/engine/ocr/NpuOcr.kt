@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import tw.jptranslator.engine.ocr.paddle.OcrModel
 import tw.jptranslator.engine.ocr.paddle.Tensor
 import java.io.File
+import java.time.LocalTime
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
@@ -34,7 +36,9 @@ class NpuOcr(
     /** NPU 正在翻譯：兩個一起跑會互搶，這時文字辨識用 CPU。 */
     private val npuBusy: () -> Boolean,
     private val timeoutMs: Long = 4_000,
-    private val log: (String) -> Unit = {},
+    /** NPU 那端的程式中斷後，等多久再試一次。 */
+    private val recoverMs: Long = 1_500,
+    private val logTo: (String) -> Unit = {},
     /** NPU 沒有回應時呼叫（寫進當機紀錄）。 */
     private val onHung: (String) -> Unit = {},
     /** 在記錄「正在執行的原生步驟」裡執行（App 若在這一步被關掉，下次開啟就知道）。 */
@@ -47,6 +51,18 @@ class NpuOcr(
 
     private val _status = MutableStateFlow(IDLE)
     val status: StateFlow<Status> = _status.asStateFlow()
+
+    /** 最近做了什麼（附在實驗結果裡：下次開 App 有沒有直接載入、花多久，只有這裡看得到）。 */
+    private val events = ArrayDeque<String>()
+    val history: List<String> get() = synchronized(events) { events.toList() }
+
+    private fun log(s: String) {
+        synchronized(events) {
+            events += "${LocalTime.now().truncatedTo(ChronoUnit.SECONDS)} $s"
+            while (events.size > MAX_EVENTS) events.removeFirst()
+        }
+        logTo("文字辨識 NPU：$s")
+    }
 
     /** 這次開 App 不能再用 NPU 的原因。 */
     @Volatile
@@ -88,7 +104,7 @@ class NpuOcr(
     private fun fail(why: String) {
         dead = why
         _status.value = Status(Phase.FAILED, "$why，已改用 CPU；重新開啟 App 後會再試 NPU")
-        log("文字辨識 NPU：$why")
+        log(why)
     }
 
     /** 在 NPU 上執行 [block]；不能用、出錯、沒有回應時回傳 null（呼叫端改用 CPU）。 */
@@ -235,22 +251,40 @@ class NpuOcr(
             report()
         }
 
-        private fun openSaved(d: File): OcrModel? = try {
+        /** 載不進來回傳 null。 */
+        private fun openSaved(d: File): OcrModel? {
+            val crashed = File(d, CRASHED)
+            repeat(2) { again ->
+                try {
+                    return load(d).also { crashed.delete() }
+                } catch (t: Throwable) {
+                    if (!AccelOcr.interrupted(t)) {
+                        // 檔案壞了或系統更新後不能用：刪掉，之後重新編譯
+                        log("存好的 ${d.name} 不能用，會重新編譯（${t.message}）")
+                        d.deleteRecursively()
+                        return null
+                    }
+                    log("載入 ${d.name} 時 NPU 那端的程式中斷（錯誤 1007）${if (again == 0) "，等一下再試一次" else ""}")
+                }
+                if (again == 0) Thread.sleep(recoverMs)
+            }
+            // 多半不是檔案的錯，先留著；下次開 App 還是這樣才刪掉重新編譯
+            if (crashed.isFile) d.deleteRecursively() else runCatching { crashed.writeText("1") }
+            fail("NPU 那端的程式中斷（載入 ${d.name}，錯誤 1007）")
+            return null
+        }
+
+        private fun load(d: File): OcrModel {
             val t0 = System.nanoTime()
-            locked("載入 ${d.name}") { accel.openSaved(File(d, MODEL)) }
-                .also { log("文字辨識 NPU：${d.name} 載入 ${(System.nanoTime() - t0) / 1_000_000} ms") }
-        } catch (t: Throwable) {
-            // 檔案壞了或系統更新後不能用：刪掉，之後重新編譯
-            log("文字辨識 NPU：存好的 ${d.name} 不能用，會重新編譯（${t.message}）")
-            d.deleteRecursively()
-            null
+            return locked("載入 ${d.name}") { accel.openSaved(File(d, MODEL)) }
+                .also { log("${d.name} 從存檔載入 ${(System.nanoTime() - t0) / 1_000_000} ms") }
         }
 
         private fun prepare(key: String, model: File, shape: IntArray, sample: FloatArray) = queue {
             if (closed || !usable || key in models) return@queue
             _status.value = Status(Phase.PREPARING, "準備中（${label(key)}），先用 CPU")
             val d = File(dir, key)
-            val m = (if (File(d, DONE).isFile) openSaved(d) else null) ?: compile(key, d, model, shape, sample)
+            val m = (if (File(d, DONE).isFile) openSaved(d) else null) ?: if (usable) compile(key, d, model, shape, sample) else null
             if (m != null) {
                 models[key] = m
                 detUsed[key] = System.nanoTime()
@@ -272,7 +306,7 @@ class NpuOcr(
             var m: OcrModel? = null
             try {
                 val t0 = System.nanoTime()
-                val opened = locked("編譯 $key") { accel.open(model, shape, strict = true, saveTo = File(tmp, MODEL)) }
+                val opened = locked("編譯 $key") { accel.open(model, shape, strict = true, saveTo = File(tmp, MODEL), bestOnly = key.startsWith("rec-")) }
                 m = opened
                 val ms = (System.nanoTime() - t0) / 1_000_000
                 val isDet = key.startsWith("det-")
@@ -284,7 +318,7 @@ class NpuOcr(
                     lock.unlock()
                 } ?: return null.also { if (!hung) closeQuietly(opened) }
                 val same = if (isDet) sameMap(want, got) else sameText(want, got)
-                log("文字辨識 NPU：$key 編譯 $ms ms，和 CPU 一致 ${"%.0f".format(same * 100)}%")
+                log("$key 編譯 $ms ms，和 CPU 一致 ${"%.0f".format(same * 100)}%")
                 if (same < SAME) {
                     rejected += key
                     closeQuietly(opened)
@@ -297,8 +331,8 @@ class NpuOcr(
                 }
                 return opened
             } catch (t: Throwable) {
-                log("文字辨識 NPU：$key 編譯失敗（${t.message}）")
-                rejected += key
+                log("$key 編譯失敗（${t.message}）")
+                if (AccelOcr.interrupted(t)) fail("NPU 那端的程式中斷（編譯 $key，錯誤 1007）") else rejected += key
                 m?.let(::closeQuietly)
                 return null
             } finally {
@@ -343,7 +377,7 @@ class NpuOcr(
                 try {
                     block()
                 } catch (t: Throwable) {
-                    log("文字辨識 NPU：背景準備失敗（$t）")
+                    log("背景準備失敗（$t）")
                 }
             }
         }
@@ -383,6 +417,10 @@ class NpuOcr(
         private const val MAX_DET_PIXELS = 960 * 960
         private const val MODEL = "m.onnx"
         private const val DONE = "ok"
+
+        /** 上次開 App 時，載入它的時候 NPU 中斷了。 */
+        private const val CRASHED = "crashed"
+        private const val MAX_EVENTS = 24
 
         /** 和 CPU 的結果至少要這麼像才用。 */
         private const val SAME = 0.9

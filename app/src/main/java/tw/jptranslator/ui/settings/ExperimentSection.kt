@@ -55,7 +55,7 @@ internal fun ExperimentSection() {
             "停頓時先翻（對話、字幕）", s.earlyTranslate,
             "停頓一下就先開始辨識和翻譯，真的說完時直接用；接著說就馬上停掉、丟掉，不會顯示也不會念出來。只用本地模型時有效。",
         ) { v -> g.settings.update { it.copy(earlyTranslate = v) } }
-        if (score.begun > 0) Note("這次開 App 以來：${score.report()}")
+        if (score.sentences > 0 || score.begun > 0) Note("這次開 App 以來：${score.report()}")
         SwitchRow(
             "CPU 翻譯時的效能提示", s.perfHint,
             "告訴系統正在趕工，不要太早降速。只影響 CPU 上的翻譯。",

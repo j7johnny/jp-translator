@@ -6,7 +6,9 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import tw.jptranslator.BuildConfig
+import tw.jptranslator.engine.ocr.paddle.BestOnly
 import tw.jptranslator.engine.ocr.paddle.OcrModel
 import tw.jptranslator.engine.ocr.paddle.Tensor
 import java.io.File
@@ -51,7 +53,23 @@ private class QnnOcr(private val context: Context) : AccelOcr {
         return Model(env, session, session.inputNames.first())
     }
 
-    override fun open(model: File, shape: IntArray, strict: Boolean, saveTo: File?): OcrModel {
+    /** 只輸出選中的字的讀字模型（好幾種寬度都從這個檔案編譯）；改不了就用原本的，只是慢一點。 */
+    private fun bestOnly(model: File): File = try {
+        val f = File(context.cacheDir, "ocr-best-${model.length()}-${model.lastModified()}.onnx")
+        if (!f.isFile) {
+            context.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("ocr-best-") }.forEach { it.delete() }
+            BestOnly.convert(model, f)
+        }
+        f
+    } catch (e: Exception) {
+        Log.w("NpuOcr", "讀字模型改不了輸出，用原本的", e)
+        model
+    }
+
+    override fun open(model: File, shape: IntArray, strict: Boolean, saveTo: File?, bestOnly: Boolean): OcrModel =
+        open(if (bestOnly) bestOnly(model) else model, shape, strict, saveTo)
+
+    private fun open(model: File, shape: IntArray, strict: Boolean, saveTo: File?): OcrModel {
         // 每個模型幫「可以變的大小」取的名字不一樣：先用 CPU 打開一次，看輸入的各維叫什麼
         val (input, names) = OrtSession.SessionOptions().use { o ->
             o.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
@@ -84,7 +102,10 @@ private class QnnOcr(private val context: Context) : AccelOcr {
                 }
             }
 
+        private val picksItself = BestOnly.INDEX in session.outputNames
+
         override fun runArgmax(input: FloatArray, shape: IntArray): Tensor {
+            if (picksItself) return runPicked(input, shape)
             val t = run(input, shape)
             val classes = t.shape.last()
             val rows = t.data.size / classes
@@ -98,6 +119,18 @@ private class QnnOcr(private val context: Context) : AccelOcr {
             }
             return Tensor(t.shape.dropLast(1).toIntArray() + 2, out)
         }
+
+        /** NPU 上已經選好了：把「選哪個字」和「機率」排成 [runArgmax] 的樣子。 */
+        private fun runPicked(input: FloatArray, shape: IntArray): Tensor =
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(input), LongArray(shape.size) { shape[it].toLong() }).use { x ->
+                session.run(mapOf(this.input to x)).use { r ->
+                    val index = r.get(BestOnly.INDEX).get() as OnnxTensor
+                    val which = index.longBuffer
+                    val prob = (r.get(BestOnly.PROB).get() as OnnxTensor).floatBuffer
+                    val out = FloatArray(which.remaining() * 2) { if (it % 2 == 0) which.get(it / 2).toFloat() else prob.get(it / 2) }
+                    Tensor(IntArray(index.info.shape.size) { index.info.shape[it].toInt() } + 2, out)
+                }
+            }
 
         override fun close() = session.close()
     }

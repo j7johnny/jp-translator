@@ -271,7 +271,7 @@ class AppGraph(val app: Application) {
                 // 翻譯那邊 NPU 沒有回應過的話，文字辨識也不要用；SenseVoice 在 NPU 上時也讓開
                 enabled = { settings.current.ocrNpu && !llmBackend.npuHung && asr.accelUsed != AsrAccel.NPU },
                 npuBusy = { llmBackend.npuBusy },
-                log = { Log.i("NpuOcr", it) },
+                logTo = { Log.i("NpuOcr", it) },
                 onHung = { what -> CrashReporter.note("文字辨識時 NPU 沒有回應，已改用 CPU", "$what\n\n── NPU 相關記錄 ──\n${npuLog()}") },
                 guarded = { what, block -> NativeGuard.step("ocr-npu", "${OcrEngine.NPU_STEP}：$what", block) },
             )

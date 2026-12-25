@@ -166,7 +166,9 @@ class SpeechPipeline(
 
         // ── 提前開始：第二個 VAD 停頓比較短，只用來猜「說完了」──
         // 建立失敗就只是沒有提前（多一個 VAD 約佔一個核心的 0.5%）
-        val earlyVad = if (tuning.earlySilence > 0 && asr.canTranscribeEarly(lang(), useCase)) {
+        val blocker = asr.earlyBlocker(lang(), useCase)
+        if (tuning.earlySilence > 0) stats.listening(blocker)
+        val earlyVad = if (tuning.earlySilence > 0 && blocker == null) {
             runCatching { createVad(tuning.copy(minSilence = tuning.earlySilence)) }.getOrNull()
         } else {
             null
@@ -193,6 +195,7 @@ class SpeechPipeline(
                 val mine = ahead?.takeIf { it.id == guess?.id }
                 if (seg.size >= AudioFormat.SAMPLE_RATE / 5) {
                     if (mine == null) dropAhead() else ahead = null
+                    if (tuning.earlySilence > 0) stats.sentence()
                     segments.trySend(Sentence(seg, mine, System.nanoTime()))
                 } else {
                     dropAhead()

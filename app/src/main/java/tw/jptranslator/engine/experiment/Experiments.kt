@@ -62,7 +62,7 @@ enum class Experiment(val title: String, val blurb: String) {
     OCR_NPU(
         "文字辨識和翻譯搶不搶 NPU",
         "文字辨識已經改用 NPU，但 NPU 正在翻譯時先讓給翻譯、改用 CPU 辨識。這裡量兩個同時用 NPU 會不會更快、會不會出錯，" +
-            "也確認編譯好的存檔能不能直接載回來。約 1～2 分鐘。",
+            "最後試編譯好的存檔能不能載回來。約 2 分鐘。",
     ),
 }
 
@@ -278,9 +278,9 @@ class Experiments(
         }
         val gain = (on.mean() / off.mean() - 1) * 100
         out.line("平均：關 ${"%.1f".format(off.mean())}、開 ${"%.1f".format(on.mean())} tok/s，開著${if (gain >= 0) "快" else "慢"} ${"%.0f".format(kotlin.math.abs(gain))}%")
-        // 同樣設定每一組之間本來就會差多少：差別比這個小就看不出來
-        val noise = listOf(on, off).maxOf { l -> (l.max() - l.min()) / l.mean() * 100 }
-        out.line("（同一種設定，每一組之間本來就會差 ${"%.0f".format(noise)}%）")
+        // 手機越跑越熱，速度會慢慢變：同一輪裡互相比才公平
+        val each = off.chunked(2).zip(on.chunked(2)) { a, b -> (b.mean() / a.mean() - 1) * 100 }
+        out.line("每一輪開比關快：${each.joinToString("、") { "%.0f".format(it) + "%" }}${if (each.all { it > 3 }) "（每一輪都比較快）" else "（不是每一輪都比較快，差別可能只是誤差）"}")
     }
 
     // ── CPU＋NPU 一起 ────────────────────────────────────────────
@@ -364,19 +364,33 @@ class Experiments(
 
             out.line("App 裡文字辨識的 NPU：${ocr.npu?.status?.value?.text}")
 
-            // 編譯、存檔、關掉、再從存檔載回來（和 App 平常的做法一樣）
+            ocr.npu?.history?.takeIf { it.isNotEmpty() }?.let { out.line("App 裡的紀錄：\n　" + it.joinToString("\n　")) }
+
+            // 和 App 平常一樣：編譯、存檔、一直開著。關掉再載回來會不會出錯，放到最後才試（出錯時 NPU 上的東西會一起失效）
             val tmp = File(app.cacheDir, "ocr-npu-test").apply { deleteRecursively() }
+            val npuModels = LinkedHashMap<String, Pair<OcrModel, IntArray>>()
+            fun saved(what: String) = File(tmp, "$what/m.onnx")
+            /** 空白的影像算一次，回傳毫秒。 */
+            fun once(what: String, m: OcrModel, shape: IntArray): Long {
+                val x = FloatArray(shape.fold(1, Int::times))
+                val t0 = System.nanoTime()
+                if (what.startsWith("rec")) m.runArgmax(x, shape) else m.run(x, shape)
+                return (System.nanoTime() - t0) / 1_000_000
+            }
             fun open(what: String, file: File, shape: IntArray): OcrModel {
                 step("編譯 $what")
-                val saved = File(tmp, "$what/m.onnx").apply { parentFile?.mkdirs() }
+                saved(what).parentFile?.mkdirs()
                 return NativeGuard.step("exp", "實驗：文字模型（$what）放到 NPU") {
                     val t0 = System.nanoTime()
-                    npu.open(file, shape, strict = true, saveTo = saved).close()
-                    val t1 = System.nanoTime()
-                    val m = npu.openSaved(saved)
-                    val mb = saved.parentFile?.listFiles().orEmpty().sumOf { it.length() } / 1e6
-                    out.line("$what：編譯 ${sec((t1 - t0) / 1_000_000)}，存檔 ${"%.0f".format(mb)} MB，載回 ${(System.nanoTime() - t1) / 1_000_000} ms")
-                    keep(m)
+                    val m = npu.open(file, shape, strict = true, saveTo = saved(what), bestOnly = what.startsWith("rec"))
+                    val ms = (System.nanoTime() - t0) / 1_000_000
+                    opened += m
+                    npuModels[what] = m to shape
+                    val mb = saved(what).parentFile?.listFiles().orEmpty().sumOf { it.length() } / 1e6
+                    out.line("$what：編譯 ${sec(ms)}，存檔 ${"%.0f".format(mb)} MB")
+                    once(what, m, shape)
+                    out.line("$what：算一次 ${once(what, m, shape)} ms")
+                    m
                 }
             }
 
@@ -428,6 +442,42 @@ class Experiments(
                     out.line("── NPU 相關記錄 ──\n${npuLog().takeLast(4_000)}")
                 }
             }
+
+            // 一個一個：關掉、從存檔載回來、算一次。哪一步出錯就寫哪一步
+            out.line("── 關掉再從存檔載回來 ──")
+            for ((what, v) in npuModels) {
+                currentJob()?.ensureActive()
+                step("載回 $what")
+                val (m, shape) = v
+                var doing = "關掉"
+                try {
+                    NativeGuard.step("exp", "實驗：文字模型（$what）從存檔載回來") {
+                        opened -= m
+                        m.close()
+                        doing = "載回"
+                        val t0 = System.nanoTime()
+                        val again = keep(npu.openSaved(saved(what)))
+                        val ms = (System.nanoTime() - t0) / 1_000_000
+                        doing = "載回後執行"
+                        out.line("$what：載回 $ms ms，算一次 ${once(what, again, shape)} ms")
+                    }
+                } catch (t: Throwable) {
+                    out.line("$what：${doing}時失敗（${t.message?.take(300)}）")
+                    out.line("── NPU 相關記錄 ──\n${npuLog().takeLast(4_000)}")
+                    delay(2_000)
+                    break
+                }
+            }
+            step("翻譯還能不能用 NPU")
+            out.line(
+                try {
+                    "之後再翻譯（NPU）：正常，8 句 ${sec(onNpu().wallMs)}"
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    "之後再翻譯（NPU）：不能用（${t.message?.take(300)}）"
+                },
+            )
         } finally {
             opened.asReversed().forEach { runCatching { it.close() } }
         }
