@@ -3,6 +3,7 @@ package tw.jptranslator.engine.ocr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import tw.jptranslator.core.NpuGate
 import tw.jptranslator.engine.ocr.paddle.OcrModel
 import tw.jptranslator.engine.ocr.paddle.Tensor
 import java.io.File
@@ -14,7 +15,6 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.locks.ReentrantLock
 
 /**
  * PP-OCR 放到 NPU 上算（手機實測整張畫面 1.32 秒 → 0.50 秒，也把 CPU 讓給別的事）。
@@ -33,11 +33,15 @@ class NpuOcr(
     private val cacheDir: File,
     /** 設定有開、而且 NPU 目前可以用。 */
     private val enabled: () -> Boolean,
-    /** NPU 正在翻譯：兩個一起跑會互搶，這時文字辨識用 CPU。 */
+    /** NPU 正在翻譯或載入翻譯模型：文字辨識先用 CPU。 */
     private val npuBusy: () -> Boolean,
+    /** 和翻譯輪流用：開、關、執行 NPU 模型都要先輪到。 */
+    private val gate: NpuGate = NpuGate(),
     private val timeoutMs: Long = 4_000,
     /** NPU 那端的程式中斷後，等多久再試一次。 */
     private val recoverMs: Long = 1_500,
+    /** 翻譯停下來多久才開始編譯（編譯要好幾秒，中間不能插隊）。 */
+    private val quietMs: Long = 2_000,
     private val logTo: (String) -> Unit = {},
     /** NPU 沒有回應時呼叫（寫進當機紀錄）。 */
     private val onHung: (String) -> Unit = {},
@@ -71,9 +75,6 @@ class NpuOcr(
     /** NPU 沒有回應：卡住的執行緒還在用那些模型，不能關。 */
     @Volatile
     private var hung = false
-
-    /** 開、關、執行 NPU 模型一次只做一件：編譯時執行會被擋住，看起來就像沒有回應。 */
-    private val lock = ReentrantLock()
 
     /** 開、關模型都在這條執行緒上排隊做。 */
     private val prep = Executors.newSingleThreadExecutor { Thread(it, "ocr-npu-prep").apply { isDaemon = true } }
@@ -109,11 +110,11 @@ class NpuOcr(
 
     /** 在 NPU 上執行 [block]；不能用、出錯、沒有回應時回傳 null（呼叫端改用 CPU）。 */
     private fun <T> onNpu(what: String, block: () -> T): T? {
-        if (!usable || npuBusy() || !lock.tryLock()) return null
+        if (!usable || npuBusy() || !gate.enter("文字辨識", 0)) return null
         try {
             return call(what, block)
         } finally {
-            lock.unlock()
+            gate.leave()
         }
     }
 
@@ -305,17 +306,16 @@ class NpuOcr(
             tmp.mkdirs()
             var m: OcrModel? = null
             try {
+                gate.awaitQuiet(quietMs, 30_000)
+                if (closed || !usable) return null
                 val t0 = System.nanoTime()
                 val opened = locked("編譯 $key") { accel.open(model, shape, strict = true, saveTo = File(tmp, MODEL), bestOnly = key.startsWith("rec-")) }
                 m = opened
                 val ms = (System.nanoTime() - t0) / 1_000_000
                 val isDet = key.startsWith("det-")
                 val want = if (isDet) cpuDet.run(sample, shape) else cpuRec.runArgmax(sample, shape)
-                lock.lock()
-                val got = try {
+                val got = mine("試跑 $key") {
                     call("試跑 $key") { if (isDet) opened.run(sample, shape) else opened.runArgmax(sample, shape) }
-                } finally {
-                    lock.unlock()
                 } ?: return null.also { if (!hung) closeQuietly(opened) }
                 val same = if (isDet) sameMap(want, got) else sameText(want, got)
                 log("$key 編譯 $ms ms，和 CPU 一致 ${"%.0f".format(same * 100)}%")
@@ -382,17 +382,19 @@ class NpuOcr(
             }
         }
 
-        private fun <T> locked(what: String, block: () -> T): T {
-            // 正在翻譯的先翻完（最多等一下，不要一直等下去）
-            var waited = 0
-            while (npuBusy() && waited++ < 100) Thread.sleep(100)
-            lock.lock()
+        private fun <T> locked(what: String, block: () -> T): T = mine(what) {
+            var out: Result<T>? = null
+            guarded(what) { out = runCatching(block) }
+            out!!.getOrThrow()
+        }
+
+        /** 等到輪到我們用 NPU（載入翻譯模型最久 [GATE_MS]）。 */
+        private fun <T> mine(what: String, block: () -> T): T {
+            check(gate.enter("文字辨識：$what", GATE_MS)) { "一直輪不到用 NPU" }
             try {
-                var out: Result<T>? = null
-                guarded(what) { out = runCatching(block) }
-                return out!!.getOrThrow()
+                return block()
             } finally {
-                lock.unlock()
+                gate.leave()
             }
         }
     }
@@ -410,8 +412,11 @@ class NpuOcr(
         /** 讀字的寬度（高 48）。一行字多半在 640 以內。電腦上比對：補到這些寬度和原本的結果只差全形／半形符號。 */
         val REC_WIDTHS = listOf(160, 320, 640, 1280)
         private const val DET_SEEN = 2
-        private const val MAX_DET = 2
+
+        /** 螢幕直的、橫的，加上鏡頭直的、橫的。關閉模型時 NPU 曾經中斷（見 docs/手機推論實測報告.md），所以盡量不要關。 */
+        private const val MAX_DET = 4
         private const val MAX_DET_SAVED = 4
+        private const val GATE_MS = 60_000L
 
         /** 找字的畫面最大多少像素（漫畫版最大 960×960；實測過 544×1248）。 */
         private const val MAX_DET_PIXELS = 960 * 960

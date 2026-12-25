@@ -25,6 +25,7 @@ import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
+import tw.jptranslator.core.NpuGate
 import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.core.StartupGuard
@@ -142,16 +143,19 @@ class AppGraph(val app: Application) {
      * 翻譯模型的執行位置：CPU（正式版的 llama.cpp）或 NPU（GenieX）。
      * 沒有打包 GenieX 的版本（-Pnpu=false）只有 CPU。
      */
+    /** 翻譯和文字辨識輪流用 NPU。 */
+    private val npuGate = NpuGate()
     val llmBackend = RoutingLlmBackend(
-        JniLlmBackend {
+        gate = npuGate,
+        cpu = JniLlmBackend {
             LlamaNative.init(
                 app.applicationInfo.nativeLibraryDir,
                 CrashReporter.nativeAbortFile(app).path,
                 File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
             )
         },
-        NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }) { what ->
-            CrashReporter.note("NPU 沒有回應，已改用 CPU", "$what\n\n── NPU 相關記錄 ──\n${npuLog()}")
+        npu = NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }) { what ->
+            CrashReporter.note("NPU 沒有回應，已改用 CPU", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}")
             restartWhenUnused()
         },
     )
@@ -271,22 +275,23 @@ class AppGraph(val app: Application) {
                 // 翻譯那邊 NPU 沒有回應過的話，文字辨識也不要用；SenseVoice 在 NPU 上時也讓開
                 enabled = { settings.current.ocrNpu && !llmBackend.npuHung && asr.accelUsed != AsrAccel.NPU },
                 npuBusy = { llmBackend.npuBusy },
+                gate = npuGate,
                 logTo = { Log.i("NpuOcr", it) },
-                onHung = { what -> CrashReporter.note("文字辨識時 NPU 沒有回應，已改用 CPU", "$what\n\n── NPU 相關記錄 ──\n${npuLog()}") },
+                onHung = { what -> CrashReporter.note("文字辨識時 NPU 沒有回應，已改用 CPU", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}") },
                 guarded = { what, block -> NativeGuard.step("ocr-npu", "${OcrEngine.NPU_STEP}：$what", block) },
             )
         },
     )
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
-    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog)
+    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, npuGate)
 
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {
         val p = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "3000").redirectErrorStream(true).start()
         val want = Regex("geniex|RoutingLlm|QnnSenseVoice|NpuOcr|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
         p.inputStream.bufferedReader().useLines { l -> l.filter { want.containsMatchIn(it) }.toList() }
-            .takeLast(60).joinToString("\n") { it.take(300) }
+            .let(NpuGate::collapse).takeLast(60).joinToString("\n") { it.take(300) }
     }.getOrElse { "讀不到 logcat：$it" }
 
     private val warmedUp = AtomicBoolean(false)

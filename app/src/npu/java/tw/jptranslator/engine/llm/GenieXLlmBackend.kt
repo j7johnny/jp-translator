@@ -301,8 +301,8 @@ class GenieXLlmBackend(
         private const val TAG = "GenieX"
         private const val ERR_GENERIC = -1
 
-        /** 載入最久等多久（正常 2～10 秒）。 */
-        private const val LOAD_MS = 90_000L
+        /** 載入最久等多久（正常 2～10 秒；NPU 沒有回應時再等也不會好）。 */
+        private const val LOAD_MS = 30_000L
 
         /** NPU 上的內容長度上限（設定頁可以選到 8192；NPU 上先限制在 4096，記憶體和速度比較穩）。 */
         const val MAX_CTX = 4096

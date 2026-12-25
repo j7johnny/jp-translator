@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.jptranslator.core.NpuGate
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.llm.LlamaNative
 import tw.jptranslator.engine.llm.LlmBudget
@@ -35,14 +36,18 @@ class NpuFallbackTest {
         var runStatus = 1
         var tokenMs = 0L
         override var hung = false
+
+        /** 載入、翻譯、關閉的當下呼叫。 */
+        var whileUsing: () -> Unit = {}
         val live = HashSet<Long>()
         override var lastError: String? = null
         override fun init() {}
         override fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int): Long {
+            whileUsing()
             if (loadFails || hung) { lastError = "壞了"; return 0 }
             return next.getAndIncrement().also { live += it }
         }
-        override fun free(handle: Long) { check(live.remove(handle)) { "$name 沒有 $handle" } }
+        override fun free(handle: Long) { whileUsing(); check(live.remove(handle)) { "$name 沒有 $handle" } }
         override fun setThreads(handle: Long, threads: Int, threadsBatch: Int) {}
         override fun modelInfo(handle: Long) = name
         override fun hasChatTemplate(handle: Long) = false
@@ -53,6 +58,7 @@ class NpuFallbackTest {
             check(handle in live) { "$name 用了不存在的 $handle" }
             while (true) {
                 val p = callback.next(0) ?: break
+                whileUsing()
                 if (tokenMs > 0) Thread.sleep(tokenMs)
                 if (runStatus >= 0) callback.onToken(0, "$name:${p.toString(Charsets.UTF_8)}".toByteArray())
                 callback.onDone(0, runStatus)
@@ -63,7 +69,8 @@ class NpuFallbackTest {
 
     private val cpu = Fake("cpu", 1_000_000)
     private val npu = Fake("npu", 1)
-    private val routing = RoutingLlmBackend(cpu, npu)
+    private val gate = NpuGate()
+    private val routing = RoutingLlmBackend(cpu, npu, gate)
     private val llm = LocalLlm(routing, budget = { LlmBudget(3, Long.MAX_VALUE) })
     private val file = File.createTempFile("model", ".gguf").apply { deleteOnExit() }
     private fun model(d: LlmDevice) = LlmModel(file, "m", d)
@@ -77,6 +84,32 @@ class NpuFallbackTest {
         assertEquals(LlmDevice.NPU, llm.placementOf(model(LlmDevice.AUTO)))
         assertEquals(LlmDevice.CPU, llm.placementOf(model(LlmDevice.CPU)))
         assertFalse(routing.npuFailed(file.path))
+    }
+
+    /** 載入翻譯模型時文字辨識也不能碰 NPU（1.9.0-beta3 只有翻譯時會讓開）；用完、失敗後都要讓出來。 */
+    @Test
+    fun ocrStaysOffTheNpuWhileTheTranslatorUsesIt() = runBlocking {
+        var seen = 0
+        npu.whileUsing = {
+            seen++
+            assertFalse("文字辨識不應該輪得到", gate.enter("文字辨識", 0))
+        }
+        fun free() = gate.enter("文字辨識", 0).also { if (it) gate.leave() }
+        assertEquals("npu:x", say(LlmDevice.AUTO))
+        assertEquals(2, seen)
+        assertTrue(free() && !routing.npuBusy)
+        npu.runStatus = -1
+        assertTrue(runCatching { say(LlmDevice.AUTO) }.isFailure)
+        assertTrue(free() && !routing.npuBusy)
+        llm.unload()
+        assertTrue(npu.live.isEmpty() && free())
+        npu.loadFails = true
+        assertTrue(runCatching { say(LlmDevice.NPU) }.isFailure)
+        assertTrue(free() && !routing.npuBusy)
+        // 用 CPU 不用排隊
+        assertTrue(gate.enter("文字辨識", 0))
+        assertEquals("cpu:x", say(LlmDevice.CPU))
+        gate.leave()
     }
 
     @Test

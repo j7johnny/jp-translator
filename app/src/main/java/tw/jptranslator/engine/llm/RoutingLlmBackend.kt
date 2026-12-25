@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import tw.jptranslator.core.NpuGate
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -14,7 +15,12 @@ import java.util.concurrent.ConcurrentHashMap
  *  - [LlmDevice.NPU]：只用 NPU；失敗就是失敗（測試、比較用），原因同樣記在 [npuError]。
  *  - [LlmDevice.CPU]：只用 CPU。
  */
-class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBackend?) : LlmBackend {
+class RoutingLlmBackend(
+    private val cpu: LlmBackend,
+    private val npu: NpuLlmBackend?,
+    /** 和文字辨識輪流用 NPU。等太久（不應該發生）就照樣進行。 */
+    private val gate: NpuGate = NpuGate(),
+) : LlmBackend {
 
     private val npuHandles: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
@@ -30,7 +36,7 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
     /** NPU 沒有回應過：這次開 App 都不能再用（指定要用 NPU 的也一樣）。 */
     val npuHung: Boolean get() = npu?.hung == true
 
-    /** NPU 正在翻一句（文字辨識要不要讓開，見 NpuOcr）。 */
+    /** NPU 正在翻一句，或正在載入翻譯模型（文字辨識要不要讓開，見 NpuOcr）。 */
     @Volatile
     var npuBusy = false
         private set
@@ -56,7 +62,14 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
                 _npuError.value = "這個版本沒有 NPU 執行環境"
                 if (device == LlmDevice.NPU) return 0L
             } else {
-                val h = npu.load(path, nCtx, threads, threadsBatch, slots, gpuLayers)
+                npuBusy = true
+                val mine = gate.enter("載入翻譯模型", LOAD_WAIT_MS)
+                val h = try {
+                    npu.load(path, nCtx, threads, threadsBatch, slots, gpuLayers)
+                } finally {
+                    npuBusy = false
+                    if (mine) gate.leave()
+                }
                 if (h != 0L) {
                     npuPaths[h] = path
                     npuHandles += h
@@ -76,7 +89,16 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
     override fun placement(handle: Long): LlmDevice = if (handle in npuHandles) LlmDevice.NPU else LlmDevice.CPU
 
     override fun free(handle: Long) {
-        of(handle).free(handle)
+        if (handle in npuHandles) {
+            val mine = gate.enter("關閉翻譯模型", LOAD_WAIT_MS)
+            try {
+                of(handle).free(handle)
+            } finally {
+                if (mine) gate.leave()
+            }
+        } else {
+            cpu.free(handle)
+        }
         npuHandles -= handle
         npuPaths -= handle
     }
@@ -92,11 +114,20 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
 
     override fun run(handle: Long, maxSlots: Int, params: FloatArray, stats: LongArray?, callback: LlamaNative.RunCallback): Int {
         if (handle !in npuHandles || npu == null) return cpu.run(handle, maxSlots, params, stats, callback)
+        var mine = false
+        fun done() {
+            npuBusy = false
+            if (mine) gate.leave()
+            mine = false
+        }
         val watched = object : LlamaNative.RunCallback by callback {
-            override fun next(slot: Int): ByteArray? = callback.next(slot).also { npuBusy = it != null }
+            override fun next(slot: Int): ByteArray? = callback.next(slot).also {
+                npuBusy = it != null
+                if (it != null) mine = gate.enter("翻譯", RUN_WAIT_MS)
+            }
 
             override fun onDone(slot: Int, status: Int) {
-                npuBusy = false
+                done()
                 // 先記下來再回報：呼叫端收到失敗時就知道可以改用 CPU 重翻（見 TranslationService.translateLocal）。
                 // 內容太長、被取消不是 NPU 的問題
                 if (status < 0 && status != LlamaNative.ERR_PROMPT_TOO_LONG && status != LlamaNative.ERR_CANCELLED) {
@@ -109,8 +140,14 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
         return try {
             npu.run(handle, maxSlots, params, stats, watched)
         } finally {
-            npuBusy = false
+            done()
         }
+    }
+
+    private companion object {
+        /** 文字辨識的一種大小最久編譯約 6 秒。 */
+        const val LOAD_WAIT_MS = 20_000L
+        const val RUN_WAIT_MS = 8_000L
     }
 
     override fun systemInfo(): String {

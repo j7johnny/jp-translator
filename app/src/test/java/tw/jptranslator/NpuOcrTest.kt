@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.jptranslator.core.NpuGate
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.ocr.AccelOcr
 import tw.jptranslator.engine.ocr.NpuOcr
@@ -110,8 +111,9 @@ class NpuOcrTest {
     private val accel = FakeAccel()
     private var on = true
     private var translating = false
+    private val gate = NpuGate()
     private var hungNote = ""
-    private fun npu() = NpuOcr(accel, cache, { on }, { translating }, timeoutMs = 300, recoverMs = 10, onHung = { hungNote = it })
+    private fun npu() = NpuOcr(accel, cache, { on }, { translating }, timeoutMs = 300, recoverMs = 10, quietMs = 0, gate = gate, onHung = { hungNote = it })
     private fun NpuOcr.start() = attach("manga", detFile, recFile, cpu, cpu)
 
     private val page = IntArray(4).also { it[0] = 1; it[1] = 3; it[2] = 64; it[3] = 32 }
@@ -248,6 +250,31 @@ class NpuOcrTest {
         a.det.run(picture, page)
         assertEquals("CPU", a.where())
         assertTrue(accel.runs.isEmpty())
+    }
+
+    /** 正在載入翻譯模型：文字辨識不碰 NPU，等對方用完才準備；這段時間照樣用 CPU 讀得出來。 */
+    @Test
+    fun waitsForItsTurnBeforeTouchingTheNpu() {
+        val n = npu()
+        val a = n.start()
+        assertTrue(gate.enter("載入翻譯模型", 0))
+        repeat(2) { a.det.run(picture, page) }
+        a.rec.runArgmax(rows(3, 320), intArrayOf(3, 3, 48, 320))
+        Thread.sleep(200)
+        assertTrue(accel.log.isEmpty())
+        gate.leave()
+        n.awaitPrepared()
+        assertEquals(5, accel.log.size)
+        // 準備好之後也一樣：輪不到就用 CPU，不等
+        assertTrue(gate.enter("翻譯", 0))
+        a.beginPage()
+        a.det.run(picture, page)
+        assertEquals("CPU", a.where())
+        gate.leave()
+        a.beginPage()
+        a.det.run(picture, page)
+        assertEquals("NPU", a.where())
+        assertTrue(gate.report(), "文字辨識：編譯 det-32x64" in gate.report())
     }
 
     @Test

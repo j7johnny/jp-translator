@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import tw.jptranslator.BuildConfig
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
+import tw.jptranslator.core.NpuGate
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LlmPerf
@@ -62,7 +63,7 @@ enum class Experiment(val title: String, val blurb: String) {
     OCR_NPU(
         "文字辨識和翻譯搶不搶 NPU",
         "文字辨識已經改用 NPU，但 NPU 正在翻譯時先讓給翻譯、改用 CPU 辨識。這裡量兩個同時用 NPU 會不會更快、會不會出錯，" +
-            "最後試編譯好的存檔能不能載回來。約 2 分鐘。",
+            "最後看關掉之後翻譯還正不正常。約 1～2 分鐘。",
     ),
 }
 
@@ -90,6 +91,7 @@ class Experiments(
     /** 暫時改 NPU 的等待方式；null 是恢復照設定。 */
     private val setBusyWait: (Boolean?) -> Unit,
     private val npuLog: () -> String,
+    private val gate: NpuGate,
 ) {
     private val dir = File(app.filesDir, "experiments")
     private fun fileOf(e: Experiment) = File(dir, "${e.name.lowercase()}.txt")
@@ -366,9 +368,19 @@ class Experiments(
 
             ocr.npu?.history?.takeIf { it.isNotEmpty() }?.let { out.line("App 裡的紀錄：\n　" + it.joinToString("\n　")) }
 
-            // 和 App 平常一樣：編譯、存檔、一直開著。關掉再載回來會不會出錯，放到最後才試（出錯時 NPU 上的東西會一起失效）
+            // 和 App 平常一樣：編譯、存檔、一直開著
             val tmp = File(app.cacheDir, "ocr-npu-test").apply { deleteRecursively() }
-            val npuModels = LinkedHashMap<String, Pair<OcrModel, IntArray>>()
+            val npuModels = ArrayList<OcrModel>()
+
+            /** 編譯、關閉時不要和 App 裡正在用 NPU 的撞在一起。 */
+            fun <T> gated(what: String, block: () -> T): T {
+                val mine = gate.enter("實驗：$what", 20_000)
+                try {
+                    return block()
+                } finally {
+                    if (mine) gate.leave()
+                }
+            }
             fun saved(what: String) = File(tmp, "$what/m.onnx")
             /** 空白的影像算一次，回傳毫秒。 */
             fun once(what: String, m: OcrModel, shape: IntArray): Long {
@@ -382,10 +394,10 @@ class Experiments(
                 saved(what).parentFile?.mkdirs()
                 return NativeGuard.step("exp", "實驗：文字模型（$what）放到 NPU") {
                     val t0 = System.nanoTime()
-                    val m = npu.open(file, shape, strict = true, saveTo = saved(what), bestOnly = what.startsWith("rec"))
+                    val m = gated("編譯 $what") { npu.open(file, shape, strict = true, saveTo = saved(what), bestOnly = what.startsWith("rec")) }
                     val ms = (System.nanoTime() - t0) / 1_000_000
                     opened += m
-                    npuModels[what] = m to shape
+                    npuModels += m
                     val mb = saved(what).parentFile?.listFiles().orEmpty().sumOf { it.length() } / 1e6
                     out.line("$what：編譯 ${sec(ms)}，存檔 ${"%.0f".format(mb)} MB")
                     once(what, m, shape)
@@ -443,41 +455,19 @@ class Experiments(
                 }
             }
 
-            // 一個一個：關掉、從存檔載回來、算一次。哪一步出錯就寫哪一步
-            out.line("── 關掉再從存檔載回來 ──")
-            for ((what, v) in npuModels) {
-                currentJob()?.ensureActive()
-                step("載回 $what")
-                val (m, shape) = v
-                var doing = "關掉"
-                try {
-                    NativeGuard.step("exp", "實驗：文字模型（$what）從存檔載回來") {
-                        opened -= m
-                        m.close()
-                        doing = "載回"
-                        val t0 = System.nanoTime()
-                        val again = keep(npu.openSaved(saved(what)))
-                        val ms = (System.nanoTime() - t0) / 1_000_000
-                        doing = "載回後執行"
-                        out.line("$what：載回 $ms ms，算一次 ${once(what, again, shape)} ms")
-                    }
-                } catch (t: Throwable) {
-                    out.line("$what：${doing}時失敗（${t.message?.take(300)}）")
-                    out.line("── NPU 相關記錄 ──\n${npuLog().takeLast(4_000)}")
-                    delay(2_000)
-                    break
-                }
-            }
-            step("翻譯還能不能用 NPU")
+            // 上次（beta2）關掉之後 NPU 中斷過：關完再翻一次，看翻譯有沒有受影響
+            step("關掉後再翻譯")
+            gated("關掉實驗的文字模型") { npuModels.forEach { m -> runCatching { m.close() }.also { opened -= m } } }
             out.line(
                 try {
-                    "之後再翻譯（NPU）：正常，8 句 ${sec(onNpu().wallMs)}"
+                    "關掉文字模型後再翻譯（NPU）：正常，8 句 ${sec(onNpu().wallMs)}"
                 } catch (c: CancellationException) {
                     throw c
                 } catch (t: Throwable) {
-                    "之後再翻譯（NPU）：不能用（${t.message?.take(300)}）"
+                    "關掉文字模型後再翻譯（NPU）：不能用（${t.message?.take(300)}）。請把 App 完全關掉再打開"
                 },
             )
+            out.line("── 誰用過 NPU ──\n${gate.report()}")
         } finally {
             opened.asReversed().forEach { runCatching { it.close() } }
         }
