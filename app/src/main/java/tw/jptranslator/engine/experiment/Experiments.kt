@@ -13,6 +13,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +31,7 @@ import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.ocr.AccelOcr
+import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.ocr.OrtNative
 import tw.jptranslator.engine.ocr.paddle.FixedShapeRec
@@ -46,8 +50,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.concurrent.thread
 
 enum class Experiment(val title: String, val blurb: String) {
     BUSY(
@@ -57,7 +59,11 @@ enum class Experiment(val title: String, val blurb: String) {
     ),
     PERF_HINT("效能提示有沒有用", "CPU 翻譯，效能提示開、關輪流跑（關開開關），比較速度和溫度。約 2 分鐘，手機會變熱。"),
     TOGETHER("CPU＋NPU 一起翻整頁", "同一個模型在 CPU 和 NPU 各載一份，誰有空誰就翻下一句。約 1 分鐘，多用約 1.3 GB 記憶體。"),
-    OCR_NPU("文字辨識改用 NPU", "把 PP-OCR 放到 NPU 上跑，比較速度、讀出來的字一不一樣，和會不會拖慢 NPU 翻譯。第一次要編譯，約 1～3 分鐘。"),
+    OCR_NPU(
+        "文字辨識和翻譯搶不搶 NPU",
+        "文字辨識已經改用 NPU，但 NPU 正在翻譯時先讓給翻譯、改用 CPU 辨識。這裡量兩個同時用 NPU 會不會更快、會不會出錯，" +
+            "也確認編譯好的存檔能不能直接載回來。約 1～2 分鐘。",
+    ),
 }
 
 data class ExperimentState(
@@ -180,34 +186,6 @@ class Experiments(
 
     // ── 手機同時在忙 ─────────────────────────────────────────────
 
-    /** 假裝手機在忙：[n] 條執行緒一直算，數得出來算了多少。 */
-    private class Load(n: Int) {
-        private val rounds = AtomicLong(0)
-
-        @Volatile
-        private var on = true
-        private val since = System.nanoTime()
-
-        init {
-            repeat(n) {
-                thread(name = "fake-load", isDaemon = true) {
-                    var x = 1.0
-                    while (on) {
-                        repeat(20_000) { x = x * 1.0000001 + 0.0000001 }
-                        if (x > 1e300) x = 1.0
-                        rounds.incrementAndGet()
-                    }
-                }
-            }
-        }
-
-        fun count() = rounds.get()
-        fun rate(): Double = rounds.get() / ((System.nanoTime() - since) / 1e9)
-        fun stop() {
-            on = false
-        }
-    }
-
     private suspend fun busy(out: Report) {
         val s = settings.current
         out.line("模型 ${model().name}，8 句；CPU 用 ${s.llmThreads} 條執行緒、同時 ${s.llmParallel} 句")
@@ -233,39 +211,38 @@ class Experiments(
                 false
             }
         }
-        // 只有假負載時它跑多快：拿來算翻譯把別的事拖慢多少
-        step("量假負載本身的速度")
-        val alone = Load(LOAD_THREADS).let { l ->
-            Thread.sleep(3_000)
-            l.rate().also { l.stop() }
+        /** 只有假負載時它跑多快：拿來算翻譯把別的事拖慢多少。先跑一下，讓它編譯好、CPU 加速到穩定再量。 */
+        suspend fun alone(load: BusyLoad): Double {
+            step("量假負載本身的速度")
+            delay(1_500)
+            return load.during { delay(2_000) }.second
         }
 
         for (loaded in listOf(false, true)) {
-            out.line(if (loaded) "── 手機同時在忙（$LOAD_THREADS 條執行緒）──" else "── 手機沒有別的事 ──")
+            out.line(if (loaded) "── 手機同時在忙（${BusyLoad.THREADS} 條執行緒）──" else "── 手機沒有別的事 ──")
             val wall = usable.associateWith { ArrayList<Long>() }
             val first = usable.associateWith { ArrayList<Long>() }
             val cores = usable.associateWith { ArrayList<Double>() }
-            val slowed = usable.associateWith { ArrayList<Double>() }
+            val kept = usable.associateWith { ArrayList<Double>() }
             repeat(2) { round ->
                 for (w in if (round == 0) usable else usable.asReversed()) {
-                    step("${if (loaded) "在忙" else "沒在忙"}：${w.label}，第 ${round + 1}／2 次")
-                    setBusyWait(w.busyWait)
-                    val load = if (loaded) Load(LOAD_THREADS) else null
+                    val load = if (loaded) BusyLoad() else null
                     try {
+                        // 手機越跑越熱：每一次都和緊接在前面量的比
+                        val base = load?.let { alone(it) }
+                        step("${if (loaded) "在忙" else "沒在忙"}：${w.label}，第 ${round + 1}／2 次")
+                        setBusyWait(w.busyWait)
                         val c0 = Process.getElapsedCpuTime()
                         val t0 = System.nanoTime()
-                        val n0 = load?.count() ?: 0
-                        val p = w.run()
-                        val ms = (System.nanoTime() - t0) / 1e6
+                        val p = if (load == null) w.run() else load.during { w.run() }.let { (p, rate) ->
+                            kept.getValue(w) += rate / base!!
+                            p
+                        }
                         wall.getValue(w) += p.wallMs
                         first.getValue(w) += p.firstDoneMs
-                        if (load == null) {
-                            cores.getValue(w) += (Process.getElapsedCpuTime() - c0) / ms
-                        } else {
-                            slowed.getValue(w) += 1 - (load.count() - n0) / (ms / 1000) / alone
-                        }
+                        cores.getValue(w) += (Process.getElapsedCpuTime() - c0) / ((System.nanoTime() - t0) / 1e6)
                     } finally {
-                        load?.stop()
+                        load?.close()
                     }
                     currentJob()?.ensureActive()
                 }
@@ -273,7 +250,7 @@ class Experiments(
             for (w in usable) {
                 out.line(
                     "${w.label}：整頁 ${sec(wall.getValue(w).avg())}，第一句 ${sec(first.getValue(w).avg())}" +
-                        if (loaded) "，別的事慢了 ${"%.0f".format((slowed.getValue(w).mean() * 100).coerceAtLeast(0.0))}%"
+                        if (loaded) "，別的事剩下 ${"%.0f".format(kept.getValue(w).mean() * 100)}% 的速度"
                         else "，平均佔 ${"%.1f".format(cores.getValue(w).mean())} 顆核心",
                 )
             }
@@ -385,70 +362,71 @@ class Experiments(
             show("CPU（${OcrEngine.THREADS} 條執行緒）", cpuTime)
             out.line("開始前已載入的翻譯模型：${llm.placements.value.entries.joinToString { (k, v) -> "$k（${v.joinToString("＋") { it.label }}）" }.ifEmpty { "沒有" }}")
 
-            /** 先要求整個模型都在 NPU 上；不行再讓放不上去的部分用 CPU。 */
+            out.line("App 裡文字辨識的 NPU：${ocr.npu?.status?.value?.text}")
+
+            // 編譯、存檔、關掉、再從存檔載回來（和 App 平常的做法一樣）
+            val tmp = File(app.cacheDir, "ocr-npu-test").apply { deleteRecursively() }
             fun open(what: String, file: File, shape: IntArray): OcrModel {
-                fun once(strict: Boolean) = NativeGuard.step("exp", "實驗：OCR 模型（$what）放到 NPU") {
-                    val t0 = System.nanoTime()
-                    val m = npu.open(file, shape, strict)
-                    out.line("$what：編譯 ${sec((System.nanoTime() - t0) / 1_000_000)}${if (strict) "" else "（有一部分用 CPU 算）"}")
-                    m
-                }
                 step("編譯 $what")
-                return keep(
-                    try {
-                        once(true)
-                    } catch (t: Throwable) {
-                        out.line("$what：不能整個放上 NPU（${t.message?.take(300)}）")
-                        once(false)
-                    },
-                )
+                val saved = File(tmp, "$what/m.onnx").apply { parentFile?.mkdirs() }
+                return NativeGuard.step("exp", "實驗：文字模型（$what）放到 NPU") {
+                    val t0 = System.nanoTime()
+                    npu.open(file, shape, strict = true, saveTo = saved).close()
+                    val t1 = System.nanoTime()
+                    val m = npu.openSaved(saved)
+                    val mb = saved.parentFile?.listFiles().orEmpty().sumOf { it.length() } / 1e6
+                    out.line("$what：編譯 ${sec((t1 - t0) / 1_000_000)}，存檔 ${"%.0f".format(mb)} MB，載回 ${(System.nanoTime() - t1) / 1_000_000} ms")
+                    keep(m)
+                }
             }
 
             val (w, h) = PaddleOcr.detSize(image.width, image.height, f.params.detMaxSide, f.params.stripBudget)
-            val det = try {
-                open("找字 ${w}×$h", f.det, intArrayOf(1, 3, h, w))
+            val mixed = try {
+                val det = open("det-${w}x$h", f.det, intArrayOf(1, 3, h, w))
+                val rec = FixedShapeRec(NpuOcr.REC_WIDTHS.associateWith { open("rec-$it", f.rec, intArrayOf(1, 3, 48, it)) }, cpuRec)
+                PaddleOcr(det, rec, f.keys, f.params)
             } catch (t: Throwable) {
-                out.line("找字：失敗（${t.message?.take(300)}）")
-                null
-            }
-            val rec = try {
-                FixedShapeRec(REC_WIDTHS.associateWith { open("讀字 寬 $it", f.rec, intArrayOf(1, 3, 48, it)) }, cpuRec)
-            } catch (t: Throwable) {
-                out.line("讀字：失敗（${t.message?.take(300)}）")
-                null
-            }
-            if (det == null && rec == null) {
+                out.line("NPU 不能用：${t.message?.take(300)}")
                 out.line("── NPU 相關記錄 ──\n${npuLog().takeLast(4_000)}")
                 return@withContext
             }
+            val cpuOcr = PaddleOcr(opened[1], cpuRec, f.keys, f.params)
 
             step("NPU")
-            val cpuDet = opened[1]
-            val mixed = PaddleOcr(det ?: cpuDet, rec ?: cpuRec, f.keys, f.params)
-            val (npuLines, npuTime) = NativeGuard.step("exp", "實驗：OCR 在 NPU 上執行") { measure(mixed) }
-            show("NPU${if (det == null) "（找字用 CPU）" else if (rec == null) "（讀字用 CPU）" else ""}", npuTime)
+            val (npuLines, npuTime) = NativeGuard.step("exp", "實驗：文字模型在 NPU 上執行") { measure(mixed) }
+            show("NPU", npuTime)
             val a = cpuLines.map { it.text }
             val b = npuLines.map { it.text }
             out.line("讀出來的字：CPU ${a.size} 行、NPU ${b.size} 行，一樣的 ${a.count { it in b }} 行")
             for (t in (a - b.toSet()).take(5)) out.line("　只有 CPU 讀到：$t")
             for (t in (b - a.toSet()).take(5)) out.line("　只有 NPU 讀到：$t")
 
-            // 之前語音辨識放 NPU 會把 NPU 翻譯拖慢四倍：文字辨識會不會也這樣
-            step("NPU 翻譯：文字辨識也在 NPU 上時")
-            try {
-                val with = List(2) { onNpu().wallMs }.avg()
-                val again = NativeGuard.step("exp", "實驗：OCR 在 NPU 上執行") { measure(mixed) }.second
-                show("翻譯之後再辨識一次", again)
-                opened.asReversed().forEach { runCatching { it.close() } }
-                opened.clear()
-                step("NPU 翻譯：文字辨識關掉後")
-                val without = List(2) { onNpu().wallMs }.avg()
-                out.line("NPU 翻 8 句：文字辨識也載在 NPU 上 ${sec(with)}，關掉後 ${sec(without)}")
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                out.line("NPU 翻譯的比較：失敗（${t.message}）")
-                out.line("── NPU 相關記錄 ──\n${npuLog().takeLast(4_000)}")
+            // 即時翻譯時兩個會同時跑：一邊翻、一邊一直辨識
+            suspend fun together(o: PaddleOcr): Pair<Long, List<Long>> = coroutineScope {
+                val times = ArrayList<Long>()
+                val translating = async { List(2) { onNpu().wallMs }.avg() }
+                delay(200)
+                while (translating.isActive) {
+                    val lines = NativeGuard.step("exp", "實驗：文字模型和翻譯同時執行") { o.recognize(image) }
+                    check(lines.isNotEmpty()) { "同時執行時辨識不到字" }
+                    if (translating.isActive) times += o.lastTiming!!.let { it.detMs + it.recMs }
+                }
+                translating.await() to times
+            }
+            step("只翻譯")
+            onNpu()
+            out.line("只翻譯（NPU）：8 句 ${sec(List(2) { onNpu().wallMs }.avg())}")
+            for ((name, o) in listOf("CPU" to cpuOcr, "NPU" to mixed)) {
+                step("NPU 翻譯，同時用 $name 辨識")
+                try {
+                    val (page, times) = together(o)
+                    out.line("NPU 翻譯，同時用 $name 辨識：8 句 ${sec(page)}，辨識一次 ${times.avg()} ms（${times.size} 次，最慢 ${times.maxOrNull() ?: 0} ms）")
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    out.line("NPU 翻譯，同時用 $name 辨識：失敗（${t.message?.take(300)}）")
+                    out.line("── NPU 相關記錄 ──\n${npuLog().takeLast(4_000)}")
+                }
             }
         } finally {
             opened.asReversed().forEach { runCatching { it.close() } }
@@ -460,12 +438,8 @@ class Experiments(
     private companion object {
         const val END = "（完成）"
         const val STOPPED = "（中途停止）"
-        const val LOAD_THREADS = 3
         const val CYCLES = 4
         const val ROUNDS = 3
         const val RUNS = 5
-
-        /** 讀字的模型固定成這幾種寬度；一行字通常在 640 以內。 */
-        val REC_WIDTHS = listOf(320, 640, 1280)
     }
 }

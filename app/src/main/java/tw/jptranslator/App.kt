@@ -48,6 +48,7 @@ import tw.jptranslator.engine.llm.LlmConfig
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.experiment.Experiments
 import tw.jptranslator.engine.ocr.AccelOcrs
+import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.TranslationService
@@ -261,15 +262,29 @@ class AppGraph(val app: Application) {
     /** 提前辨識、翻譯的成績（設定 → 實驗）。 */
     val earlyStats = EarlyStats()
     val speech = SpeechPipeline(app.assets, asr, earlyStats)
-    val ocr = OcrEngine(models, chooser)
+    private val accelOcr = AccelOcrs.create(app)
+    val ocr = OcrEngine(
+        models, chooser,
+        accelOcr?.let { a ->
+            NpuOcr(
+                a, File(app.filesDir, "ocr-npu"),
+                // 翻譯那邊 NPU 沒有回應過的話，文字辨識也不要用；SenseVoice 在 NPU 上時也讓開
+                enabled = { settings.current.ocrNpu && !llmBackend.npuHung && asr.accelUsed != AsrAccel.NPU },
+                npuBusy = { llmBackend.npuBusy },
+                log = { Log.i("NpuOcr", it) },
+                onHung = { what -> CrashReporter.note("文字辨識時 NPU 沒有回應，已改用 CPU", "$what\n\n── NPU 相關記錄 ──\n${npuLog()}") },
+                guarded = { what, block -> NativeGuard.step("ocr-npu", "${OcrEngine.NPU_STEP}：$what", block) },
+            )
+        },
+    )
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
-    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, AccelOcrs.create(app), { npuBusyWaitTest = it }, ::npuLog)
+    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog)
 
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {
         val p = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "3000").redirectErrorStream(true).start()
-        val want = Regex("geniex|RoutingLlm|QnnSenseVoice|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
+        val want = Regex("geniex|RoutingLlm|QnnSenseVoice|NpuOcr|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
         p.inputStream.bufferedReader().useLines { l -> l.filter { want.containsMatchIn(it) }.toList() }
             .takeLast(60).joinToString("\n") { it.take(300) }
     }.getOrElse { "讀不到 logcat：$it" }
@@ -333,6 +348,7 @@ class AppGraph(val app: Application) {
                 .collect { key ->
                     if (key == null) return@collect
                     val u = key[0] as UseCase
+                    if (u == UseCase.CAMERA || u == UseCase.SCREEN) scope.launch { ocr.prepare(u) }
                     translator.prepare(u, key[1] as Lang?)
                     if (key[7] != null) asr.warmUp(Lang.JA, u)
                     if (key[8] != null && key[8] != key[7]) asr.warmUp(Lang.ZH, u)

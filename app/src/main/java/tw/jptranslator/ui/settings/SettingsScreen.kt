@@ -112,7 +112,7 @@ fun SettingsScreen() {
                 Text(
                     if (!g.llmBackend.npuBundled) "這個版本只有 CPU。"
                     else "每一種用法各自選，在「用途」那一頁點用法的卡片 → 翻譯模型下面。預設照建議組合：" +
-                        "都用 NPU，把 CPU 留給影片、遊戲、語音和文字辨識。" +
+                        "都用 NPU，把 CPU 留給影片、遊戲和語音。" +
                         "NPU 不能用、或模型沒在 NPU 上實測過時，自動改用 CPU。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

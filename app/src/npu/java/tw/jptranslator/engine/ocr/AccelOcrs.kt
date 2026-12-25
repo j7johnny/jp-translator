@@ -5,6 +5,8 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
+import android.os.Build
+import tw.jptranslator.BuildConfig
 import tw.jptranslator.engine.ocr.paddle.OcrModel
 import tw.jptranslator.engine.ocr.paddle.Tensor
 import java.io.File
@@ -18,7 +20,38 @@ object AccelOcrs {
 private class QnnOcr(private val context: Context) : AccelOcr {
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
 
-    override fun open(model: File, shape: IntArray, strict: Boolean): OcrModel {
+    override val version: String by lazy {
+        // 系統更新可能換掉 NPU 的驅動程式，所以也算進去
+        val system = Integer.toHexString(Build.FINGERPRINT.hashCode())
+        "${runCatching { env.version }.getOrDefault("x")}-${BuildConfig.VERSION_CODE}-$system"
+    }
+
+    private fun options(strict: Boolean): OrtSession.SessionOptions {
+        val libDir = context.applicationInfo.nativeLibraryDir
+        android.system.Os.setenv(
+            "ADSP_LIBRARY_PATH",
+            listOf(libDir, "/vendor/lib/rfsa/adsp", "/vendor/dsp/cdsp", "/system/lib/rfsa/adsp", "/dsp").joinToString(";"), true,
+        )
+        return OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            if (strict) addConfigEntry("session.disable_cpu_ep_fallback", "1")
+            addQnn(
+                mapOf(
+                    "backend_path" to "$libDir/libQnnHtp.so",
+                    "htp_performance_mode" to "burst",
+                    "enable_htp_fp16_precision" to "1",
+                    "htp_graph_finalization_optimization_mode" to "3",
+                ),
+            )
+        }
+    }
+
+    override fun openSaved(saved: File): OcrModel {
+        val session = options(strict = true).use { env.createSession(saved.path, it) }
+        return Model(env, session, session.inputNames.first())
+    }
+
+    override fun open(model: File, shape: IntArray, strict: Boolean, saveTo: File?): OcrModel {
         // 每個模型幫「可以變的大小」取的名字不一樣：先用 CPU 打開一次，看輸入的各維叫什麼
         val (input, names) = OrtSession.SessionOptions().use { o ->
             o.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
@@ -27,23 +60,12 @@ private class QnnOcr(private val context: Context) : AccelOcr {
                 name to (node.info as TensorInfo).dimensionNames
             }
         }
-        val libDir = context.applicationInfo.nativeLibraryDir
-        android.system.Os.setenv(
-            "ADSP_LIBRARY_PATH",
-            listOf(libDir, "/vendor/lib/rfsa/adsp", "/vendor/dsp/cdsp", "/system/lib/rfsa/adsp", "/dsp").joinToString(";"), true,
-        )
-        val session = OrtSession.SessionOptions().use { o ->
-            o.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        val session = options(strict).use { o ->
             names.forEachIndexed { i, n -> if (!n.isNullOrEmpty()) o.setSymbolicDimensionValue(n, shape[i].toLong()) }
-            if (strict) o.addConfigEntry("session.disable_cpu_ep_fallback", "1")
-            o.addQnn(
-                mapOf(
-                    "backend_path" to "$libDir/libQnnHtp.so",
-                    "htp_performance_mode" to "burst",
-                    "enable_htp_fp16_precision" to "1",
-                    "htp_graph_finalization_optimization_mode" to "3",
-                ),
-            )
+            if (saveTo != null) {
+                o.addConfigEntry("ep.context_enable", "1")
+                o.addConfigEntry("ep.context_file_path", saveTo.path)
+            }
             env.createSession(model.path, o)
         }
         return Model(env, session, input)
@@ -55,7 +77,10 @@ private class QnnOcr(private val context: Context) : AccelOcr {
                 session.run(mapOf(this.input to x)).use { r ->
                     val t = r[0] as OnnxTensor
                     val buf = t.floatBuffer
-                    Tensor(IntArray(t.info.shape.size) { t.info.shape[it].toInt() }, FloatArray(buf.remaining()).also(buf::get))
+                    // 讀字的輸出有好幾 MB：ONNX Runtime 已經複製過一次了，不用再複製
+                    val data = if (buf.hasArray() && buf.arrayOffset() == 0 && buf.array().size == buf.remaining()) buf.array()
+                    else FloatArray(buf.remaining()).also(buf::get)
+                    Tensor(IntArray(t.info.shape.size) { t.info.shape[it].toInt() }, data)
                 }
             }
 

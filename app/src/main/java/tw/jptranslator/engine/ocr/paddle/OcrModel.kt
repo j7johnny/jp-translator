@@ -18,6 +18,9 @@ interface OcrModel : AutoCloseable {
 
     /** 只要最後一維的最大值：回傳的形狀是原本去掉最後一維再加上 2（位置、機率）。 */
     fun runArgmax(input: FloatArray, shape: IntArray): Tensor
+
+    /** 讀字的模型一次最好放幾行；1 是一行一行來，每行不用補到一樣寬。 */
+    val rowsPerRun: Int get() = 8
 }
 
 /** 用 ONNX Runtime 執行的模型（手機上、電腦上的測試都用這個）。 */

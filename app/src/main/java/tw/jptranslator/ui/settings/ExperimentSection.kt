@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.jptranslator.App
 import tw.jptranslator.engine.experiment.Experiment
+import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.ui.common.OutlinedButton
 import tw.jptranslator.ui.common.TextButton
 import tw.jptranslator.ui.theme.InkRule
@@ -59,10 +60,26 @@ internal fun ExperimentSection() {
             "CPU 翻譯時的效能提示", s.perfHint,
             "告訴系統正在趕工，不要太早降速。只影響 CPU 上的翻譯。",
         ) { v -> g.settings.update { it.copy(perfHint = v) } }
+        g.ocr.npu?.let { npu ->
+            val st by npu.status.collectAsState()
+            SwitchRow(
+                "文字辨識用 NPU（相機、螢幕）", s.ocrNpu,
+                "PP-OCRv6 漫畫版放到 NPU 上算，手機實測快約 2.6 倍。NPU 正在翻譯、還沒準備好或出錯時，自動用 CPU。",
+            ) { v ->
+                g.settings.update { it.copy(ocrNpu = v) }
+                // 關掉：把 NPU 上的模型放掉；打開：下次辨識時重新準備
+                npu.retry()
+                scope.launch { g.ocr.release() }
+            }
+            if (s.ocrNpu) {
+                Note("NPU：${st.text}")
+                if (st.phase == NpuOcr.Phase.FAILED) TextButton(onClick = { npu.retry(); scope.launch { g.ocr.release() } }) { Text("再試一次") }
+            }
+        }
         if (g.llmBackend.npuBundled) {
             SwitchRow(
                 "等 NPU 時空轉", s.npuBusyWait,
-                "關著時睡著等，每次 NPU 翻譯少佔一顆 CPU 核心；開著可能快一點點。",
+                "關著時睡著等，NPU 翻譯時少佔約半顆 CPU 核心；開著的話，手機閒著時整頁快約 0.5 秒，手機在忙時幾乎沒差。",
             ) { v -> g.settings.update { it.copy(npuBusyWait = v) } }
         }
 

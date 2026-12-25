@@ -136,10 +136,10 @@ class NpuFallbackTest {
     @Test
     fun pageComparisonPicksTheClearlyFasterOne() {
         fun page(cpuMs: Long, npuMs: Long, error: String? = null) = PageCompare(8, 6, 4, cpuMs, 0, npuMs, 0, error)
-        // 差不多：用 NPU（實際用的時候 CPU 還有別的事）。手機實測的三種情況都是
-        assertEquals(LlmDevice.NPU, page(2900, 3500).winner)
-        assertEquals(LlmDevice.NPU, page(3100, 3600).winner)
-        assertEquals(LlmDevice.NPU, page(4500, 3600).winner)
+        // 手機在忙時實測：7.3 對 3.8 秒
+        assertEquals(LlmDevice.NPU, page(7300, 3800).winner)
+        // 差不多：用 NPU
+        assertEquals(LlmDevice.NPU, page(3500, 3800).winner)
         // CPU 明顯快才用 CPU
         assertEquals(LlmDevice.CPU, page(2000, 3500).winner)
         assertNull(page(2000, 1500, "壞了").winner)

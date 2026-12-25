@@ -30,6 +30,11 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
     /** NPU 沒有回應過：這次開 App 都不能再用（指定要用 NPU 的也一樣）。 */
     val npuHung: Boolean get() = npu?.hung == true
 
+    /** NPU 正在翻一句（文字辨識要不要讓開，見 NpuOcr）。 */
+    @Volatile
+    var npuBusy = false
+        private set
+
     private val _npuError = MutableStateFlow<String?>(null)
 
     /** NPU 最近一次載入或產生失敗的原因；成功載入後清掉。 */
@@ -88,7 +93,10 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
     override fun run(handle: Long, maxSlots: Int, params: FloatArray, stats: LongArray?, callback: LlamaNative.RunCallback): Int {
         if (handle !in npuHandles || npu == null) return cpu.run(handle, maxSlots, params, stats, callback)
         val watched = object : LlamaNative.RunCallback by callback {
+            override fun next(slot: Int): ByteArray? = callback.next(slot).also { npuBusy = it != null }
+
             override fun onDone(slot: Int, status: Int) {
+                npuBusy = false
                 // 先記下來再回報：呼叫端收到失敗時就知道可以改用 CPU 重翻（見 TranslationService.translateLocal）。
                 // 內容太長、被取消不是 NPU 的問題
                 if (status < 0 && status != LlamaNative.ERR_PROMPT_TOO_LONG && status != LlamaNative.ERR_CANCELLED) {
@@ -98,7 +106,11 @@ class RoutingLlmBackend(private val cpu: LlmBackend, private val npu: NpuLlmBack
                 callback.onDone(slot, status)
             }
         }
-        return npu.run(handle, maxSlots, params, stats, watched)
+        return try {
+            npu.run(handle, maxSlots, params, stats, watched)
+        } finally {
+            npuBusy = false
+        }
     }
 
     override fun systemInfo(): String {

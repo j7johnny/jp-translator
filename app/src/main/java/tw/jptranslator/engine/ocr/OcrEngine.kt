@@ -52,7 +52,14 @@ data class OcrBlock(
 )
 
 /** 最近一次文字辨識花的時間，給「慢在哪裡」的顯示用。 */
-data class OcrTiming(val engine: String, val totalMs: Long, val detMs: Long = 0, val recMs: Long = 0, val lines: Int = 0)
+data class OcrTiming(
+    /** 用哪一套引擎、在哪裡算，例如「PP-OCRv6 漫畫版・NPU」。 */
+    val engine: String,
+    val totalMs: Long,
+    val detMs: Long = 0,
+    val recMs: Long = 0,
+    val lines: Int = 0,
+)
 
 /**
  * 離線文字辨識。有兩套引擎，在「設定 → 文字辨識」選：
@@ -61,12 +68,17 @@ data class OcrTiming(val engine: String, val totalMs: Long, val detMs: Long = 0,
  *
  * PP-OCRv6 載入或執行失敗時，這次開 App 就改回 ML Kit（原因放在 [paddleError]），不會讓翻譯整個停擺。
  */
-class OcrEngine(private val models: ModelManager, private val chooser: ModelChooser) {
+class OcrEngine(
+    private val models: ModelManager,
+    private val chooser: ModelChooser,
+    /** 放到 NPU 上算；沒有打包 NPU 的版本是 null。 */
+    val npu: NpuOcr? = null,
+) {
 
     private val japanese by lazy { TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build()) }
     private val chinese by lazy { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) }
 
-    private class Loaded(val specId: String, val det: OcrModel, val rec: OcrModel, val ocr: PaddleOcr)
+    private class Loaded(val specId: String, val det: OcrModel, val rec: OcrModel, val ocr: PaddleOcr, val npu: NpuOcr.Attached?)
 
     private val paddleLock = Mutex()
 
@@ -85,7 +97,10 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
         // 上次 App 被關掉時正在跑 PP-OCR：這次先用內建的，避免一用相機就又閃退。
         // 只停用這一次、不改設定：即時模式幾乎隨時都在辨識，App 因為別的原因被關掉（翻譯模型出錯、記憶體不足）
         // 也會算到這裡來，所以讓使用者按「再試一次」就能恢復。
-        if (NativeGuard.interrupted.any { OCR_STEP in it }) {
+        // 正在 NPU 上算的話，只停用 NPU，照樣用 PP-OCR（CPU）。
+        if (NativeGuard.interrupted.any { NPU_STEP in it }) {
+            npu?.disable("上次 App 意外關閉時正在用 NPU 做這件事，這次先用 CPU。不確定是不是它造成的，可以再試一次")
+        } else if (NativeGuard.interrupted.any { OCR_STEP in it }) {
             Log.w(TAG, "上次在文字辨識時被關閉，這次先用內建的 ML Kit")
             _paddleError.value = "上次 App 意外關閉時正在用它，這次先改用內建的。不確定是不是它造成的，可以再試一次"
         }
@@ -99,6 +114,22 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
 
     /** [useCase] 實際會用哪一套引擎（顯示用）。 */
     fun active(useCase: UseCase): ModelSpec = paddleSpec(useCase) ?: ModelCatalog.ocr.first { it.bundled }
+
+    /** [spec] 可以放到 NPU 上算：只有在手機的 NPU 上實測過的漫畫版。 */
+    fun npuFor(spec: ModelSpec): Boolean = npu != null && spec.id == ModelCatalog.OCR_MANGA
+
+    /** 要開始用相機或螢幕翻譯了：先把模型載好（包含上次編譯好的 NPU 版）。 */
+    suspend fun prepare(useCase: UseCase) {
+        val spec = paddleSpec(useCase) ?: return
+        try {
+            paddleLock.withLock { withContext(Dispatchers.Default) { ensurePaddle(spec) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // 真的要用的時候會再試一次，那時才記下原因
+            Log.w(TAG, "預先載入 PP-OCR 失敗", t)
+        }
+    }
 
     /** 使用者重新選了引擎：之前的失敗紀錄清掉，再給它一次機會。 */
     fun retryPaddle() {
@@ -163,10 +194,14 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
             withContext(Dispatchers.Default) {
                 val start = System.nanoTime()
                 val loaded = ensurePaddle(spec)
-                val lines = NativeGuard.step(OCR_SLOT, "$OCR_STEP（${spec.shortName}）") { loaded.ocr.recognize(pixels, maxLines = maxLines) }
+                val onNpu = loaded.npu?.ready == true
+                loaded.npu?.beginPage()
+                val lines = NativeGuard.step(OCR_SLOT, "${if (onNpu) NPU_STEP else OCR_STEP}（${spec.shortName}）") {
+                    loaded.ocr.recognize(pixels, maxLines = maxLines)
+                }
                 val blocks = PaddleLayout.arrange(lines, merge).mapNotNull { toBlock(it, pixels.width, pixels.height) }
                 val t = loaded.ocr.lastTiming
-                _lastTiming.value = OcrTiming(spec.shortName, (System.nanoTime() - start) / 1_000_000, t?.detMs ?: 0, t?.recMs ?: 0, lines.size)
+                _lastTiming.value = OcrTiming("${spec.shortName}・${loaded.npu?.where() ?: "CPU"}", (System.nanoTime() - start) / 1_000_000, t?.detMs ?: 0, t?.recMs ?: 0, lines.size)
                 blocks
             }
         }
@@ -196,7 +231,8 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
                 det.close()
                 throw t
             }
-            Loaded(spec.id, det, rec, PaddleOcr(det, rec, f.keys, f.params)).also {
+            val onNpu = npu?.takeIf { npuFor(spec) && it.usable }?.attach(spec.id, f.det, f.rec, det, rec)
+            Loaded(spec.id, det, rec, PaddleOcr(onNpu?.det ?: det, onNpu?.rec ?: rec, f.keys, f.params), onNpu).also {
                 paddle = it
                 Log.i(TAG, "已載入 ${spec.shortName}（ONNX Runtime ${OrtNative.nativeVersion()}，字表 ${f.keys.size} 字）")
             }
@@ -205,6 +241,7 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
 
     private fun releasePaddle() {
         paddle?.let {
+            it.npu?.let { n -> npu?.detach(n) }
             runCatching { it.det.close() }
             runCatching { it.rec.close() }
         }
@@ -257,7 +294,10 @@ class OcrEngine(private val models: ModelManager, private val chooser: ModelChoo
         private const val OCR_SLOT = "ocr"
 
         /** 寫進「正在執行的原生步驟」的名稱；下次開 App 用它認出上次是不是當在這裡。 */
-        private const val OCR_STEP = "文字辨識"
+        const val OCR_STEP = "文字辨識"
+
+        /** 同上，正在 NPU 上算。不能包含 [OCR_STEP] 或翻譯的 LocalLlm.NPU_MARK：不然下次連 CPU 版、NPU 翻譯都會被停用。 */
+        const val NPU_STEP = "讀畫面文字・NPU"
 
         /** PP-OCR 用幾條執行緒。翻譯模型同時也在跑，開太多會互搶。 */
         const val THREADS = 4

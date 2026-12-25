@@ -52,8 +52,8 @@ object Recommended {
     /** 為什麼這樣搭（顯示在用途卡片上）。 */
     fun why(useCase: UseCase): String = when (useCase) {
         UseCase.CONVERSATION -> "一次一句：翻譯放 NPU 比較快，語音放 CPU，互不搶運算"
-        UseCase.CAMERA -> "翻譯放 NPU，CPU 留給鏡頭和文字辨識；漫畫版文字辨識直排橫排都準"
-        UseCase.SCREEN -> "翻譯放 NPU，不和正在看的影片、遊戲搶 CPU；漫畫版文字辨識讀得到直排對話框和手寫字"
+        UseCase.CAMERA -> "翻譯和文字辨識都放 NPU，CPU 留給鏡頭；漫畫版文字辨識直排橫排都準"
+        UseCase.SCREEN -> "翻譯和文字辨識都放 NPU，不和正在看的影片、遊戲搶 CPU；漫畫版文字辨識讀得到直排對話框和手寫字"
         UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU，語音放 CPU"
         UseCase.VIDEO_SUBTITLE -> "不趕時間、準確優先：語音用 Whisper turbo（日文最準），翻譯放 NPU"
     }
@@ -109,6 +109,8 @@ object ModelFacts {
         "index-translate-2b" to mapOf(Hardware.CPU to 0.55, Hardware.NPU to 0.30),
         "sensevoice" to mapOf(Hardware.CPU to 0.28),
         ModelCatalog.ASR_SENSE_VOICE_NPU to mapOf(Hardware.NPU to 0.13, Hardware.GPU to 0.26, Hardware.CPU to 0.96),
+        // 1080×2400 的畫面、15 行字
+        ModelCatalog.OCR_MANGA to mapOf(Hardware.CPU to 1.32, Hardware.NPU to 0.50),
         ModelCatalog.ASR_SYSTEM to mapOf(Hardware.SERVICE to 1.5),
         ModelCatalog.ASR_MLKIT to mapOf(Hardware.SERVICE to 1.6),
     )
@@ -151,7 +153,11 @@ object ModelFacts {
             AsrArch.MLKIT -> "Google Play 服務"
             else -> "CPU"
         }
-        ModelKind.OCR -> if (spec.bundled) "Google ML Kit（CPU）" else "CPU"
+        ModelKind.OCR -> when {
+            spec.bundled -> "Google ML Kit（CPU）"
+            npuBundled && spec.id == ModelCatalog.OCR_MANGA -> "NPU 或 CPU（NPU 可以在「一般 → 實驗」關掉）"
+            else -> "CPU"
+        }
     }
 
     /** 電腦上量的速度（[ModelSpec.speed] 裡的數字），沒有就是 null。 */

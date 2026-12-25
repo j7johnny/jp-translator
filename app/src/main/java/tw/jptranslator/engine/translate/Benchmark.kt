@@ -13,6 +13,7 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.Settings
 import tw.jptranslator.core.SettingsStore
+import tw.jptranslator.engine.experiment.BusyLoad
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LlmPerf
 
@@ -24,6 +25,8 @@ data class BenchRow(val threads: Int, val parallel: Int, val perf: LlmPerf? = nu
 
 /**
  * 整頁翻譯（相機、螢幕：一次 [sentences] 句）的 CPU 和 NPU 比較。CPU 用測出來最快的組合、同時翻好幾句；NPU 一句一句翻。
+ * 量的時候另外放幾條執行緒假裝手機在忙（[BusyLoad]）：實際用的時候 CPU 還要播影片、跑遊戲、辨識文字，
+ * 手機閒著時量的速度會選錯（實測閒著時 CPU 快四成，在忙時 NPU 快將近一倍）。
  * 兩邊輪流各跑 [ROUNDS] 次取平均（手機越跑越熱，輪流跑才公平）。
  */
 data class PageCompare(
@@ -37,13 +40,10 @@ data class PageCompare(
     val npuFirstMs: Long = 0,
     val error: String? = null,
 ) {
-    /**
-     * 相機、螢幕用哪一個比較好。測速時手機沒有別的事，實際用的時候 CPU 還要播影片、跑遊戲、辨識文字，
-     * 所以 CPU 要快三成以上才選它，不然就用 NPU。
-     */
+    /** 相機、螢幕用哪一個比較好：手機在忙時，CPU 還是明顯比較快（一成以上）才用 CPU。 */
     val winner: LlmDevice? get() = when {
         error != null || cpuMs <= 0 || npuMs <= 0 -> null
-        npuMs > cpuMs * 1.3 -> LlmDevice.CPU
+        npuMs > cpuMs * 1.1 -> LlmDevice.CPU
         else -> LlmDevice.NPU
     }
 
@@ -98,7 +98,7 @@ data class BenchState(
         }
         best?.let { appendLine("建議：執行緒 ${it.threads}・同時 ${it.parallel} 句") }
         page?.let { p ->
-            appendLine("整頁 ${p.sentences} 句（相機、螢幕翻譯）：")
+            appendLine("整頁 ${p.sentences} 句（相機、螢幕翻譯；另外放 ${BusyLoad.THREADS} 條執行緒假裝手機在忙）：")
             if (p.error != null) {
                 appendLine("NPU 不能比較：${p.error}")
             } else {
@@ -174,9 +174,13 @@ class Benchmark(
         return try {
             val cpu = ArrayList<LlmPerf>()
             val npu = ArrayList<LlmPerf>()
+            // 先載入、暖機：第一次會比較慢，不算進去
+            translator.benchmark(best.threads, 1, LlmDevice.AUTO)
             repeat(PageCompare.ROUNDS) {
-                cpu += translator.benchmark(best.threads, best.parallel, LlmDevice.CPU)
-                npu += translator.benchmark(best.threads, 1, LlmDevice.AUTO)
+                BusyLoad().use {
+                    cpu += translator.benchmark(best.threads, best.parallel, LlmDevice.CPU)
+                    npu += translator.benchmark(best.threads, 1, LlmDevice.AUTO)
+                }
                 if (npu.last().device != LlmDevice.NPU) return base.copy(error = npuError() ?: "這個模型在 NPU 上載入失敗")
             }
             fun avg(l: List<LlmPerf>, f: (LlmPerf) -> Long) = l.sumOf(f) / l.size

@@ -3,6 +3,7 @@ package tw.jptranslator.ui.common
 import tw.jptranslator.App
 import tw.jptranslator.engine.asr.AsrAccel
 import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.models.AsrArch
 import tw.jptranslator.models.Hardware
 import tw.jptranslator.models.ModelFacts
@@ -32,7 +33,11 @@ object EngineInfo {
                 AsrArch.SYSTEM, AsrArch.MLKIT -> Hardware.SERVICE
                 else -> Hardware.CPU
             }
-            ModelKind.OCR -> if (spec.bundled) Hardware.SERVICE else Hardware.CPU
+            ModelKind.OCR -> when {
+                spec.bundled -> Hardware.SERVICE
+                g.ocr.npuFor(spec) && g.ocr.npu?.usable == true -> Hardware.NPU
+                else -> Hardware.CPU
+            }
         }
     }
 
@@ -53,6 +58,8 @@ object EngineInfo {
             ModelKind.OCR -> null
         }
         return when {
+            spec.kind == ModelKind.OCR && planned == Hardware.NPU ->
+                if (g.ocr.npu?.status?.value?.phase == NpuOcr.Phase.READY) planned.label else "NPU（還沒準備好，先用 CPU）"
             planned == Hardware.SERVICE -> if (spec.kind == ModelKind.ASR && spec.asrArch == AsrArch.SYSTEM) "手機內建" else "Google Play 服務"
             actual != null && actual != planned -> "${actual.label}（${planned.label} 不能用）"
             else -> planned.label

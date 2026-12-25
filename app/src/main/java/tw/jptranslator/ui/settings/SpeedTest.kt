@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.App
+import tw.jptranslator.engine.experiment.BusyLoad
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.translate.BenchState
@@ -205,8 +206,8 @@ private fun PageCompareView(p: PageCompare) {
         }
     }
     Text(
-        "相機、螢幕建議用 ${p.winner?.label}。" +
-            if (p.winner == LlmDevice.NPU && p.cpuMs < p.npuMs) "這時手機沒有別的事；實際用的時候 CPU 還要忙影片、遊戲、文字辨識，差不多快就用 NPU。" else "",
+        "相機、螢幕建議用 ${p.winner?.label}。量的時候放了 ${BusyLoad.THREADS} 條執行緒假裝手機在忙，因為實際用的時候 CPU 還要播影片、跑遊戲；" +
+            "所以這裡的 CPU 會比上面慢很多。",
         style = MaterialTheme.typography.bodySmall,
         color = scheme.onSurfaceVariant,
     )

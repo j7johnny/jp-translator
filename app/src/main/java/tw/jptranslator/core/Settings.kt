@@ -106,6 +106,9 @@ data class Settings(
     val asrThreads: Int = 4,
     /** 對話、字幕：停頓一下就先開始辨識和翻譯，真的說完時直接用；接著說就丟掉。 */
     val earlyTranslate: Boolean = true,
+
+    /** 文字辨識（PP-OCRv6 漫畫版）放到 NPU 上算（見 NpuOcr）。 */
+    val ocrNpu: Boolean = true,
     /** CPU 翻譯時告訴系統「正在趕工」（Android 的效能提示），不要太早降頻。 */
     val perfHint: Boolean = true,
     /** 等 NPU 回覆時空轉：可能快一點，但每次翻譯都多佔滿一顆核心。 */
@@ -294,6 +297,7 @@ class SettingsStore(context: Context) {
             bubbleHints = prefs.getBoolean("bubbleHints", d.bubbleHints),
             heatReminder = prefs.getBoolean("heatReminder", d.heatReminder),
             earlyTranslate = prefs.getBoolean("earlyTranslate", d.earlyTranslate),
+            ocrNpu = prefs.getBoolean("ocrNpu", d.ocrNpu),
             perfHint = prefs.getBoolean("perfHint", d.perfHint),
             npuBusyWait = prefs.getBoolean("npuBusyWait", d.npuBusyWait),
             rememberTranslations = prefs.getBoolean("rememberTranslations", d.rememberTranslations),
@@ -386,6 +390,7 @@ class SettingsStore(context: Context) {
             .putBoolean("bubbleHints", s.bubbleHints)
             .putBoolean("heatReminder", s.heatReminder)
             .putBoolean("earlyTranslate", s.earlyTranslate)
+            .putBoolean("ocrNpu", s.ocrNpu)
             .putBoolean("perfHint", s.perfHint)
             .putBoolean("npuBusyWait", s.npuBusyWait)
             .putBoolean("rememberTranslations", s.rememberTranslations)

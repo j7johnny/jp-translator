@@ -102,10 +102,12 @@ class PaddleOcr(
         val out = ArrayList<OcrLine>(items.size)
         var from = 0
         while (from < items.size) {
-            val batch = items.subList(from, min(items.size, from + REC_BATCH))
+            val rows = rec.rowsPerRun
+            val batch = items.subList(from, min(items.size, from + rows))
             from += batch.size
-            // 這一批裡最寬的決定輸入的寬度；比較窄的右邊補 0
-            val maxRatio = max(REC_MIN_WIDTH.toFloat() / REC_HEIGHT, batch.maxOf { it.ratio })
+            // 這一批裡最寬的決定輸入的寬度；比較窄的右邊補 0（一行一行來時，補多少由模型自己決定）
+            val minRatio = if (rows == 1) 1f else REC_MIN_WIDTH.toFloat() / REC_HEIGHT
+            val maxRatio = max(minRatio, batch.maxOf { it.ratio })
             val width = min(REC_MAX_WIDTH, ceil(REC_HEIGHT * maxRatio).toInt())
             val plane = REC_HEIGHT * width
             val input = FloatArray(batch.size * 3 * plane)
@@ -134,7 +136,6 @@ class PaddleOcr(
         private const val REC_HEIGHT = 48
         private const val REC_MIN_WIDTH = 320
         private const val REC_MAX_WIDTH = 2400
-        private const val REC_BATCH = 8
         private const val REC_MIN_CONFIDENCE = 0.5f
 
         /** 即時模式一張畫面最多讀幾行（大的優先）：要快，太小的字先不管。 */
