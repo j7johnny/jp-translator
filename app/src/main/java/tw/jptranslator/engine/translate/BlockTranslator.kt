@@ -88,14 +88,6 @@ class BlockTranslator(
         if (ok && roundCount++ == 0) roundFirst = clock() - roundStart
     }
 
-    /** 沒有東西可以翻了：沒有人還在翻的話，這一輪就結束。 */
-    private fun roundIdle() = synchronized(roundLock) {
-        if (roundActive == 0 && roundCount > 0) {
-            _lastRound.value = Round(roundCount, roundFirst, clock() - roundStart)
-            roundCount = 0
-        }
-    }
-
     private fun needsTranslation(text: String) = text !in _translations.value && text !in failed
 
     private fun available(text: String) = needsTranslation(text) && text !in inFlight
@@ -122,6 +114,21 @@ class BlockTranslator(
                     }
                 }
             }?.also { roundBegin() }
+        }
+    }
+
+    /**
+     * 拿不到東西翻：沒有人還在翻、也沒有還在等的，這一輪就結束。
+     * 拿不到也可能只是剛才名額滿了，而那一塊正好在這時翻完，所以要再看一次有沒有還在等的；
+     * 和 [claim] 用同一個鎖，才不會看到「剛被拿走、還沒算進這一輪」的中間狀態。
+     */
+    private fun roundIdle() = synchronized(slotLock) {
+        if (wanted.value.texts.any(::available)) return@synchronized
+        synchronized(roundLock) {
+            if (roundActive == 0 && roundCount > 0) {
+                _lastRound.value = Round(roundCount, roundFirst, clock() - roundStart)
+                roundCount = 0
+            }
         }
     }
 

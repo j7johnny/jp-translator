@@ -795,6 +795,22 @@ class VisionTest {
         }
     }
 
+    /** 翻得很快時，「名額滿了」和「那一塊翻完了」常常撞在一起：不能以為整輪翻完了，提早結算。 */
+    @Test
+    fun blockTranslatorCountsTheWholeRound(): Unit = runBlocking {
+        val texts = ('a'..'j').map { it.toString() }
+        repeat(6000) { round ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val tr = BlockTranslator(scope, Lang.JA, parallel = { 1 + round % 3 }) { text, _ -> text.uppercase() }
+            try {
+                tr.want(texts)
+                assertEquals("第 $round 輪", texts.size, withTimeout(5000) { tr.lastRound.first { it != null } }!!.count)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
     @Test
     fun blockTranslatorDropsResultsOfTheOldDirection(): Unit = runBlocking {
         // 翻到一半換方向：舊方向的譯文不能混進新的結果
