@@ -80,7 +80,7 @@ class GenieXLlmBackend(
     private fun giveUp(what: String) {
         hung = true
         val polling = runCatching { LlamaNative.nativeNpuBusyWait(false) }.getOrDefault(-1)
-        lastError = "NPU 沒有回應（$what），已改用 CPU；重新開啟 App 後會再試 NPU"
+        lastError = "NPU 沒有回應（$what）；重新開啟 App 後會再試 NPU"
         Log.e(TAG, "$lastError；原本的等待方式 $polling")
         runCatching { onHung("$what\n原本的等待方式：$polling（1＝空轉、0＝睡著等、-1＝查不到）") }
     }

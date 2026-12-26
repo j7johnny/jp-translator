@@ -123,6 +123,61 @@ class NpuFallbackTest {
         assertEquals("cpu:x", say(LlmDevice.CPU))
     }
 
+    /** 1.9.0-beta9：載入 14B 時 NPU 卡住，又用 CPU 載了一份，記憶體不夠，App 被系統關閉。 */
+    @Test
+    fun bigModelIsNotLoadedAgainWhileTheHungCopyHoldsTheMemory() = runBlocking {
+        val sizes = mapOf(file.path to 9_000_000_000L, "/7b.gguf" to 4_600_000_000L, "/small.gguf" to 1_100_000_000L)
+        fun fresh(): Pair<Fake, RoutingLlmBackend> {
+            val n = Fake("npu", 1)
+            return n to RoutingLlmBackend(cpu, n, NpuGate(), sizeOf = { sizes.getValue(it) })
+        }
+        fun RoutingLlmBackend.open(path: String, d: LlmDevice) = load(path, 1024, 4, 4, 1, 0, d)
+
+        // 載入時卡住
+        val (n1, r1) = fresh()
+        val l1 = LocalLlm(r1, budget = { LlmBudget(3, Long.MAX_VALUE) })
+        assertNull(r1.refusal(file.path))
+        n1.whileUsing = { n1.hung = true }
+        for (d in listOf(LlmDevice.AUTO, LlmDevice.CPU, LlmDevice.NPU)) {
+            val e = runCatching { l1.generate(model(d), Sampling(), 8) { "x" } }.exceptionOrNull()
+            assertTrue("$d：$e", e?.message.orEmpty().contains("重新開啟 App"))
+        }
+        assertTrue(cpu.live.isEmpty())
+        assertNotNull(r1.refusal("/7b.gguf"))
+        // 小模型放得下，照樣改用 CPU
+        assertNull(r1.refusal("/small.gguf"))
+        assertTrue(r1.open("/small.gguf", LlmDevice.AUTO) in cpu.live)
+
+        // 翻到一半卡住：關掉也收不回記憶體
+        val (n2, r2) = fresh()
+        val h = r2.open(file.path, LlmDevice.AUTO)
+        n2.hung = true
+        assertNotNull(r2.refusal(file.path))
+        r2.free(h)
+        assertNotNull(r2.refusal(file.path))
+
+        // 卡住的是小模型：大的還放得下
+        val (n3, r3) = fresh()
+        n3.whileUsing = { n3.hung = true }
+        r3.open("/small.gguf", LlmDevice.AUTO)
+        assertNull(r3.refusal(file.path))
+
+        // 只是載入失敗（沒有卡住）：照舊改用 CPU
+        val (n4, r4) = fresh()
+        n4.loadFails = true
+        assertTrue(r4.open(file.path, LlmDevice.AUTO) in cpu.live)
+    }
+
+    @Test
+    fun gateRemembersThatOcrUsedTheNpu() {
+        val g = NpuGate()
+        g.enter("載入翻譯模型", 0); g.leave()
+        assertFalse(g.usedByOcr)
+        g.enter("文字辨識：載入 rec-320", 0); g.leave()
+        g.enter("載入翻譯模型", 0); g.leave()
+        assertTrue(g.usedByOcr)
+    }
+
     @Test
     fun failedNpuLoadFallsBackAndDoesNotKeepTwoCpuCopies() = runBlocking {
         npu.loadFails = true

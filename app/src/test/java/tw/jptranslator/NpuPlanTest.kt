@@ -82,4 +82,17 @@ class NpuPlanTest {
         assertTrue(ModelFacts.npuTested(spec("hy-mt3-7b")))
         assertFalse(ModelFacts.npuTested(spec("index-translate-9b")))
     }
+
+    @Test
+    fun bigModelStartsFreshAfterOcrOrAHang() {
+        val big = 9_000_000_000L
+        val small = 1_100_000_000L
+        assertTrue(NpuPlan.freshStart(onNpu = true, hung = false, usedByOcr = true, bytes = big, loaded = false))
+        assertTrue(NpuPlan.freshStart(onNpu = true, hung = true, usedByOcr = false, bytes = small, loaded = false))
+        // 不用重新開啟：小模型、已經載好了、沒用過文字辨識、本來就用 CPU
+        assertFalse(NpuPlan.freshStart(onNpu = true, hung = false, usedByOcr = true, bytes = small, loaded = false))
+        assertFalse(NpuPlan.freshStart(onNpu = true, hung = false, usedByOcr = true, bytes = big, loaded = true))
+        assertFalse(NpuPlan.freshStart(onNpu = true, hung = false, usedByOcr = false, bytes = big, loaded = false))
+        assertFalse(NpuPlan.freshStart(onNpu = false, hung = true, usedByOcr = true, bytes = big, loaded = false))
+    }
 }

@@ -70,6 +70,13 @@ object NpuPlan {
             .any { step -> name in step || bigNames.none { it in step } }
 
     /**
+     * 要用 [bytes] 這麼大的模型處理影片之前，要不要先重新開啟 App（見 App.needsRestart）。
+     * [hung]：NPU 這次沒有回應過；[usedByOcr]：文字辨識這次用過 NPU；[loaded]：這個模型已經在 NPU 上了。
+     */
+    fun freshStart(onNpu: Boolean, hung: Boolean, usedByOcr: Boolean, bytes: Long, loaded: Boolean): Boolean =
+        onNpu && (hung || (usedByOcr && isBig(bytes) && !loaded))
+
+    /**
      * 大模型放上 NPU 之後，記憶體不能像 CPU 那樣被系統先丟掉再讀回來，不夠時整個 App 會被關掉。
      * 可用的記憶體明顯不夠時回傳說明，夠就是 null。（可用量是系統估的，還能關掉別的 App 騰一點，所以容許少 15%。）
      */

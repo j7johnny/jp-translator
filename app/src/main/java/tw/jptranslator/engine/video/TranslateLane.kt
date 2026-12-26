@@ -169,6 +169,9 @@ class TranslateLane(
                 lastError = "沒有產生譯文"
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VideoJobException) {
+                // 再試也沒有用的（例如 NPU 卡住、模型載不回來）：整個工作停下來，不要每句都失敗一次
+                throw e
             } catch (e: Exception) {
                 lastError = e.message ?: "翻譯失敗"
             }

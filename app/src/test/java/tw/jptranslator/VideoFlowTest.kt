@@ -352,6 +352,28 @@ class VideoFlowTest {
         assertTrue(e is VideoJobException && "連續 10 句" in e.message!!)
     }
 
+    /** NPU 卡住：再試也沒有用，馬上停下來，沒翻到的留著下次接著翻，不要記成「失敗」。 */
+    @Test
+    fun jobLevelTroubleStopsRightAwayAndLeavesTheRestUntouched() = runBlocking {
+        val (_, store) = tempStore()
+        val fake = object : CueTranslator {
+            var asked = 0
+            override suspend fun lines(texts: List<String>, context: List<ContextLine>): List<Translation>? = null
+            override suspend fun one(text: String, from: Lang, context: List<ContextLine>): Translation {
+                if (++asked > 2) throw VideoJobException("NPU 沒有回應")
+                return Translation("中$text", "", true)
+            }
+            override fun offCpu(t: Translation) = true
+        }
+        val lane = TranslateLane("j", store, emptyMap(), fake)
+        lane.show((1..24).map { cue(it) })
+        val e = runCatching { lane.run(complete = true) }.exceptionOrNull()
+        assertTrue(e is VideoJobException && e.message == "NPU 沒有回應")
+        assertEquals(3, fake.asked)
+        assertEquals(2, lane.cues.count { it.translation.isNotBlank() })
+        assertEquals(0, lane.cues.count { it.failed })
+    }
+
     @Test
     fun pausingInTheMiddleKeepsWhatIsDone() = runBlocking {
         val (_, store) = tempStore()

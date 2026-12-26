@@ -70,6 +70,13 @@ object NativeGuard {
         }
     }
 
+    /** App 要自己重新開啟：正在做的步驟（例如背景載入模型）不是當機，之後也不再記。 */
+    fun leaving() {
+        val dir = stepsDir ?: return
+        stepsDir = null
+        dir.listFiles().orEmpty().forEach { it.delete() }
+    }
+
     fun begin(slot: String, label: String) {
         val dir = stepsDir ?: return
         runCatching { File(dir, slot).writeText("$label（${timeNow()} 開始）") }

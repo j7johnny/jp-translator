@@ -236,6 +236,11 @@ class SettingsStore(context: Context) {
     val launchToken: String = prefs.getString("launchToken", null)
         ?: UUID.randomUUID().toString().also { prefs.edit().putString("launchToken", it).apply() }
 
+    /** 等還沒寫進磁碟的設定寫完（App 要自己重新開啟之前）。 */
+    fun flush() {
+        prefs.edit().commit()
+    }
+
     fun update(transform: (Settings) -> Settings) {
         val next = transform(_state.value)
         _state.value = next

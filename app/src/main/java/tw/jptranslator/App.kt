@@ -24,6 +24,8 @@ import tw.jptranslator.engine.selftest.SelfTest
 import tw.jptranslator.core.ThermalWatch
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.ui.MainActivity
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
@@ -56,6 +58,7 @@ import tw.jptranslator.engine.ocr.AccelOcrs
 import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.Benchmark
+import tw.jptranslator.engine.translate.LlmChoice
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.engine.translate.TranslationStore
 import tw.jptranslator.engine.tts.Speaker
@@ -159,7 +162,7 @@ class AppGraph(val app: Application) {
             )
         },
         npu = NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }) { what ->
-            CrashReporter.note("NPU 沒有回應，已改用 CPU", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}")
+            CrashReporter.note("NPU 沒有回應", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}")
             restartWhenUnused()
         },
     )
@@ -200,9 +203,13 @@ class AppGraph(val app: Application) {
      * 這個模型沒在 NPU 上實測過；上次在 NPU 上被關掉；語音也用 NPU（兩個互搶，實測翻譯慢四倍）。
      */
     fun llmDevice(useCase: UseCase, spec: ModelSpec, s: Settings = settings.current): LlmDevice {
-        if (!llmBackend.npuBundled) return LlmDevice.CPU
         // NPU 沒有回應過：指定要用 NPU 的也只能用 CPU
-        if (llmBackend.npuHung || ModelFacts.npuUnsupported(spec) != null) return LlmDevice.CPU
+        return if (llmBackend.npuHung) LlmDevice.CPU else plannedDevice(useCase, spec, s)
+    }
+
+    /** NPU 正常時會在哪裡算（見 [llmDevice]）。 */
+    private fun plannedDevice(useCase: UseCase, spec: ModelSpec, s: Settings): LlmDevice {
+        if (!llmBackend.npuBundled || ModelFacts.npuUnsupported(spec) != null) return LlmDevice.CPU
         s.pinnedDevice(useCase)?.let { return it }
         return when {
             Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || avoidNpu(spec) -> LlmDevice.CPU
@@ -225,7 +232,8 @@ class AppGraph(val app: Application) {
         val pinned = settings.current.pinnedDevice(UseCase.VIDEO_SUBTITLE)
         if (pinned == LlmDevice.CPU || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
         return when {
-            llmBackend.npuHung -> "NPU 這次沒有回應過"
+            // 開始、繼續時會自己先重新開啟 App（見 needsRestart）
+            llmBackend.npuHung -> null
             pinned != null -> null
             avoidNpu(spec) -> "上次用 NPU 時 App 被關閉過，這次先不用"
             llmBackend.npuFailed(models.primaryFile(spec).path) -> "這個翻譯模型這次在 NPU 上失敗過"
@@ -233,10 +241,51 @@ class AppGraph(val app: Application) {
         }
     }
 
-    /** 關掉並重新打開 App（NPU 卡住時，要整個重來才會恢復）。 */
-    fun restartApp() {
+    /**
+     * 開始處理 [job] 之前要不要先重新開啟 App：
+     *  - NPU 這次沒有回應過：整個重來才會恢復；
+     *  - 要用大模型，但這次開 App 已經用 NPU 做過文字辨識。大模型要佔好幾個工作區，在這種情況下載入時
+     *    NPU 卡住過（1.9.0-beta9，原因沒有證實）；從乾淨的狀態開始最保險，也只要一兩秒。
+     */
+    fun needsRestart(job: VideoJob, assumeOcr: Boolean = false): Boolean {
+        val choice = videoChoice(job)
+        val spec = videoModel(job) ?: return false
+        val s = if (choice != null) settings.current.withDevice(UseCase.VIDEO_SUBTITLE, choice.device) else settings.current
+        val file = models.primaryFile(spec)
+        val onNpu = plannedDevice(UseCase.VIDEO_SUBTITLE, spec, s).wantsNpu
+        return NpuPlan.freshStart(
+            onNpu = onNpu, hung = llmBackend.npuHung, usedByOcr = assumeOcr || npuGate.usedByOcr, bytes = file.length(),
+            // 已經好好地放在 NPU 上的，接著用就好
+            loaded = !assumeOcr && llm.placementOf(translator.llmModel(spec, UseCase.VIDEO_SUBTITLE, choice)) == LlmDevice.NPU,
+        ) || videoBlocked(job)
+    }
+
+    /** 這次開 App 不能翻 [job] 了：NPU 沒有回應，卡住的大模型還佔著記憶體。 */
+    fun videoBlocked(job: VideoJob): Boolean = videoModel(job)?.let { llmBackend.refusal(models.primaryFile(it).path) } != null
+
+    private fun videoChoice(job: VideoJob): LlmChoice? = job.options.llmModelId?.let { LlmChoice(it, job.options.llmDevice) }
+
+    /** [job] 要用的本地翻譯模型；不用翻譯、只用雲端、模型不見了是 null。 */
+    private fun videoModel(job: VideoJob): ModelSpec? {
+        if (job.options.sourceLang == Lang.ZH || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
+        val choice = videoChoice(job)
+        return runCatching {
+            if (choice != null) translator.chosen(choice, Lang.JA) else translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
+        }.getOrNull()
+    }
+
+    /** [needsRestart] 之後有可能變成 true（要用 NPU 上的大模型，現在還沒用過文字辨識）。 */
+    fun mayNeedRestart(job: VideoJob): Boolean = needsRestart(job, assumeOcr = true)
+
+    /** 關掉並重新打開 App（NPU 卡住時，要整個重來才會恢復）。[continueVideo]：打開後接著處理這部影片。 */
+    fun restartApp(continueVideo: String? = null) {
         val main = app.packageManager.getLaunchIntentForPackage(app.packageName)?.component ?: return
-        app.startActivity(Intent.makeRestartActivityTask(main))
+        // 設定寫完、正在做的步驟不要算成當機（不然下次會避開 NPU）
+        runCatching { settings.flush() }
+        NativeGuard.leaving()
+        app.startActivity(
+            Intent.makeRestartActivityTask(main).apply { if (continueVideo != null) MainActivity.continueVideo(this, continueVideo, restarted = true) },
+        )
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
@@ -304,7 +353,8 @@ class AppGraph(val app: Application) {
             NpuOcr(
                 a, File(app.filesDir, "ocr-npu"),
                 // 翻譯那邊 NPU 沒有回應過的話，文字辨識也不要用；SenseVoice 在 NPU 上時也讓開
-                enabled = { settings.current.ocrNpu && !llmBackend.npuHung && asr.accelUsed != AsrAccel.NPU },
+                // 處理影片時也不要準備：翻譯的大模型在 NPU 上
+                enabled = { settings.current.ocrNpu && !llmBackend.npuHung && asr.accelUsed != AsrAccel.NPU && !VideoSubtitleBus.running.value },
                 npuBusy = { llmBackend.npuBusy },
                 gate = npuGate,
                 logTo = { Log.i("NpuOcr", it) },

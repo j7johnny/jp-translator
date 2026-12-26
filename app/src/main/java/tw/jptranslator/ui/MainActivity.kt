@@ -3,6 +3,7 @@ package tw.jptranslator.ui
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.widget.Toast
 import tw.jptranslator.core.StartupGuard
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -85,6 +86,7 @@ import tw.jptranslator.ui.screen.ScreenTranslateScreen
 import tw.jptranslator.ui.settings.SettingsPage
 import tw.jptranslator.ui.settings.SettingsTab
 import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.subtitles.VideoBusyScreen
 import tw.jptranslator.ui.subtitles.SubtitlesPage
 import tw.jptranslator.ui.subtitles.SubtitlesScreen
@@ -125,6 +127,9 @@ class MainActivity : ComponentActivity() {
     /** 從捷徑或快速設定方塊進來：打開分頁後直接開始（「screen」或「subtitles」）。 */
     private val requestedStart = MutableStateFlow<String?>(null)
 
+    /** 畫面出現後要接著處理的影片工作，和 App 是不是剛為了它重新開啟。 */
+    private var continueVideo: Pair<String, Boolean>? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 上次一打開就閃退（或這次建立元件失敗）：只顯示原因
@@ -154,6 +159,17 @@ class MainActivity : ComponentActivity() {
                 }
                 AppRoot(incomingText, requestedTab, requestedStart)
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (StartupGuard.safeMode) return
+        // 前景服務要在畫面真的出現之後才能啟動
+        val (id, restarted) = continueVideo ?: return
+        continueVideo = null
+        if (VideoSubtitleService.resume(this, id, restarted, withPaused = true) && restarted) {
+            Toast.makeText(this, "App 重新開啟了，接著處理影片", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -189,6 +205,12 @@ class MainActivity : ComponentActivity() {
             // 同一個 Intent 之後又被送進來（例如畫面重建）時不要再開始一次
             intent.removeExtra(EXTRA_START)
         }
+        intent.getStringExtra(EXTRA_CONTINUE)?.let {
+            if (intent.getStringExtra(EXTRA_TOKEN) == App.graph.settings.launchToken) {
+                continueVideo = it to intent.getBooleanExtra(EXTRA_RESTARTED, false)
+            }
+            intent.removeExtra(EXTRA_CONTINUE)
+        }
     }
 
     companion object {
@@ -199,6 +221,17 @@ class MainActivity : ComponentActivity() {
 
         /** 搭配 [EXTRA_START]：值要等於 SettingsStore.launchToken 才會直接開始。 */
         const val EXTRA_TOKEN = "token"
+
+        /** 影片工作的 id：打開影片轉字幕，接著處理它（一樣要有 [EXTRA_TOKEN]）。 */
+        private const val EXTRA_CONTINUE = "continueVideo"
+        private const val EXTRA_RESTARTED = "restarted"
+
+        /** 讓 [intent] 打開 App 後接著處理影片 [jobId]。[restarted]：App 就是為了它重新開啟的，不要再來一次。 */
+        fun continueVideo(intent: Intent, jobId: String, restarted: Boolean = false): Intent = intent
+            .putExtra(EXTRA_TAB, VideoSubtitleService.NOTIFICATION_TAB)
+            .putExtra(EXTRA_CONTINUE, jobId)
+            .putExtra(EXTRA_RESTARTED, restarted)
+            .putExtra(EXTRA_TOKEN, App.graph.settings.launchToken)
     }
 }
 

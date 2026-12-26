@@ -20,10 +20,16 @@ class NpuGate(private val clock: () -> Long = { System.nanoTime() / 1_000_000 })
     private var current: Pair<String, Long>? = null
     private var lastUsed = Long.MIN_VALUE
 
+    /** 文字辨識（ONNX Runtime QNN）這次開 App 以來用過 NPU：它的模型一直開著，NPU 上不再只有翻譯。 */
+    @Volatile
+    var usedByOcr = false
+        private set
+
     /** 輪到了回傳 true（用完要 [leave]）；等超過 [waitMs] 回傳 false。0 是有人在用就馬上放棄。 */
     fun enter(what: String, waitMs: Long): Boolean {
         val ok = if (waitMs <= 0) turn.tryAcquire() else turn.tryAcquire(waitMs, TimeUnit.MILLISECONDS)
         if (ok) synchronized(entries) { current = what to clock() }
+        if (ok && OCR_NAMES.any(what::startsWith)) usedByOcr = true
         return ok
     }
 
@@ -64,6 +70,9 @@ class NpuGate(private val clock: () -> Long = { System.nanoTime() / 1_000_000 })
 
     companion object {
         private const val MAX = 40
+
+        /** 用文字辨識模型的（見 NpuOcr、Experiments）。 */
+        private val OCR_NAMES = listOf("文字辨識", "實驗：")
 
         /** 連續好幾行一樣的 logcat（時間不算）合成一行，免得把前面的事洗掉。 */
         fun collapse(lines: List<String>): List<String> {

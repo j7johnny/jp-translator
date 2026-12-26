@@ -241,10 +241,12 @@ class VideoSubtitleRunner(
      * 很大的模型要整個放進記憶體，把剛才用的其他模型先卸掉。
      */
     private suspend fun makeRoom(choice: LlmChoice?) {
-        val spec = if (choice != null) graph.translator.chosen(choice, Lang.JA) else graph.translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
-        val file = spec?.let(graph.models::primaryFile) ?: return
+        val file = modelFor(choice)?.let(graph.models::primaryFile) ?: return
         if (NpuPlan.isBig(file.length())) graph.llm.keepOnly(file)
     }
+
+    private fun modelFor(choice: LlmChoice?): ModelSpec? =
+        if (choice != null) graph.translator.chosen(choice, Lang.JA) else graph.translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
 
     /**
      * 先翻一句試試（順便把模型載好）。
@@ -254,6 +256,8 @@ class VideoSubtitleRunner(
         try {
             translator.offCpu(translator.one("こんにちは", Lang.JA, emptyList()))
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: VideoJobException) {
             throw e
         } catch (e: Exception) {
             throw VideoJobException("翻譯還不能用：${e.message ?: "翻譯失敗"}")
@@ -266,8 +270,16 @@ class VideoSubtitleRunner(
         override suspend fun lines(texts: List<String>, context: List<ContextLine>) =
             graph.translator.translateLines(texts, context, UseCase.VIDEO_SUBTITLE, choice)
 
-        override suspend fun one(text: String, from: Lang, context: List<ContextLine>) =
-            graph.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false, choice = choice)
+        override suspend fun one(text: String, from: Lang, context: List<ContextLine>): Translation =
+            try {
+                graph.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false, choice = choice)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val spec = runCatching { modelFor(choice) }.getOrNull()
+                if (spec != null && graph.llmBackend.refusal(graph.models.primaryFile(spec).path) != null) throw VideoJobException(NPU_STUCK_MESSAGE)
+                throw e
+            }
 
         override fun offCpu(t: Translation): Boolean {
             val off = !t.local || graph.translator.lastOnNpu
@@ -509,6 +521,7 @@ class VideoSubtitleRunner(
 
     companion object {
         private const val TAG = "VideoSubtitleRunner"
+        const val NPU_STUCK_MESSAGE = "NPU 沒有回應，先停下來了。做好的都有保留，按「繼續」會重新開啟 App，從停下的地方接著翻"
         const val CANCELLED_MESSAGE = "已取消，可以按「繼續」從停下來的地方接著做"
 
         private const val STATE_SAVE_INTERVAL_MS = 30_000L

@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import tw.jptranslator.App
 import tw.jptranslator.R
 import tw.jptranslator.core.Lang
@@ -216,6 +217,11 @@ class VideoSubtitleService : LifecycleService() {
                     failQueued(low)
                     continue
                 }
+                // NPU 卡住、要重新開啟 App 才能翻：排隊中的先暫停，不要一部一部跟著失敗；接著做時會一起繼續
+                if (App.graph.videoBlocked(next)) {
+                    store.update(next.id, save = true) { if (it.phase == VideoJobPhase.QUEUED) it.copy(phase = VideoJobPhase.PAUSED) else it }
+                    continue
+                }
                 lastAlive = SystemClock.elapsedRealtime()
                 val id = next.id
                 val work = launch(start = CoroutineStart.LAZY) {
@@ -284,7 +290,8 @@ class VideoSubtitleService : LifecycleService() {
             startWorker()
             return
         }
-        store.jobs.value.firstOrNull { it.phase == VideoJobPhase.PAUSED }?.let(::notifyPaused)
+        // 卡住的那一部有自己的通知，從那裡就能一起繼續
+        store.jobs.value.firstOrNull { it.phase == VideoJobPhase.PAUSED && !App.graph.videoBlocked(it) }?.let(::notifyPaused)
         VideoSubtitleBus._running.value = false
         releaseWakeLock()
         store.persist()
@@ -454,6 +461,15 @@ class VideoSubtitleService : LifecycleService() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
+    /** 打開 App 並接著處理 [jobId]。 */
+    private fun continueIntent(requestCode: Int, jobId: String): PendingIntent = PendingIntent.getActivity(
+        this,
+        requestCode,
+        MainActivity.continueVideo(Intent(this, MainActivity::class.java), jobId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
     private fun pauseIntent(): PendingIntent = PendingIntent.getService(
         this, 3, Intent(this, VideoSubtitleService::class.java).setAction(ACTION_PAUSE),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -462,7 +478,8 @@ class VideoSubtitleService : LifecycleService() {
     /** 暫停後留一則通知，可以直接從那裡繼續。 */
     private fun notifyPaused(job: VideoJob) {
         val waiting = store.jobs.value.count { it.phase == VideoJobPhase.PAUSED } - 1
-        val resume = PendingIntent.getForegroundService(
+        // 用大模型的可能要先重新開啟 App（暫停時去用了相機、螢幕翻譯），只有從畫面上才做得到
+        val resume = if (App.graph.mayNeedRestart(job)) continueIntent(4, job.id) else PendingIntent.getForegroundService(
             this, 4, Intent(this, VideoSubtitleService::class.java).setAction(ACTION_RESUME),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -534,13 +551,16 @@ class VideoSubtitleService : LifecycleService() {
             VideoJobPhase.FAILED -> "字幕失敗：${job.displayName}" to (job.error ?: "發生錯誤")
             else -> return // 使用者自己取消的不用通知
         }
+        val stuck = job.phase == VideoJobPhase.FAILED && App.graph.needsRestart(job)
+        val requestCode = finishedNotificationId(job.id)
         val notification = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
-            .setContentIntent(openAppIntent(finishedNotificationId(job.id)))
+            .setContentIntent(if (stuck) continueIntent(requestCode, job.id) else openAppIntent(requestCode))
+            .apply { if (stuck) addAction(0, "重新開啟並接著翻", continueIntent(requestCode, job.id)) }
             .build()
         runCatching {
             getSystemService(NotificationManager::class.java).notify(finishedNotificationId(job.id), notification)
@@ -634,6 +654,34 @@ class VideoSubtitleService : LifecycleService() {
             for (work in VideoSubtitleBus.activeWork.values) work.cancel()
         }
 
+        /**
+         * 有工作要從乾淨的狀態開始（見 AppGraph.needsRestart）：把排隊的都先停成「已暫停」，重新開啟 App 後自動接著做。
+         * 正在處理別的影片時不會打斷它。
+         * @return true：App 等一下就會重新開啟，現在不要開始
+         */
+        private fun restartFirst(context: Context): Boolean {
+            if (VideoSubtitleBus.running.value) return false
+            val job = store.jobs.value.firstOrNull { it.phase == VideoJobPhase.QUEUED && App.graph.needsRestart(it) } ?: return false
+            // 重新開啟之後就讀不到的影片（沒有長期讀取權限）：只能就這樣試
+            val readable = context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
+            if (store.jobs.value.any { it.phase == VideoJobPhase.QUEUED && it.uri !in readable }) return false
+            restarting = true
+            Toast.makeText(context, "先重新開啟 App，再接著處理影片", Toast.LENGTH_SHORT).show()
+            App.graph.scope.launch(Dispatchers.Main) {
+                if (ScreenTranslateBus.running.value) runCatching { ScreenTranslateService.stop(context) }
+                if (SubtitleBus.running.value) runCatching { SubtitleService.stop(context) }
+                // 同時選的其他影片這時也都加進清單了
+                delay(500)
+                withTimeoutOrNull(2_000) { while (ScreenTranslateBus.running.value || SubtitleBus.running.value) delay(50) }
+                pause()
+                withContext(Dispatchers.IO) { store.flush() }
+                App.graph.restartApp(continueVideo = job.id)
+                // 走到這裡代表沒有重新開啟成功：停在「已暫停」，可以再按一次
+                restarting = false
+            }
+            return true
+        }
+
         private fun requeuePaused() {
             for (job in store.jobs.value) {
                 store.update(job.id, save = true) {
@@ -664,9 +712,11 @@ class VideoSubtitleService : LifecycleService() {
          * 接著做失敗、取消或被中斷的工作（從存檔的地方繼續，不會從頭來）。
          * 對「完成但有幾句翻譯失敗」的工作，會只重翻失敗的那幾句再重新存檔。
          * 也就是「重試」。要在 App 畫面開著時呼叫。
+         * @param restarted App 剛為了這個工作重新開啟過：不要再重新開啟一次
+         * @param withPaused 已暫停的其他工作也一起繼續（從通知來的、重新開啟 App 之後）
          * @return 有沒有排進佇列（[VideoJob.canResume] 為 false 的工作不會）
          */
-        fun resume(context: Context, jobId: String): Boolean {
+        fun resume(context: Context, jobId: String, restarted: Boolean = false, withPaused: Boolean = false): Boolean {
             val wasPaused = store.get(jobId)?.phase == VideoJobPhase.PAUSED
             val job = store.update(jobId, save = true) {
                 if (it.canResume) {
@@ -676,9 +726,10 @@ class VideoSubtitleService : LifecycleService() {
                 }
             }
             if (job?.phase != VideoJobPhase.QUEUED) return false
-            // 暫停時是全部一起停的，繼續也一起
-            if (wasPaused) requeuePaused()
-            start(context.applicationContext)
+            runCatching { context.getSystemService(NotificationManager::class.java).cancel(finishedNotificationId(jobId)) }
+            // 暫停時是全部一起停的，繼續也一起（NPU 卡住時排在後面的也停著）
+            if (wasPaused || withPaused || App.graph.videoBlocked(job)) requeuePaused()
+            start(context.applicationContext, restarted)
             return true
         }
 
@@ -809,7 +860,11 @@ class VideoSubtitleService : LifecycleService() {
         fun asrModelChoices(lang: Lang?): List<ModelSpec> =
             App.graph.models.installedModels(ModelKind.ASR).filter { VideoSubtitleRunner.supportsLanguage(it, lang) }
 
-        private fun start(context: Context) {
+        @Volatile
+        private var restarting = false
+
+        private fun start(context: Context, restarted: Boolean = false) {
+            if (restarting || (!restarted && restartFirst(context))) return
             try {
                 ContextCompat.startForegroundService(
                     context,

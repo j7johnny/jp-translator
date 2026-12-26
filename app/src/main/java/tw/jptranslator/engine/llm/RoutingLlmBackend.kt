@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import tw.jptranslator.core.NpuGate
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -20,6 +21,7 @@ class RoutingLlmBackend(
     private val npu: NpuLlmBackend?,
     /** 和文字辨識輪流用 NPU。等太久（不應該發生）就照樣進行。 */
     private val gate: NpuGate = NpuGate(),
+    private val sizeOf: (String) -> Long = { File(it).length() },
 ) : LlmBackend {
 
     private val npuHandles: MutableSet<Long> = ConcurrentHashMap.newKeySet()
@@ -35,6 +37,20 @@ class RoutingLlmBackend(
 
     /** NPU 沒有回應過：這次開 App 都不能再用（指定要用 NPU 的也一樣）。 */
     val npuHung: Boolean get() = npu?.hung == true
+
+    /** 卡在 NPU 上、釋放不掉的模型有多大：載入到一半的，和卡住之後才要關的。 */
+    @Volatile
+    private var stuckBytes = 0L
+
+    /**
+     * NPU 沒有回應之後，卡住的那份大模型還佔著記憶體（重新開 App 才收得回來）。
+     * 這時再用 CPU 載一份大模型，記憶體會不夠，整個 App 會被系統關閉（1.9.0-beta9 發生過）。
+     */
+    override fun refusal(path: String): String? {
+        if (!npuHung || !NpuPlan.isBig(sizeOf(path))) return null
+        val stuck = stuckBytes + npuPaths.values.sumOf(sizeOf)
+        return if (NpuPlan.isBig(stuck)) STUCK else null
+    }
 
     /** NPU 正在翻一句，或正在載入翻譯模型（文字辨識要不要讓開，見 NpuOcr）。 */
     @Volatile
@@ -79,12 +95,14 @@ class RoutingLlmBackend(
                     return h
                 }
                 failedPaths += path
+                if (npu.hung) stuckBytes += sizeOf(path)
                 _npuError.value = npu.lastError ?: "NPU 無法載入這個模型"
                 if (device == LlmDevice.NPU) return 0L
                 // 單元測試裡沒有 Android 的 Log
-                runCatching { Log.i("RoutingLlm", "NPU 載入失敗，改用 CPU：${_npuError.value}") }
+                runCatching { Log.i("RoutingLlm", "NPU 載入失敗${if (refusal(path) == null) "，改用 CPU" else ""}：${_npuError.value}") }
             }
         }
+        if (refusal(path) != null) return 0L
         return cpu.load(path, nCtx, threads, threadsBatch, slots, gpuLayers)
     }
 
@@ -102,6 +120,9 @@ class RoutingLlmBackend(
             cpu.free(handle)
         }
         npuHandles -= handle
+        // 先加再移除：中間查 refusal 時寧可多算
+        val path = npuPaths[handle]
+        if (path != null && npuHung) stuckBytes += sizeOf(path)
         npuPaths -= handle
     }
 
@@ -147,6 +168,8 @@ class RoutingLlmBackend(
     }
 
     private companion object {
+        private const val STUCK = "NPU 沒有回應，剛才的大模型還佔著記憶體，再載一份會不夠用。重新開啟 App 就會恢復"
+
         /** 文字辨識的一種大小最久編譯約 6 秒。 */
         const val LOAD_WAIT_MS = 20_000L
         const val RUN_WAIT_MS = 8_000L

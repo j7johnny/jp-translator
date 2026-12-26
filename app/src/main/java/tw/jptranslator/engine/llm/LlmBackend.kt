@@ -21,6 +21,9 @@ interface LlmBackend {
     /** 最近一次沒辦法在 NPU 上載入的原因；不支援 NPU 的後端是 null。 */
     val npuLoadError: String? get() = null
 
+    /** 現在不能載入 [path] 的原因（[load] 會回傳 0）；沒有限制是 null。 */
+    fun refusal(path: String): String? = null
+
     /** [handle] 實際在哪裡算（顯示用）。 */
     fun placement(handle: Long): LlmDevice = LlmDevice.CPU
 
