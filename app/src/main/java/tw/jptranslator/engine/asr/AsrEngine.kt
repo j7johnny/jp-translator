@@ -55,6 +55,8 @@ data class AsrResult(
     val lang: Lang,
     val engineLabel: String,
     val decodeMs: Long,
+    /** 用哪個本地模型（[ModelSpec.id]）；雲端是空的。 */
+    val modelId: String = "",
 )
 
 /**
@@ -73,6 +75,8 @@ class AsrEngine(
     private val mlKitAsr: MlKitAsr? = null,
     /** SenseVoice NPU／GPU 版（[AsrArch.SENSE_VOICE_ACCEL]）；沒有打包 ONNX Runtime QNN 版時是 null。 */
     private val accelAsr: AccelAsr? = null,
+    /** 記下實際使用時每個模型花多久。 */
+    val times: AsrTimes = AsrTimes(null),
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "asr").apply { priority = Thread.MAX_PRIORITY - 1 }
@@ -84,8 +88,21 @@ class AsrEngine(
      */
     private val recognizers = LinkedHashMap<String, Loaded>(4, 0.75f, true)
 
-    /** [configLang] 是目前設定裡的語言（SenseVoice、Whisper 的語言寫在設定裡，換語言要 setConfig）。 */
-    private class Loaded(val spec: ModelSpec, val recognizer: OfflineRecognizer, var configLang: String)
+    private class Loaded(val spec: ModelSpec, val engine: Engine)
+
+    /** 載入好的辨識器：大多用 sherpa-onnx，它還不支援的（[AsrArch.HAAS_V15]、[AsrArch.COHERE_V2]）用 [OrtAsr]。 */
+    private sealed interface Engine {
+        fun release()
+
+        /** [configLang] 是目前設定裡的語言（SenseVoice、Whisper 的語言寫在設定裡，換語言要 setConfig）。 */
+        class Sherpa(val recognizer: OfflineRecognizer, var configLang: String) : Engine {
+            override fun release() = recognizer.release()
+        }
+
+        class Ort(val asr: OrtAsr) : Engine {
+            override fun release() = asr.close()
+        }
+    }
 
     private val _status = MutableStateFlow<AsrStatus>(AsrStatus.Idle)
     /** 最近一次載入辨識模型的狀態（UI 顯示「載入中」用）。 */
@@ -126,7 +143,7 @@ class AsrEngine(
             runCatching { withContext(dispatcher) { loadAccel(spec) } }
             return
         }
-        runCatching { withContext(dispatcher) { recognizer(spec) } }
+        runCatching { withContext(dispatcher) { recognizer(spec, useCase) } }
     }
 
     /**
@@ -163,7 +180,7 @@ class AsrEngine(
             )
         }
         return try {
-            transcribeLocal(local, samples, lang)
+            transcribeLocal(local, samples, lang, useCase, partial)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -200,15 +217,16 @@ class AsrEngine(
 
     /** 提前辨識：和 [transcribe] 用同一個本地模型，失敗就算了（正式的會照平常的方式再辨識）。 */
     suspend fun transcribeEarly(samples: FloatArray, lang: Lang?, useCase: UseCase): AsrResult? =
-        modelFor(lang, useCase)?.let { transcribeLocal(it, samples, lang) }
+        modelFor(lang, useCase)?.let { transcribeLocal(it, samples, lang, useCase) }
 
     /**
      * 用指定的本地模型辨識：不看設定裡選的是哪個模型，也不會改用雲端。
      * 影片轉字幕用，可以替單一工作指定比較準（比較慢）的模型而不影響平常的設定。
+     * [useCase]：記運作時間用；null 是不要記（測速）。
      */
-    suspend fun transcribeWith(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult =
+    suspend fun transcribeWith(spec: ModelSpec, samples: FloatArray, lang: Lang?, useCase: UseCase? = null): AsrResult =
         try {
-            transcribeLocal(spec, samples, lang)
+            transcribeLocal(spec, samples, lang, useCase)
         } catch (e: CancellationException) {
             throw e
         } catch (e: AsrException) {
@@ -299,11 +317,31 @@ class AsrEngine(
             AsrResult(finish(raw, detected), detected, "本地・SenseVoice（${accelUsed?.label ?: "NPU 版"}）", System.currentTimeMillis() - t0)
         }
 
-    private suspend fun transcribeLocal(spec: ModelSpec, samples: FloatArray, lang: Lang?): AsrResult =
+    /** 用本地模型辨識，並記下花多久（[useCase] 是 null 時不記）。 */
+    private suspend fun transcribeLocal(spec: ModelSpec, samples: FloatArray, lang: Lang?, useCase: UseCase?, partial: Boolean = false): AsrResult {
+        val r = decodeLocal(spec, samples, lang, useCase).copy(modelId = spec.id)
+        if (useCase != null) {
+            if (partial) times.preview(spec.id, useCase, r.decodeMs)
+            else times.sentence(spec.id, useCase, samples.size * 1000L / AudioFormat.SAMPLE_RATE, r.decodeMs)
+        }
+        return r
+    }
+
+    /** 載入 [spec]（已經載好就馬上回來），回傳花了幾毫秒。測速用。 */
+    suspend fun load(spec: ModelSpec): Long = withContext(dispatcher) {
+        val t0 = System.nanoTime()
+        recognizer(spec, null)
+        (System.nanoTime() - t0) / 1_000_000
+    }
+
+    private suspend fun decodeLocal(spec: ModelSpec, samples: FloatArray, lang: Lang?, useCase: UseCase?): AsrResult =
         if (spec.asrArch.external) transcribeExternal(spec, samples, lang)
         else if (spec.asrArch == AsrArch.SENSE_VOICE_ACCEL) transcribeAccel(spec, samples, lang)
         else withContext(dispatcher) {
-            val loaded = recognizer(spec)
+            val loaded = when (val engine = recognizer(spec, useCase).engine) {
+                is Engine.Ort -> return@withContext transcribeOrt(spec, engine.asr, samples, lang)
+                is Engine.Sherpa -> engine
+            }
             val rec = loaded.recognizer
             // SenseVoice、Whisper 的語言設定在辨識時才讀取，可以直接換；空字串 = 自動判斷
             val want = lang?.code ?: ""
@@ -348,36 +386,48 @@ class AsrEngine(
             }
         }
 
+    /** 直接用 ONNX Runtime 跑的模型。這兩種都不會說出它判斷的語言：沒指定時用這個模型的第一個語言。 */
+    private fun transcribeOrt(spec: ModelSpec, engine: OrtAsr, samples: FloatArray, lang: Lang?): AsrResult {
+        val want = lang?.takeIf { it in spec.languages } ?: spec.languages.first()
+        val t0 = System.currentTimeMillis()
+        val raw = NativeGuard.step("asr", "用 ${spec.name} 辨識語音") { engine.transcribe(samples, want) }
+        return AsrResult(finish(raw, want), want, "本地・${spec.name}", System.currentTimeMillis() - t0)
+    }
+
     /** 清掉雜訊產生的單獨標點、多餘空白；中文轉成台灣正體。 */
     private fun finish(raw: String, lang: Lang): String {
         var t = raw.trim()
         if (lang == Lang.JA || lang == Lang.ZH) {
-            t = tidyCjkSpaces(t)
+            t = fullWidthMarks(tidyCjkSpaces(t), lang)
         }
         if (t.none { it.isLetterOrDigit() }) return ""
         if (lang == Lang.ZH && settings.current.forceTaiwanChinese) t = TaiwanTerms.toTaiwan(openCC.s2twp(t))
         return t
     }
 
-    private fun recognizer(spec: ModelSpec): Loaded {
+    private fun recognizer(spec: ModelSpec, useCase: UseCase?): Loaded {
         val threads = settings.current.asrThreads.coerceIn(1, 8)
         val key = "${spec.id}|$threads"
         recognizers[key]?.let { return it }
         // 換掉執行緒設定不同的舊辨識器，並限制同時載入的數量與大小（最久沒用的先卸）
-        recognizers.keys.filter { it.startsWith("${spec.id}|") }.forEach { recognizers.remove(it)?.recognizer?.release() }
+        recognizers.keys.filter { it.startsWith("${spec.id}|") }.forEach { recognizers.remove(it)?.engine?.release() }
         while (recognizers.isNotEmpty() &&
             (recognizers.size >= MAX_LOADED || recognizers.values.sumOf { it.spec.totalBytes } + spec.totalBytes > MAX_LOADED_BYTES)
         ) {
             val eldest = recognizers.keys.first()
-            recognizers.remove(eldest)?.recognizer?.release()
+            recognizers.remove(eldest)?.engine?.release()
         }
         val t0 = System.currentTimeMillis()
         _status.value = AsrStatus.Loading(spec.name, t0)
         try {
-            val config = buildConfig(spec, threads)
-            val rec = try {
+            val engine = try {
                 NativeGuard.step("asr", "載入語音模型 ${spec.name}") {
-                    OfflineRecognizer(assetManager = null, config = config)
+                    if (spec.asrArch == AsrArch.HAAS_V15 || spec.asrArch == AsrArch.COHERE_V2) {
+                        Engine.Ort(OrtAsr.load(spec.asrArch, threads) { name -> models.fileOf(spec, spec.files.first { it.path == name }) })
+                    } else {
+                        // buildConfig 一律從自動判斷語言開始
+                        Engine.Sherpa(OfflineRecognizer(assetManager = null, config = buildConfig(spec, threads)), configLang = "")
+                    }
                 }
             } catch (e: IllegalArgumentException) {
                 throw AsrException("無法載入 ${spec.name}，請刪除後重新下載")
@@ -388,10 +438,10 @@ class AsrEngine(
             }
             val now = System.currentTimeMillis()
             Log.i(TAG, "載入 ${spec.name} 花了 ${now - t0} ms")
-            // buildConfig 一律從自動判斷語言開始
-            val loaded = Loaded(spec, rec, configLang = "")
+            val loaded = Loaded(spec, engine)
             recognizers[key] = loaded
             _status.value = AsrStatus.Ready(spec.name, now - t0, now)
+            if (useCase != null) times.loaded(spec.id, useCase, now - t0)
             return loaded
         } catch (e: Throwable) {
             _status.value = AsrStatus.Error(e.message ?: "無法載入 ${spec.name}")
@@ -429,6 +479,16 @@ class AsrEngine(
                 ),
                 tokens = path("tokens.txt"),
                 modelType = "transducer",
+            )
+            // 日文專用的 FastConformer＋TDT（Haas v1.0）：解碼的方式和一般 transducer 不同，要指定 nemo_transducer
+            AsrArch.NEMO_TRANSDUCER -> OfflineModelConfig(
+                transducer = OfflineTransducerModelConfig(
+                    encoder = path("encoder.quantized.onnx"),
+                    decoder = path("decoder.onnx"),
+                    joiner = path("joiner.onnx"),
+                ),
+                tokens = path("tokens.txt"),
+                modelType = "nemo_transducer",
             )
             AsrArch.MOONSHINE -> OfflineModelConfig(
                 moonshine = OfflineMoonshineModelConfig(
@@ -473,13 +533,14 @@ class AsrEngine(
                 tokens = path(spec.files.first { it.path.endsWith("tokens.txt") }.path),
                 modelType = "whisper",
             )
-            AsrArch.SYSTEM, AsrArch.MLKIT, AsrArch.SENSE_VOICE_ACCEL, null -> throw AsrException("${spec.name} 不是 sherpa-onnx 的語音辨識模型")
+            AsrArch.HAAS_V15, AsrArch.COHERE_V2, AsrArch.SYSTEM, AsrArch.MLKIT, AsrArch.SENSE_VOICE_ACCEL, null -> throw AsrException("${spec.name} 不是 sherpa-onnx 的語音辨識模型")
         }.apply {
             numThreads = threads
             provider = "cpu"
         }
         return OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = AudioFormat.SAMPLE_RATE, featureDim = 80),
+            // Haas 用 128 維的特徵；其他的不是 80 維就是模型自己會改
+            featConfig = FeatureConfig(sampleRate = AudioFormat.SAMPLE_RATE, featureDim = if (spec.asrArch == AsrArch.NEMO_TRANSDUCER) 128 else 80),
             modelConfig = model,
             decodingMethod = "greedy_search",
         )
@@ -487,7 +548,7 @@ class AsrEngine(
 
     /** 釋放所有辨識器（例如刪除模型、改執行緒數之後）。 */
     suspend fun releaseAll() = withContext(dispatcher) {
-        recognizers.values.forEach { it.recognizer.release() }
+        recognizers.values.forEach { it.engine.release() }
         recognizers.clear()
         accelAsr?.release()
         accelUsed = null
@@ -513,5 +574,12 @@ class AsrEngine(
          * 英文單字前後的空白留著。
          */
         fun tidyCjkSpaces(text: String): String = text.replace(CJK_GAP, "").replace(AFTER_FULL_WIDTH, "")
+
+        private val HALF_MARK = Regex("(?<=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー])[,?!]+")
+
+        /** 有的模型（Haas、Cohere）用半形的 , ? !：接在中日文字後面的換成全形，斷句和字幕才一致。 */
+        fun fullWidthMarks(text: String, lang: Lang): String = text.replace(HALF_MARK) { m ->
+            m.value.map { c -> when (c) { '?' -> '？'; '!' -> '！'; else -> if (lang == Lang.JA) '、' else '，' } }.joinToString("")
+        }
     }
 }

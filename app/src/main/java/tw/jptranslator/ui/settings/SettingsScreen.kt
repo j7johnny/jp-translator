@@ -265,6 +265,7 @@ private val LICENSES = """
     • Anthropic Java SDK（MIT License）— Claude 雲端備援
     • OkHttp（Apache License 2.0）— 其他雲端 AI（Gemini、OpenAI…）
     • Kotlin、Jetpack Compose、CameraX（Apache License 2.0）
+    • 測速用的日文錄音：Mozilla Common Voice（CC0）
     模型：
     • Tencent Hy-MT3（Apache License 2.0）
     • PLaMo 3 Translate（PLaMo Community License：個人、非商業使用免費）
@@ -274,7 +275,8 @@ private val LICENSES = """
     • SakuraLLM GalTransl v4、GalTransl 7B v3.7、Sakura 14B v2（CC BY-NC-SA 4.0：限非商業使用）
     • SenseVoice（FunASR Model License）
     • NVIDIA Parakeet TDT-CTC 0.6B ja（CC BY 4.0）
-    • FireRedASR2、X-ASR、Cohere Transcribe（Apache License 2.0）
+    • Haas-ja v1.5、v1.0（Third Intelligence）、v1.0 對話版（DeNA）（Apache License 2.0）
+    • FireRedASR2、X-ASR、Cohere Transcribe、Cohere Transcribe 2.0 nano（Apache License 2.0）
     • OpenAI Whisper（MIT License）
     • ReazonSpeech k2 v2（Apache License 2.0）
     • Moonshine 日文模型（Moonshine Community License：限非商業使用）

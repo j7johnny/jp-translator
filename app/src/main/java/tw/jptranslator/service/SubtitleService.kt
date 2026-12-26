@@ -199,6 +199,7 @@ class SubtitleService : LifecycleService() {
                         g.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.LIVE_SUBTITLE, onPartial = show)
                     }
                     upsert(SubtitleLine(id, from, text, t.text, done = true))
+                    g.asr.times.translated(first.ev.result.modelId, UseCase.LIVE_SUBTITLE, first.ev.endedAt)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {

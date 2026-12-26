@@ -217,6 +217,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                     val t = done ?: g.translator.translate(clean, from, from.other, context, Purpose.CONVERSATION, UseCase.CONVERSATION, onPartial = show)
                     val engine = if (asrLabel != null) "辨識：$asrLabel｜翻譯：${t.engineLabel}" else t.engineLabel
                     updateMessage(id) { it.copy(translation = t.text, engine = engine, pending = false) }
+                    heard?.let { g.asr.times.translated(it.result.modelId, UseCase.CONVERSATION, it.endedAt) }
                     t.text
                 } catch (e: CancellationException) {
                     throw e

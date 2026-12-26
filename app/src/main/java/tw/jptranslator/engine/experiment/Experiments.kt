@@ -28,6 +28,8 @@ import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.core.NpuGate
 import tw.jptranslator.core.SettingsStore
+import tw.jptranslator.engine.asr.AsrEngine
+import tw.jptranslator.engine.asr.AudioFormat
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LocalLlm
@@ -44,6 +46,8 @@ import tw.jptranslator.engine.ocr.paddle.Pixels
 import tw.jptranslator.engine.selftest.SelfTestScenes
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.models.ModelChooser
+import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.UseCase
@@ -53,6 +57,11 @@ import java.util.Date
 import java.util.Locale
 
 enum class Experiment(val title: String, val blurb: String) {
+    ASR_SPEED(
+        "語音辨識速度（已下載的模型）",
+        "同一段日文錄音，每個已下載的語音模型各跑三次：載入多久、短中長句各花多久、手機同時在忙時會慢多少，" +
+            "順便列出辨識的結果。最後排出即時字幕跟不跟得上。一個模型約 10～20 秒。",
+    ),
     BUSY(
         "手機同時在忙時，CPU 和 NPU 誰好",
         "平常用的時候影片、遊戲、語音辨識也在用 CPU。這裡放 3 條一直在算的執行緒假裝在忙，再比較 CPU 和 NPU 翻整頁，" +
@@ -92,6 +101,8 @@ class Experiments(
     private val setBusyWait: (Boolean?) -> Unit,
     private val npuLog: () -> String,
     private val gate: NpuGate,
+    private val asr: AsrEngine,
+    private val models: ModelManager,
 ) {
     private val dir = File(app.filesDir, "experiments")
     private fun fileOf(e: Experiment) = File(dir, "${e.name.lowercase()}.txt")
@@ -119,6 +130,7 @@ class Experiments(
                 out.line("旅日翻譯 ${BuildConfig.VERSION_NAME} 實驗：${e.title}")
                 out.line("${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())}，開始時 ${heat()}")
                 when (e) {
+                    Experiment.ASR_SPEED -> asrSpeed(out)
                     Experiment.BUSY -> busy(out)
                     Experiment.PERF_HINT -> perfHint(out)
                     Experiment.TOGETHER -> together(out)
@@ -184,6 +196,57 @@ class Experiments(
     /** 在 NPU 上翻一次整頁；其實沒在 NPU 上跑時丟例外。 */
     private suspend fun onNpu(): LlmPerf = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.AUTO).also {
         check(it.device == LlmDevice.NPU) { "NPU 不能用（詳細原因在設定的「本地翻譯的執行位置」）" }
+    }
+
+    // ── 語音辨識速度 ─────────────────────────────────────────────
+
+    /** 內建的測試錄音（Mozilla Common Voice 日文，CC0）：短、中、長各一段。 */
+    private fun testSpeech(): List<FloatArray> = listOf("short", "middle", "long").map { n ->
+        val bytes = app.assets.open("asr_test_$n.wav").use { it.readBytes() }
+        val pcm = java.nio.ByteBuffer.wrap(bytes, WAV_HEADER, bytes.size - WAV_HEADER).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        FloatArray(pcm.remaining()) { pcm.get(it) / 32768f }
+    }
+
+    private suspend fun asrSpeed(out: Report) {
+        val clips = testSpeech()
+        val seconds = clips.map { it.size.toDouble() / AudioFormat.SAMPLE_RATE }
+        val specs = models.models.value.filter { m ->
+            m.kind == ModelKind.ASR && !m.retired && !m.bundled && Lang.JA in m.languages && models.isInstalled(m)
+        }
+        check(specs.isNotEmpty()) { "還沒有下載會日文的語音模型" }
+        out.line("${settings.current.asrThreads} 條執行緒；錄音 ${seconds.joinToString("、") { "%.1f".format(it) }} 秒，各跑 3 次取中位數")
+        val rank = ArrayList<Pair<String, Double>>()
+        for (spec in specs) {
+            out.line("── ${spec.shortName} ──")
+            try {
+                step("${spec.shortName}：載入")
+                val load = asr.load(spec)
+                out.line(if (load < 50) "載入：本來就載好了" else "載入 ${"%.1f".format(load / 1000.0)} 秒")
+                asr.transcribeWith(spec, clips.first(), Lang.JA) // 暖機
+                suspend fun measure(clip: FloatArray): Pair<Long, String> {
+                    var text = ""
+                    val ms = List(3) { asr.transcribeWith(spec, clip, Lang.JA).also { r -> text = r.text }.decodeMs }.sorted()[1]
+                    return ms to text
+                }
+                step("${spec.shortName}：手機沒有別的事")
+                val idle = clips.map { measure(it) }
+                out.line("手機閒著：${idle.joinToString("、") { "%.2f".format(it.first / 1000.0) }} 秒")
+                step("${spec.shortName}：手機同時在忙")
+                val busy = BusyLoad().use { clips.map { measure(it) } }
+                out.line("同時在忙：${busy.joinToString("、") { "%.2f".format(it.first / 1000.0) }} 秒")
+                rank += spec.shortName to busy.sumOf { it.first } / 1000.0 / seconds.sum()
+                out.line("辨識：${idle.joinToString("／") { it.second }}")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                out.line("失敗：${t.message ?: t.javaClass.simpleName}")
+            }
+            out.line("現在 ${heat()}")
+        }
+        if (rank.isNotEmpty()) {
+            out.line("── 手機在忙時，一秒聲音要算幾秒（即時字幕要 $LIVE_OK 以下才順）──")
+            for ((name, x) in rank.sortedBy { it.second }) out.line("$name：${"%.2f".format(x)}${if (x <= LIVE_OK) "" else "（偏慢）"}")
+        }
     }
 
     // ── 手機同時在忙 ─────────────────────────────────────────────
@@ -476,6 +539,13 @@ class Experiments(
     private suspend fun currentJob(): Job? = kotlin.coroutines.coroutineContext[Job]
 
     private companion object {
+        private const val WAV_HEADER = 44
+
+        /**
+         * 即時字幕除了整句，說話途中每 0.9 秒還會把目前的聲音從頭辨識一次（最長 6 秒），
+         * 一秒聲音超過 0.15 秒就會跟不上預覽。
+         */
+        private const val LIVE_OK = 0.15
         const val END = "（完成）"
         const val STOPPED = "（中途停止）"
         const val CYCLES = 4

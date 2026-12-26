@@ -108,6 +108,13 @@ class ModePlanTest {
         assertEquals("sensevoice", pick(UseCase.CONVERSATION, ModelSlot.ASR_ZH, asr).spec?.id)
         assertEquals("parakeet-tdt-ctc-0.6b-ja", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_JA, asr).spec?.id)
         assertEquals("fire-red-asr2-aed", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_ZH, asr).spec?.id)
+        // 1.9.0：下載了 Haas v1.5 就都用它；只有對話版時，對話用它，字幕和影片還是用 Parakeet
+        for (u in listOf(UseCase.CONVERSATION, UseCase.LIVE_SUBTITLE, UseCase.VIDEO_SUBTITLE)) {
+            assertEquals("haas-ja-v1.5", pick(u, ModelSlot.ASR_JA, asr + "haas-ja-v1.5" + "haas-ja-v1.0-dialogue").spec?.id)
+        }
+        assertEquals("haas-ja-v1.0-dialogue", pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, asr + "haas-ja-v1.0-dialogue").spec?.id)
+        assertEquals("parakeet-tdt-ctc-0.6b-ja", pick(UseCase.LIVE_SUBTITLE, ModelSlot.ASR_JA, asr + "haas-ja-v1.0-dialogue").spec?.id)
+        assertEquals("parakeet-tdt-ctc-0.6b-ja", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.ASR_JA, asr + "haas-ja-v1.0-dialogue").spec?.id)
         // 中文模型不會被挑去辨識日文
         assertEquals("sensevoice", pick(UseCase.CONVERSATION, ModelSlot.ASR_JA, setOf("sensevoice", "fire-red-asr2-aed")).spec?.id)
         // 自動判斷中日文：只能用兩種語言都會、而且會自己判斷的

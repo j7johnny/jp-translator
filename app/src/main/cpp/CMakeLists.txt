@@ -70,7 +70,8 @@ if(NOT EXISTS "${ORT_INCLUDE_DIR}/onnxruntime_c_api.h")
     message(FATAL_ERROR "找不到 ONNX Runtime 的標頭檔。請先執行 ./scripts/fetch-native-deps.sh")
 endif()
 
-add_library(ocr-jni SHARED ocr_jni.cpp)
+# asr_ort_jni.cpp：sherpa-onnx 還不支援的語音模型（Haas v1.5、Cohere 2.0 nano），用同一個橋接層
+add_library(ocr-jni SHARED ocr_jni.cpp asr_ort_jni.cpp)
 target_include_directories(ocr-jni PRIVATE "${ORT_INCLUDE_DIR}")
 target_compile_options(ocr-jni PRIVATE -Wall -Wextra)
 target_link_libraries(ocr-jni log dl)

@@ -141,6 +141,7 @@ class SpeechPipeline(
                         stats.dropped()
                         send(SpeechEvent.EarlyDropped(seg.ahead.id))
                     }
+                    if (r.text.isNotBlank()) asr.times.heard(r.modelId, useCase, seg.endedAt)
                     send(
                         if (r.text.isBlank()) SpeechEvent.Discarded
                         else SpeechEvent.Final(

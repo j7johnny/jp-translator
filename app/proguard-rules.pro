@@ -10,6 +10,7 @@
 
 # ── 文字辨識（PP-OCR）的 ONNX Runtime JNI ─────────────────────
 -keep class tw.jptranslator.engine.ocr.OrtNative { *; }
+-keep class tw.jptranslator.engine.asr.OrtAsrNative { *; }
 
 # ── Anthropic Java SDK（用 Jackson 反射序列化）──────────────────
 -keep class com.anthropic.** { *; }

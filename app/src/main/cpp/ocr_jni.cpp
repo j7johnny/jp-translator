@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include "onnxruntime_c_api.h"
+#include "ort_shared.h"
 
 namespace {
 
@@ -61,7 +61,7 @@ bool ok(JNIEnv* env, OrtStatus* status, const char* what) {
     return false;
 }
 
-bool ensureApi(JNIEnv* env) {
+void initApi() {
     std::call_once(g_once, [] {
         const OrtApiBase* base = apiBase();
         if (base == nullptr) {
@@ -82,6 +82,10 @@ bool ensureApi(JNIEnv* env) {
         }
         g_api = api;
     });
+}
+
+bool ensureApi(JNIEnv* env) {
+    initApi();
     if (g_api == nullptr) {
         throwJava(env, g_init_error.empty() ? "ONNX Runtime is not available" : g_init_error);
         return false;
@@ -111,6 +115,14 @@ bool firstName(JNIEnv* env, OrtSession* session, bool input, std::string* out) {
 }
 
 }  // namespace
+
+const OrtApi* sharedOrtApi(std::string* error) {
+    initApi();
+    if (g_api == nullptr && error != nullptr) *error = g_init_error.empty() ? "ONNX Runtime is not available" : g_init_error;
+    return g_api;
+}
+
+OrtEnv* sharedOrtEnv() { return g_env; }
 
 extern "C" {
 

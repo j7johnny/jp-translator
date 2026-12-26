@@ -308,7 +308,13 @@ class VisualCheckTest(private val dark: Boolean) {
 
     /** 設定裡的「實驗」：一項有結果、一項正在跑（假的）。 */
     @Test
-    fun settingsExperiments() {
+    fun settingsExperiments() = experiments("5-settings-experiments", 0)
+
+    /** 捲到最下面：每一項測試和語音辨識的運作時間。 */
+    @Test
+    fun settingsExperimentsEnd() = experiments("5-settings-experiments-end", 100_000)
+
+    private fun experiments(name: String, scroll: Int) {
         fakeModels("hy-mt3-1.8b", "sensevoice")
         val ex = g.experiments
         @Suppress("UNCHECKED_CAST")
@@ -320,14 +326,18 @@ class VisualCheckTest(private val dark: Boolean) {
             tw.jptranslator.engine.experiment.Experiment.PERF_HINT, "第 3／16 組：開",
             mapOf(busy to "旅日翻譯 1.9.0-beta1 實驗：${busy.title}\n12-25 12:00，開始時 電池 33.0°C\n── 手機同時在忙（3 條執行緒）──\nCPU：整頁 4.4 秒，第一句 1.5 秒，別的事慢了 38%\nNPU（睡著等，預設）：整頁 3.7 秒，第一句 1.0 秒，別的事慢了 2%\n（完成）"),
         )
+        fakeModels("hy-mt3-1.8b", "sensevoice", "haas-ja-v1.5")
+        g.asr.times.loaded("haas-ja-v1.5", tw.jptranslator.models.UseCase.LIVE_SUBTITLE, 1200)
+        repeat(3) { g.asr.times.sentence("haas-ja-v1.5", tw.jptranslator.models.UseCase.LIVE_SUBTITLE, 4_200, 180L + it * 40) }
         try {
-            shot("5-settings-experiments") {
+            shot(name) {
                 androidx.compose.foundation.layout.Column(
-                    Modifier.fillMaxSize().pageGround().verticalScroll(rememberScrollState()).padding(16.dp),
+                    Modifier.fillMaxSize().pageGround().verticalScroll(rememberScrollState(scroll)).padding(16.dp),
                 ) { tw.jptranslator.ui.settings.ExperimentSection() }
             }
         } finally {
             flow.value = old
+            g.asr.times.clear()
         }
     }
 

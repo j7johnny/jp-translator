@@ -34,7 +34,7 @@ import kotlin.math.sin
  *
  *   native/libocr-jni.so                          電腦版的 JNI：
  *       g++ -std=c++17 -O2 -fPIC -shared -I$JAVA_HOME/include -I$JAVA_HOME/include/linux -I<ORT>/include \
- *           app/src/main/cpp/ocr_jni.cpp -o libocr-jni.so -L<ORT>/lib -lonnxruntime -Wl,-rpath,<ORT>/lib
+ *           app/src/main/cpp/ocr_jni.cpp app/src/main/cpp/asr_ort_jni.cpp -o libocr-jni.so -L<ORT>/lib -lonnxruntime -Wl,-rpath,<ORT>/lib
  *       （<ORT> 是解開的 onnxruntime-linux-x64-1.28.2.tgz）
  *   models/PP-OCRv6_small_det_onnx/inference.onnx   從 Hugging Face 的 PaddlePaddle/PP-OCRv6_small_det_onnx 下載
  *   models/PP-OCRv6_small_rec_onnx/inference.onnx   同上（_rec_onnx）

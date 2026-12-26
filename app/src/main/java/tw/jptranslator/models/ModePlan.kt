@@ -53,7 +53,9 @@ object ModePlan {
      * Sakura 7B、14B 都排最後：又慢又燙，要自己指定才會用。
      *
      * 語音：
-     * - 日文：Parakeet 又快又有標點，有配樂、噪音時也最準（影片轉字幕也一樣）。
+     * - 日文：Haas v1.5 在動畫、影片、歌曲、噪音下都最準，也夠快，每種用法都用它（docs/抗噪與模型評估.md）。
+     *   對話的第二名是 Haas 對話版：只有噪音時完全不會亂出字，但背景有別人的聲音時，很短的回話有時會漏掉；
+     *   所以它在字幕、影片排很後面。
      * - 中文：平常用 SenseVoice／X-ASR（快）；影片轉字幕用最準的 FireRedASR2 完整版、Qwen3-ASR。
      *
      * 不用下載的語音辨識（手機內建、ML Kit）排在最後：都沒下載語音模型時還是能用。
@@ -91,12 +93,20 @@ object ModePlan {
         }
         ModelSlot.ASR_JA -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
-                "parakeet-tdt-ctc-0.6b-ja", "whisper-large-v3-turbo", "cohere-transcribe", "reazonspeech-k2-v2",
-                "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja",
+                "haas-ja-v1.5", "haas-ja-v1.0-lite", "cohere-transcribe-2-nano", "parakeet-tdt-ctc-0.6b-ja",
+                "whisper-large-v3-turbo", "cohere-transcribe", "reazonspeech-k2-v2",
+                "qwen3-asr-0.6b", "sensevoice", "moonshine-base-ja", "haas-ja-v1.0-dialogue",
+                ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
+            )
+            UseCase.LIVE_SUBTITLE -> listOf(
+                "haas-ja-v1.5", "parakeet-tdt-ctc-0.6b-ja", "cohere-transcribe-2-nano", "haas-ja-v1.0-lite",
+                "reazonspeech-k2-v2", "sensevoice", "moonshine-base-ja", "haas-ja-v1.0-dialogue",
+                "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe",
                 ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
-                "parakeet-tdt-ctc-0.6b-ja", "reazonspeech-k2-v2", "sensevoice", "moonshine-base-ja",
+                "haas-ja-v1.5", "haas-ja-v1.0-dialogue", "parakeet-tdt-ctc-0.6b-ja", "haas-ja-v1.0-lite",
+                "cohere-transcribe-2-nano", "reazonspeech-k2-v2", "sensevoice", "moonshine-base-ja",
                 "qwen3-asr-0.6b", "whisper-large-v3-turbo", "cohere-transcribe",
                 ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
@@ -104,11 +114,11 @@ object ModePlan {
         ModelSlot.ASR_ZH -> when (useCase) {
             UseCase.VIDEO_SUBTITLE -> listOf(
                 "fire-red-asr2-aed", "qwen3-asr-0.6b", "fire-red-asr2-ctc", "whisper-large-v3-turbo",
-                "cohere-transcribe", "x-asr-zh-en", "sensevoice",
+                "cohere-transcribe-2-nano", "cohere-transcribe", "x-asr-zh-en", "sensevoice",
                 ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )
             else -> listOf(
-                "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "fire-red-asr2-ctc",
+                "sensevoice", "x-asr-zh-en", "qwen3-asr-0.6b", "cohere-transcribe-2-nano", "fire-red-asr2-ctc",
                 "whisper-large-v3-turbo", "cohere-transcribe", "fire-red-asr2-aed",
                 ModelCatalog.ASR_SYSTEM, ModelCatalog.ASR_MLKIT,
             )

@@ -8,6 +8,12 @@ enum class ModelKind { ASR, LLM, OCR }
 /** 語音辨識模型的架構（決定 sherpa-onnx 的設定方式）。 */
 enum class AsrArch {
     SENSE_VOICE, QWEN3_ASR, TRANSDUCER, MOONSHINE, NEMO_CTC, FIRE_RED_CTC, FIRE_RED_AED, WHISPER, COHERE_TRANSCRIBE,
+    /** Haas-ja v1.0（FastConformer＋TDT），sherpa-onnx 的 nemo_transducer。 */
+    NEMO_TRANSDUCER,
+    /** Haas-ja v1.5：sherpa-onnx 還不支援，直接用 ONNX Runtime 跑（OrtAsr）。 */
+    HAAS_V15,
+    /** Cohere Transcribe 2.0：sherpa-onnx 還不支援，直接用 ONNX Runtime 跑（OrtAsr）。 */
+    COHERE_V2,
     /** 手機內建的語音辨識（Android SpeechRecognizer，只在手機上）；不是 sherpa-onnx。 */
     SYSTEM,
     /** Google ML Kit 的裝置上語音辨識（基本模式）；不是 sherpa-onnx。 */
@@ -128,6 +134,14 @@ object ModelCatalog {
     private const val REAZON = "csukuangfj/reazonspeech-k2-v2"
     private const val MOONSHINE_JA = "csukuangfj2/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27"
     private const val PARAKEET_JA = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8"
+    // Haas：固定在測過的版本；模型檔的格式還在變，換版本要重新測
+    private const val HAAS_15 = "https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8"
+    private const val HAAS_10 = "https://huggingface.co/oboroge0/Haas-ja-v1.0-onnx-quantized/resolve/7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39"
+    private const val HAAS_10_DIALOGUE = "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/7577609f3576dc798059df7b0c44c8439e92c776"
+    private const val COHERE_2_NANO = "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/e8087fbfca7657daa7b26e19b91f4c4ce4f366ac"
+
+    private fun at(base: String, path: String, size: Long) = ModelFile(path, "$base/$path", size)
+
     private const val X_ASR = "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
     private const val FIRE_RED_CTC = "csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25"
     private const val FIRE_RED_AED = "csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26"
@@ -231,7 +245,87 @@ object ModelCatalog {
                 hf(COHERE, "tokens.txt", 207_437),
             ),
         ),
+        ModelSpec(
+            id = "cohere-transcribe-2-nano",
+            kind = ModelKind.ASR,
+            name = "Cohere Transcribe 2.0 nano（中日都會）",
+            publisher = "加拿大 Cohere",
+            released = "2026 年 12 月",
+            speed = "快・10 秒語音約 0.5 秒",
+            description = "中文、日文都能辨識，會加標點。比上面的舊版快一倍多、檔案小三分之二，不用再下載 2.7 GB。" +
+                "實測日文影片的準確度和 Haas v1.0 差不多，配樂、噪音下也穩，歌曲比較弱；" +
+                "中文「開放時間」聽對，連續快速的中英夾雜會聽錯。不會自動判斷語言，不能用在「自動判斷語言」的場合。",
+            asrArch = AsrArch.COHERE_V2,
+            autoDetect = false,
+            files = listOf(
+                at(COHERE_2_NANO, "cohere-encoder.int8.onnx", 754_558_826),
+                at(COHERE_2_NANO, "cohere-decoder.int8.onnx", 199_935_724),
+                at(COHERE_2_NANO, "tokens.txt", 207_432),
+            ),
+        ),
         // ── 日文專用 ──
+        ModelSpec(
+            id = "haas-ja-v1.5",
+            kind = ModelKind.ASR,
+            name = "Haas-ja v1.5（日文專用・最準）",
+            publisher = "日本 Third Intelligence",
+            released = "2026 年 12 月",
+            speed = "很快・10 秒語音約 0.2 秒",
+            description = "只辨識日文，會加標點。對話、即時字幕、影片都建議用它。" +
+                "實測動畫、戲劇、歌曲、配樂和噪音下都是這裡錯字最少的，歌曲也贏過 Whisper，而且和 SenseVoice 一樣快。" +
+                "只有噪音時很少亂出字；太短的回話偶爾會漏掉。",
+            languages = setOf(Lang.JA),
+            asrArch = AsrArch.HAAS_V15,
+            // encoder_weights.bin 是 encoder 的權重，必須和 encoder.onnx 放在同一個資料夾
+            files = listOf(
+                at(HAAS_15, "encoder.onnx", 1_046_376),
+                at(HAAS_15, "encoder_weights.bin", 655_100_928),
+                at(HAAS_15, "decoder_step.onnx", 25_046_229),
+                at(HAAS_15, "decoder_joint.onnx", 7_893_705),
+                at(HAAS_15, "vocab.json", 23_661),
+            ),
+        ),
+        ModelSpec(
+            id = "haas-ja-v1.0-dialogue",
+            kind = ModelKind.ASR,
+            name = "Haas-ja v1.0 對話版（日文專用・抗雜音）",
+            publisher = "日本 DeNA（以 Third Intelligence 的 Haas-ja v1.0 再訓練）",
+            released = "2026 年 11 月",
+            speed = "中等・10 秒語音約 0.9 秒",
+            description = "只辨識日文，專門為面對面說話訓練，適合在吵的地方對話。" +
+                "實測 60 段只有噪音的聲音一個字都沒亂出，清楚說的句子也是最準的；" +
+                "但它會略過聽起來像背景的聲音，吵的時候「はい」這種短回話約四成沒有輸出。不適合影片和歌曲。",
+            languages = setOf(Lang.JA),
+            asrArch = AsrArch.NEMO_TRANSDUCER,
+            // encoder.data 是 encoder 的權重，必須和 encoder.quantized.onnx 放在同一個資料夾
+            files = listOf(
+                at(HAAS_10_DIALOGUE, "encoder.quantized.onnx", 42_261_250),
+                at(HAAS_10_DIALOGUE, "encoder.data", 410_744_064),
+                at(HAAS_10_DIALOGUE, "decoder.onnx", 15_661_602),
+                at(HAAS_10_DIALOGUE, "joiner.onnx", 12_158_641),
+                at(HAAS_10_DIALOGUE, "tokens.txt", 28_704),
+            ),
+        ),
+        ModelSpec(
+            id = "haas-ja-v1.0-lite",
+            kind = ModelKind.ASR,
+            name = "Haas-ja v1.0 輕量版（日文專用）",
+            publisher = "日本 Third Intelligence",
+            released = "2026 年 10 月",
+            speed = "中等・10 秒語音約 0.9 秒",
+            description = "只辨識日文，會加標點，檔案比 v1.5 小三成。" +
+                "實測動畫、戲劇、歌曲比 Parakeet 準，但比 v1.5 差一點，在電腦上也慢四倍；" +
+                "只有噪音時比較容易亂出「ん」「音楽」這類字。空間夠的話建議用 v1.5。",
+            languages = setOf(Lang.JA),
+            asrArch = AsrArch.NEMO_TRANSDUCER,
+            files = listOf(
+                at(HAAS_10, "encoder.quantized.onnx", 42_261_252),
+                at(HAAS_10, "encoder.data", 410_744_064),
+                at(HAAS_10, "decoder.onnx", 15_661_602),
+                at(HAAS_10, "joiner.onnx", 12_158_641),
+                at(HAAS_10, "tokens.txt", 28_704),
+            ),
+        ),
         ModelSpec(
             id = "reazonspeech-k2-v2",
             kind = ModelKind.ASR,
@@ -660,6 +754,8 @@ object ModelCatalog {
         "x-asr-zh-en", "fire-red-asr2-aed", "cohere-transcribe",
         // 1.8.0 新增
         ASR_SENSE_VOICE_NPU,
+        // 1.9.0 新增
+        "haas-ja-v1.5", "haas-ja-v1.0-lite", "haas-ja-v1.0-dialogue", "cohere-transcribe-2-nano",
         // 1.8.0 新增：不用下載的（排在所有下載的後面）
         ASR_SYSTEM, ASR_MLKIT,
         // 文字辨識：內建的永遠在，排第一

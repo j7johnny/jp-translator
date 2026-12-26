@@ -127,6 +127,10 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | ReazonSpeech k2 v2 | 161 MB | 日 | 日本 Reazon Holdings・2024-07 | 很快・0.2 秒 | 最快，專有名詞都對；沒有標點 |
 | Moonshine Base ja | 135 MB | 日 | Moonshine AI・2025-10 | 很快・0.3 秒 | 最小；「測ります」聽成「わかります」。限非商業使用 |
 | Parakeet 0.6B 日文 | 625 MB | 日 | NVIDIA・2024-05 | 快・0.4 秒 | 專有名詞都對、有標點，比 Whisper 快四倍；有配樂、噪音時比 Whisper 準很多 |
+| **Haas-ja v1.5** ⭐🆕 | 657 MB | 日 | 日本 Third Intelligence・2026-12 | 很快・0.2 秒 | 日文最準：動畫、戲劇、歌曲、配樂、噪音下錯字都最少 |
+| Haas-ja v1.0 對話版 🆕 | 459 MB | 日 | 日本 DeNA・2026-11 | 中等・0.9 秒 | 只有噪音時完全不亂出字；吵的時候短回話約四成會漏。不適合影片 |
+| Haas-ja v1.0 輕量版 🆕 | 459 MB | 日 | 日本 Third Intelligence・2026-10 | 中等・0.9 秒 | 比 Parakeet 準，但比 v1.5 差一點也慢 |
+| Cohere Transcribe 2.0 nano 🆕 | 910 MB | 中、日（要指定語言） | Cohere・2026-12 | 快・0.5 秒 | 比舊版快一倍多、小三分之二；歌曲較弱 |
 | X-ASR 中英 🆕 | 168 MB | 中（可夾英文） | X-ASR 專案（上海交大等）・2026-05 | 很快・0.2 秒 | 中英夾雜最漂亮、有標點；「開放時間」聽成「開飯時間」 |
 | FireRedASR2 精簡版 | 740 MB | 中 | 小紅書 FireRedTeam・2026-02 | 中等・1.7 秒 | 國語比 SenseVoice 準；夾雜的英文會拼錯 |
 | FireRedASR2 完整版 🆕 | 1.15 GB | 中 | 小紅書 FireRedTeam・2026-02 | 慢・3 秒 | **中文 4 段全對**（含英文），是中文最準的；沒有標點 |
@@ -154,15 +158,15 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 
 ### 建議組合與在哪裡算（CPU／NPU）🆕
 
-「設定 → 用途」最上面是**建議組合**，可以一鍵下載全部建議模型（約 3.7 GB）；每個用法的卡片也能單獨一鍵下載、改回建議。
+「設定 → 用途」最上面是**建議組合**，可以一鍵下載全部建議模型（約 3.8 GB）；每個用法的卡片也能單獨一鍵下載、改回建議。
 每張卡片寫出用什麼模型、什麼推論（llama.cpp、sherpa-onnx、ONNX Runtime…）、在哪個硬體上算。
 
 | 用法 | 翻譯 | 語音（CPU） | 文字辨識 |
 |---|---|---|---|
-| 對話 | Hy-MT3 1.8B・NPU | 日文 Parakeet、中文 SenseVoice | — |
+| 對話 | Hy-MT3 1.8B・NPU | 日文 Haas v1.5、中文 SenseVoice | — |
 | 相機、螢幕翻譯 | Hy-MT3 1.8B・NPU | — | PP-OCRv6 漫畫版・NPU |
-| 即時字幕 | PLaMo 0.8B・NPU | 日文 Parakeet、中文 SenseVoice | — |
-| 影片轉字幕 | Hy-MT3 1.8B・NPU | 日文 Parakeet、中文和自動判斷 Whisper turbo | — |
+| 即時字幕 | PLaMo 0.8B・NPU | 日文 Haas v1.5、中文 SenseVoice | — |
+| 影片轉字幕 | Hy-MT3 1.8B・NPU | 日文 Haas v1.5、中文和自動判斷 Whisper turbo | — |
 
 **為什麼這樣分**（ROG Phone 9，App 內建的測速，Hy-MT3 1.8B 翻 8 句，不同時候量了六次）：
 
@@ -198,11 +202,11 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 
 | 用法 | 要的是 | 翻譯（前三名） | 日文語音 | 中文語音 | 文字辨識 |
 |---|---|---|---|---|---|
-| 對話 | 兩個方向都會、要快 | Hy-MT3 1.8B → Gemma 4 E4B → PLaMo 2B | Parakeet → ReazonSpeech → SenseVoice | SenseVoice → X-ASR → Qwen3-ASR | — |
+| 對話 | 兩個方向都會、要快 | Hy-MT3 1.8B → Gemma 4 E4B → PLaMo 2B | Haas v1.5 → Haas 對話版 → Parakeet | SenseVoice → X-ASR → Qwen3-ASR | — |
 | 相機 | 招牌菜單：句子短、一次很多塊 | Hy-MT3 1.8B → PLaMo 0.8B → PLaMo 2B | — | — | 漫畫版 → 官方版 → ML Kit |
 | 螢幕翻譯 | 漫畫、遊戲的口語台詞 | GalTransl v4 4B → Gemma 4 E4B → Hy-MT3 1.8B | — | — | 漫畫版 → 官方版 → ML Kit |
-| 即時字幕 | 跟著聲音，越快越好 | PLaMo 0.8B → Hy-MT3 1.8B → PLaMo 2B | Parakeet → ReazonSpeech → SenseVoice | SenseVoice → X-ASR → Qwen3-ASR | — |
-| 影片轉字幕 | 不趕時間，準確優先 | Gemma 4 E4B → Hy-MT3 7B → GalTransl v4 4B | Parakeet → Whisper turbo → Cohere | FireRedASR2 完整版 → Qwen3-ASR → FireRedASR2 精簡版 | — |
+| 即時字幕 | 跟著聲音，越快越好 | PLaMo 0.8B → Hy-MT3 1.8B → PLaMo 2B | Haas v1.5 → Parakeet → Cohere 2.0 nano | SenseVoice → X-ASR → Qwen3-ASR | — |
+| 影片轉字幕 | 不趕時間，準確優先 | Gemma 4 E4B → Hy-MT3 7B → GalTransl v4 4B | Haas v1.5 → Haas v1.0 輕量版 → Cohere 2.0 nano | FireRedASR2 完整版 → Qwen3-ASR → FireRedASR2 精簡版 | — |
 
 - GalTransl 只會日翻中：螢幕翻譯中文畫面（中翻日）時會自動換下一個會中翻日的模型。
 - 自己匯入的 GGUF 不會被自動挑到；匯入時會先指定給所有用途，可以在「設定 → 用途」改回自動。
@@ -250,7 +254,6 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | Fun-ASR-Nano（CTC） | 沒有比 SenseVoice 準，也沒有標點 |
 | Dolphin small | 中日文都比 SenseVoice 差（「開放時間」→「開放飯時間」） |
 | Moonshine Tiny 日文 | 和 ReazonSpeech 一樣快但比較不準（ヤンバルクイナ →「やんばる栗名」） |
-| Haas-ja v1.0（日本 Third Intelligence） | 需要把 sherpa-onnx 升到 2.0.4 才能載入；升級語音函式庫沒辦法在電腦上驗證會不會閃退，先不做 |
 
 **語音辨識的錄音**：日文是 ReazonSpeech、Parakeet、SenseVoice 的測試音檔（新聞、朗讀、口語）；中文是 SenseVoice、FireRedASR2 的測試音檔（其中三段是中英夾雜的上課錄音）。各模型的速度和結果見上面的表。只有 10 段錄音，樣本很小。
 

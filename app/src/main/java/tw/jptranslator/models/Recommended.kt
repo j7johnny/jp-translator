@@ -23,18 +23,18 @@ enum class Hardware(val label: String) {
  *   但實際用的時候 CPU 同時還要播影片、跑遊戲、辨識文字，所以差不多快時以 NPU 為主。
  *   各種用法共用同一份 NPU 上的 Hy-MT3，記憶體也少佔約 1.3 GB。
  * - 語音放 CPU：NPU 版的 SenseVoice 和 NPU 翻譯會互搶，已停用。
- * - 日文語音用 Parakeet：有配樂、噪音時錯字最少，也不會像 Whisper 對著音樂自己編句子，還快約四倍（docs/抗噪與模型評估.md）。
+ * - 日文語音用 Haas v1.5：動畫、影片、歌曲、噪音下錯字都最少，又和 SenseVoice 一樣快（docs/抗噪與模型評估.md，電腦上測的）。
  *   中文、要自動判斷語言時用 SenseVoice；影片用 Whisper turbo。
  * - 即時字幕：最快的 PLaMo 0.8B。
  *
- * 一鍵下載全部約 3.7 GB（Hy-MT3 1.8B、PLaMo 0.8B、Parakeet、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
+ * 一鍵下載全部約 3.8 GB（Hy-MT3 1.8B、PLaMo 0.8B、Haas v1.5、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
  */
 object Recommended {
 
     const val HY_MT3 = "hy-mt3-1.8b"
     const val PLAMO_08 = "plamo-3-translate-0.8b"
     const val SENSE_VOICE = "sensevoice"
-    const val PARAKEET = "parakeet-tdt-ctc-0.6b-ja"
+    const val HAAS = "haas-ja-v1.5"
     const val WHISPER = "whisper-large-v3-turbo"
 
     /** [useCase] 的 [slot] 建議用哪個模型（這個用法沒有這一樣時是 null）。 */
@@ -42,7 +42,7 @@ object Recommended {
         if (slot !in ModePlan.slots(useCase)) return null
         return when (slot) {
             ModelSlot.LLM -> if (useCase == UseCase.LIVE_SUBTITLE) PLAMO_08 else HY_MT3
-            ModelSlot.ASR_JA -> PARAKEET
+            ModelSlot.ASR_JA -> HAAS
             ModelSlot.ASR_ZH -> if (useCase == UseCase.VIDEO_SUBTITLE) WHISPER else SENSE_VOICE
             ModelSlot.OCR -> ModelCatalog.OCR_MANGA
         }
@@ -57,8 +57,8 @@ object Recommended {
         UseCase.CONVERSATION -> "一次一句：翻譯放 NPU 比較快，語音放 CPU，互不搶運算"
         UseCase.CAMERA -> "翻譯和文字辨識都放 NPU，CPU 留給鏡頭；漫畫版文字辨識直排橫排都準"
         UseCase.SCREEN -> "翻譯和文字辨識都放 NPU，不和正在看的影片、遊戲搶 CPU；漫畫版文字辨識讀得到直排對話框和手寫字"
-        UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU；日文語音用抗噪最好的 Parakeet，放 CPU"
-        UseCase.VIDEO_SUBTITLE -> "日文語音用 Parakeet：有配樂、噪音時最準，又比 Whisper 快約四倍、比較不燙；翻譯放 NPU"
+        UseCase.LIVE_SUBTITLE -> "跟著聲音、越快越好：最快的 PLaMo 0.8B 放 NPU；日文語音用又準又快的 Haas v1.5，放 CPU"
+        UseCase.VIDEO_SUBTITLE -> "日文語音用 Haas v1.5：戲劇、動畫、歌曲、有配樂時都最準，又比 Whisper 快很多、比較不燙；翻譯放 NPU"
     }
 
     /** [useCase] 建議的所有模型 id。 */
@@ -95,7 +95,11 @@ object ModelFacts {
         "cohere-transcribe" to "日文專有名詞準；不會自動判斷語言，檔案最大",
         "reazonspeech-k2-v2" to "日文專有名詞準、最快；沒有標點",
         "moonshine-base-ja" to "日文、最小；偶爾聽錯",
-        "parakeet-tdt-ctc-0.6b-ja" to "日文專有名詞準、有標點；有配樂、噪音時最準",
+        "parakeet-tdt-ctc-0.6b-ja" to "日文專有名詞準、有標點；有配樂時比 Whisper 穩",
+        "haas-ja-v1.5" to "日文最準（動畫、影片、歌曲、噪音），又很快",
+        "haas-ja-v1.0-dialogue" to "只有噪音時不亂出字；吵的時候短回話會漏，不適合影片",
+        "haas-ja-v1.0-lite" to "比 Parakeet 準、檔案較小；比 v1.5 慢",
+        "cohere-transcribe-2-nano" to "中日文都會、噪音下穩；要指定語言",
         "x-asr-zh-en" to "中英夾雜最漂亮、有標點",
         "fire-red-asr2-ctc" to "國語比 SenseVoice 準；英文會拼錯、沒有標點",
         "fire-red-asr2-aed" to "中文最準（含英文）；慢、沒有標點",
@@ -142,6 +146,7 @@ object ModelFacts {
         ModelKind.LLM -> "llama.cpp"
         ModelKind.ASR -> when (spec.asrArch) {
             AsrArch.SENSE_VOICE_ACCEL -> "ONNX Runtime（QNN）"
+            AsrArch.HAAS_V15, AsrArch.COHERE_V2 -> "ONNX Runtime"
             AsrArch.SYSTEM -> "Android 語音辨識服務"
             AsrArch.MLKIT -> "Google ML Kit"
             else -> "sherpa-onnx"

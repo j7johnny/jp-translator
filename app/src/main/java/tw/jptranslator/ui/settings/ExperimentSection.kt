@@ -47,6 +47,8 @@ internal fun ExperimentSection() {
     val ex by g.experiments.state.collectAsState()
     val bench by g.benchmark.state.collectAsState()
     val videoBusy by VideoSubtitleBus.running.collectAsState()
+    val times by g.asr.times.all.collectAsState()
+    val asrName = { id: String -> g.models.spec(id)?.shortName ?: id }
     val scheme = MaterialTheme.colorScheme
 
     @Composable
@@ -109,8 +111,8 @@ internal fun ExperimentSection() {
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         for (e in Experiment.entries) {
-            // 沒有打包 NPU 的版本只剩效能提示可以測
-            if (e != Experiment.PERF_HINT && !g.llmBackend.npuBundled) continue
+            // 沒有打包 NPU 的版本只剩語音辨識速度、效能提示可以測
+            if (e != Experiment.PERF_HINT && e != Experiment.ASR_SPEED && !g.llmBackend.npuBundled) continue
             InkRule()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(e.title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
@@ -129,10 +131,19 @@ internal fun ExperimentSection() {
                 Text(it, style = MaterialTheme.typography.bodySmall.plain())
             }
         }
-        if (ex.results.isNotEmpty() && ex.running == null) {
+        if (times.isNotEmpty()) {
+            InkRule()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("語音辨識的運作時間（平常使用）", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = { g.asr.times.clear() }) { Text("清除") }
+            }
+            Note("對話、即時字幕、影片轉字幕時自動記下來的，只有時間和次數，沒有聲音和文字。")
+            Text(g.asr.times.report(asrName), style = MaterialTheme.typography.bodySmall.plain())
+        }
+        if ((ex.results.isNotEmpty() || times.isNotEmpty()) && ex.running == null) {
             InkRule()
             TextButton(onClick = {
-                val text = listOf(g.experiments.report(), "停頓時先翻：${score.report()}").joinToString("\n\n──────────\n\n")
+                val text = listOf(g.experiments.report(), "停頓時先翻：${score.report()}", "語音辨識的運作時間（平常使用）\n${g.asr.times.report(asrName)}").filter { it.isNotBlank() }.joinToString("\n\n──────────\n\n")
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("實驗結果", text))
                 Toast.makeText(context, "已複製，可以貼給開發者看", Toast.LENGTH_SHORT).show()

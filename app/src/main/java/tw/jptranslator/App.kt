@@ -32,6 +32,7 @@ import tw.jptranslator.core.OpenCC
 import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.engine.asr.AsrEngine
+import tw.jptranslator.engine.asr.AsrTimes
 import tw.jptranslator.engine.asr.AccelAsrs
 import tw.jptranslator.engine.asr.AsrAccel
 import tw.jptranslator.engine.asr.CloudAsr
@@ -269,7 +270,7 @@ class AppGraph(val app: Application) {
             a.avoid(AsrAccel.GPU)
         }
     }
-    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app), accelAsr).also {
+    val asr = AsrEngine(models, chooser, settings, openCC, CloudAsr(), systemAsr, MlKitAsr(app), accelAsr, AsrTimes(File(app.filesDir, "asr-times.json"))).also {
         // 手機內建的語音辨識要有 Android System Intelligence（被停用時不列為可用）；查一次要問套件管理員，30 秒內沿用
         var checkedAt = 0L
         var systemOk = false
@@ -309,7 +310,7 @@ class AppGraph(val app: Application) {
     )
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
-    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, npuGate)
+    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, npuGate, asr, models)
 
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {

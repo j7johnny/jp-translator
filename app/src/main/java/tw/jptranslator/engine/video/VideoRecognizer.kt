@@ -108,7 +108,7 @@ class VideoRecognizer(
                     val started = System.nanoTime()
                     try {
                         val result = if (model != null) {
-                            asr.transcribeWith(model, item.samples, lang)
+                            asr.transcribeWith(model, item.samples, lang, UseCase.VIDEO_SUBTITLE)
                         } else {
                             asr.transcribe(item.samples, lang, useCase = UseCase.VIDEO_SUBTITLE)
                         }
