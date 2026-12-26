@@ -661,12 +661,31 @@ object ModelCatalog {
             sampling = Sampling(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f),
             files = listOf(hf("SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF", "sakura-14b-qwen3-v2.0beta1-iq4xs.gguf", 8_180_360_480)),
         ),
+        // 同一個模型的另一種壓縮：NPU 不會算 IQ4_XS，要用 Q4_K_M
+        ModelSpec(
+            id = SAKURA_14B_NPU,
+            kind = ModelKind.LLM,
+            name = "Sakura 14B v2.0 beta1 NPU 版（只會日翻中・試驗中）",
+            publisher = "SakuraLLM 社群（sakuraumi）",
+            released = "2026 年 12 月",
+            speed = "慢・還沒量過（用 CPU 時應該和上面的 14B 差不多）",
+            description = "和上面的 Sakura 14B 是同一個模型，換成 NPU 會算的壓縮格式，品質應該一樣。" +
+                "模型太大，NPU 的一個工作區放不下，所以分成四區放；還沒在手機上實測過，載入可能要一分鐘以上，放不進去會自動改用 CPU。" +
+                "先到「設定 → 一般 → 實驗」跑「大模型放 NPU」看能不能用。" +
+                "檔案 9 GB，而且放上 NPU 之後系統不能暫時收回記憶體，估計要記憶體 24 GB 才穩，16 GB 的很勉強。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+            promptStyle = PromptStyle.SAKURA,
+            sampling = Sampling(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f),
+            files = listOf(hf("SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF", "sakura-14b-qwen3-v2.0beta1-q4km.gguf", 9_001_751_840)),
+        ),
     )
 
     // ── 文字辨識（相機、螢幕翻譯）────────────────────────────────
 
     /** 內建的文字辨識（ML Kit）的 id，也是設定的預設值。 */
     const val OCR_BUILT_IN = "mlkit"
+
+    /** Sakura 14B 給 NPU 用的檔案。 */
+    const val SAKURA_14B_NPU = "sakura-14b-v2-npu"
 
     /** PP-OCR 模型資料夾裡的檔名：偵測模型、辨識模型、字表（官方版寫在辨識模型的設定 rec.yml 裡；漫畫版是一行一個字的 keys.txt）。 */
     const val OCR_DET = "det.onnx"
@@ -746,7 +765,7 @@ object ModelCatalog {
         // 1.3.0 新增
         "plamo-3-translate-0.8b", "gemma-4-e4b", "index-translate-9b", "galtransl-v4-4b",
         // 1.9.0 新增
-        "galtransl-7b-v3.7", "sakura-14b-v2",
+        "galtransl-7b-v3.7", "sakura-14b-v2", SAKURA_14B_NPU,
         // 語音：1.2.0 以前的順序
         "sensevoice", "qwen3-asr-0.6b", "reazonspeech-k2-v2", "moonshine-base-ja", "parakeet-tdt-ctc-0.6b-ja",
         "fire-red-asr2-ctc", "whisper-large-v3-turbo",

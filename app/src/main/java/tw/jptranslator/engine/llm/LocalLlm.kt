@@ -539,7 +539,11 @@ class LocalLlm(
         }
         if (h == 0L) {
             _status.value = LlmStatus.Error("無法載入 ${model.name}", model.name)
-            throw LlmException("無法載入模型 ${model.name}（檔案可能損毀，或格式不支援）")
+            throw LlmException(
+                // 指定只用 NPU 的：說清楚是 NPU 的問題，不是檔案壞了
+                backend.npuLoadError?.takeIf { dev == LlmDevice.NPU }?.let { "${model.name} 不能放上 NPU：$it" }
+                    ?: "無法載入模型 ${model.name}（檔案可能損毀，或格式不支援）",
+            )
         }
         return register(key, model, h, gpu, threads, bytes, t0).also { trimToBudget(key) }
     }

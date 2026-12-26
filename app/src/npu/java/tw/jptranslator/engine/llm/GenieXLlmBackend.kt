@@ -1,5 +1,6 @@
 package tw.jptranslator.engine.llm
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import com.geniex.sdk.GenieXSdk
@@ -18,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -43,7 +45,7 @@ class GenieXLlmBackend(
     private val onHung: (String) -> Unit = {},
 ) : NpuLlmBackend {
 
-    private class Session(val llm: LlmWrapper, val path: String, val nCtx: Int) {
+    private class Session(val llm: LlmWrapper, val path: String, val nCtx: Int, val bytes: Long, val loaded: String) {
         /** 套 chat template 失敗過就不再試（直接回傳 null，讓呼叫端用自己的格式）。 */
         @Volatile
         var templateBroken = false
@@ -88,6 +90,8 @@ class GenieXLlmBackend(
         // GenieX 預設（burst）等 NPU 時會空轉：每次翻譯都佔滿一顆核心，NPU 不回覆時就一直轉下去。
         // 改成睡著等，把那顆核心留給別的事（影片、遊戲、語音辨識）。要在它初始化之前設好
         runCatching { android.system.Os.setenv("GGML_HEXAGON_OPPOLL", "0", true) }
+        // 多登記幾個工作區給大模型分著放（見 NpuPlan）；用到才會真的開
+        runCatching { android.system.Os.setenv("GGML_HEXAGON_DEVICES", "${NpuPlan.MAX_SESSIONS}", true) }
         val latch = CountDownLatch(1)
         var err: String? = null
         try {
@@ -123,40 +127,72 @@ class GenieXLlmBackend(
             lastError = it
             return 0L
         }
+        val file = path.substringAfterLast('/')
+        val bytes = File(path).length()
+        val trouble = NpuPlan.unsupportedFormat(file)?.let { "$file 的壓縮格式（$it）NPU 不支援，要用 Q4_K_M 這類的檔案" }
+            ?: NpuPlan.memoryTrouble(bytes, availableBytes())
+        if (trouble != null) {
+            lastError = trouble
+            Log.w(TAG, trouble)
+            return 0L
+        }
         val ctx = nCtx.coerceIn(512, MAX_CTX)
+        val batch = NpuPlan.microBatch(bytes)
         val config = ModelConfig(
-            nCtx = ctx, nThreads = threads, nThreadsBatch = threadsBatch, nBatch = 512, nUBatch = 512, nSeqMax = 1,
+            nCtx = ctx, nThreads = threads, nThreadsBatch = threadsBatch, nBatch = 512, nUBatch = batch, nSeqMax = 1,
             nGpuLayers = 999, power_mode = "",
         )
         val t0 = System.nanoTime()
-        val llm = try {
-            // 載入也可能沒有回應：放在另一條執行緒，最多等 [LOAD_MS]
+        val errors = ArrayList<String>()
+        for (device in NpuPlan.devices(bytes)) {
+            // 前面的試了很久才失敗：不要再讓人等下去
+            if (errors.isNotEmpty() && (System.nanoTime() - t0) / 1_000_000 > RETRY_WITHIN_MS) break
+            val t1 = System.nanoTime()
+            val llm = loadOn(device, path, config, NpuPlan.loadMs(bytes)) { errors += if (NpuPlan.isBig(bytes)) "分 ${NpuPlan.sessions(device)} 區：$it" else it }
+            if (hung) return 0L
+            if (llm == null) continue
+            val n = NpuPlan.sessions(device)
+            val loaded = (if (NpuPlan.isBig(bytes)) "分成 $n 區放，" else "") + "載入 ${"%.1f".format((System.nanoTime() - t1) / 1e9)} 秒" +
+                if (errors.isEmpty()) "" else "（之前失敗：${errors.joinToString("；")}）"
+            Log.i(TAG, "NPU $file：$loaded")
+            lastError = null
+            val h = nextHandle.getAndIncrement()
+            sessions[h] = Session(llm, path, ctx, bytes, loaded)
+            return h
+        }
+        lastError = "無法載入 $file：${errors.joinToString("；")}"
+        return 0L
+    }
+
+    private fun availableBytes(): Long = runCatching {
+        ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.availMem
+    }.getOrDefault(Long.MAX_VALUE / 2)
+
+    /** 在 [device] 上載入；失敗呼叫 [failed] 並回傳 null，沒有回應時 [hung] 會變成 true。 */
+    private fun loadOn(device: String, path: String, config: ModelConfig, limitMs: Long, failed: (String) -> Unit): LlmWrapper? =
+        try {
+            // 載入也可能沒有回應：放在另一條執行緒，最多等 [limitMs]
             val result = runBlocking {
-                withTimeoutOrNull(LOAD_MS) {
+                withTimeoutOrNull(limitMs) {
                     generating.async {
                         LlmWrapper.builder()
-                            .llmCreateInput(LlmCreateInput(path, null, config, GenieXSdk.PLUGIN_ID_LLAMA_CPP, "npu"))
+                            .llmCreateInput(LlmCreateInput(path, null, config, GenieXSdk.PLUGIN_ID_LLAMA_CPP, device))
                             .dispatcher(Dispatchers.IO)
                             .build()
                     }.await()
                 }
             }
             if (result == null) {
-                giveUp("載入 ${path.substringAfterLast('/')} 等了 ${LOAD_MS / 1000} 秒")
-                return 0L
+                giveUp("載入 ${path.substringAfterLast('/')} 等了 ${limitMs / 1000} 秒")
+                null
+            } else {
+                result.getOrThrow()
             }
-            result.getOrThrow()
         } catch (t: Throwable) {
-            lastError = "無法載入 ${path.substringAfterLast('/')}：${t.message ?: t}"
-            Log.w(TAG, lastError!!, t)
-            return 0L
+            Log.w(TAG, "在 $device 上載入 ${path.substringAfterLast('/')} 失敗", t)
+            failed(t.message ?: t.toString())
+            null
         }
-        Log.i(TAG, "NPU 載入 ${path.substringAfterLast('/')} 花了 ${(System.nanoTime() - t0) / 1_000_000} ms")
-        lastError = null
-        val h = nextHandle.getAndIncrement()
-        sessions[h] = Session(llm, path, ctx)
-        return h
-    }
 
     override fun free(handle: Long) {
         val s = sessions.remove(handle) ?: return
@@ -170,7 +206,7 @@ class GenieXLlmBackend(
 
     override fun modelInfo(handle: Long): String {
         val s = sessions[handle] ?: return ""
-        return "NPU（Hexagon，GenieX llama.cpp）・內容長度 ${s.nCtx}・一次一句"
+        return "NPU（Hexagon，GenieX llama.cpp）・${s.loaded}・內容長度 ${s.nCtx}・一次一句"
     }
 
     // GenieX 沒有「有沒有內建 template」的查詢：一律當作有，套不上時 applyTemplate 回傳 null
@@ -222,7 +258,7 @@ class GenieXLlmBackend(
             }
             val profileOf = AtomicReference<ProfilingData?>(null)
             var stopped = false
-            val stream = WatchedStream()
+            val stream = WatchedStream(firstMs = NpuPlan.firstMs(s.bytes), nextMs = NpuPlan.nextMs(s.bytes))
             generating.launch {
                 try {
                     runCatching { s.llm.reset() }
@@ -301,8 +337,8 @@ class GenieXLlmBackend(
         private const val TAG = "GenieX"
         private const val ERR_GENERIC = -1
 
-        /** 載入最久等多久（正常 2～10 秒；NPU 沒有回應時再等也不會好）。 */
-        private const val LOAD_MS = 30_000L
+        /** 分區載入失敗時，前面總共花不到這麼久才換一種分法再試。 */
+        private const val RETRY_WITHIN_MS = 90_000L
 
         /** NPU 上的內容長度上限（設定頁可以選到 8192；NPU 上先限制在 4096，記憶體和速度比較穩）。 */
         const val MAX_CTX = 4096

@@ -1,5 +1,6 @@
 package tw.jptranslator.engine.experiment
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -32,7 +33,9 @@ import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.AudioFormat
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LlmPerf
+import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.engine.llm.LocalLlm
+import tw.jptranslator.engine.llm.NpuPlan
 import tw.jptranslator.engine.ocr.AccelOcr
 import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.engine.ocr.OcrEngine
@@ -46,6 +49,7 @@ import tw.jptranslator.engine.ocr.paddle.Pixels
 import tw.jptranslator.engine.selftest.SelfTestScenes
 import tw.jptranslator.engine.translate.TranslationService
 import tw.jptranslator.models.ModelChooser
+import tw.jptranslator.models.ModelFacts
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSlot
@@ -69,6 +73,11 @@ enum class Experiment(val title: String, val blurb: String) {
     ),
     PERF_HINT("效能提示有沒有用", "CPU 翻譯，效能提示開、關輪流跑（關開開關），比較速度和溫度。約 2 分鐘，手機會變熱。"),
     TOGETHER("CPU＋NPU 一起翻整頁", "同一個模型在 CPU 和 NPU 各載一份，誰有空誰就翻下一句。約 1 分鐘，多用約 1.3 GB 記憶體。"),
+    BIG_NPU(
+        "大模型放 NPU",
+        "已下載的 7B 以上翻譯模型（例如 Hy-MT3 7B、Sakura 14B NPU 版），分成幾個工作區放上 NPU，看放不放得下、載入多久、翻得多快、會不會熱。" +
+            "一個模型約 1～4 分鐘。記憶體不夠時 App 可能會被系統關掉，重開後看得到做到哪裡；請先關掉其他 App。",
+    ),
     OCR_NPU(
         "文字辨識和翻譯搶不搶 NPU",
         "文字辨識已經改用 NPU，但 NPU 正在翻譯時先讓給翻譯、改用 CPU 辨識。這裡量兩個同時用 NPU 會不會更快、會不會出錯，" +
@@ -100,6 +109,8 @@ class Experiments(
     /** 暫時改 NPU 的等待方式；null 是恢復照設定。 */
     private val setBusyWait: (Boolean?) -> Unit,
     private val npuLog: () -> String,
+    /** NPU 最近一次失敗的原因。 */
+    private val npuError: () -> String?,
     private val gate: NpuGate,
     private val asr: AsrEngine,
     private val models: ModelManager,
@@ -134,6 +145,7 @@ class Experiments(
                     Experiment.BUSY -> busy(out)
                     Experiment.PERF_HINT -> perfHint(out)
                     Experiment.TOGETHER -> together(out)
+                    Experiment.BIG_NPU -> bigNpu(out)
                     Experiment.OCR_NPU -> ocrNpu(out)
                 }
                 out.line("結束時 ${heat()}")
@@ -382,6 +394,56 @@ class Experiments(
         }
     }
 
+    // ── 大模型放 NPU ────────────────────────────────────────────
+
+    private fun memory(): String = runCatching {
+        val m = ActivityManager.MemoryInfo().also { app.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        "可用記憶體 ${"%.1f".format(m.availMem / 1e9)}／${"%.1f".format(m.totalMem / 1e9)} GB"
+    }.getOrDefault("記憶體讀不到")
+
+    private suspend fun bigNpu(out: Report) {
+        val big = models.models.value.filter { m ->
+            m.kind == ModelKind.LLM && !m.retired && models.isInstalled(m) && NpuPlan.isBig(models.primaryFile(m).length())
+        }
+        check(big.isNotEmpty()) { "還沒有下載 7B 以上的翻譯模型。想試 Sakura 14B 的話，請下載「Sakura 14B v2.0 beta1 NPU 版」" }
+        // 小的先試：大的把 App 擠掉時，前面的結果已經有了
+        for (spec in big.sortedBy { it.totalBytes }) {
+            val file = models.primaryFile(spec)
+            out.line("── ${spec.shortName}（${"%.1f".format(file.length() / 1e9)} GB）──")
+            val format = ModelFacts.npuUnsupported(spec)
+            if (format != null) {
+                out.line("跳過：壓縮格式 $format NPU 不支援")
+                continue
+            }
+            try {
+                // 先把記憶體裡的模型都卸掉，量到的才是它自己要多少
+                llm.unload()
+                out.line("載入前：${memory()}，${heat()}")
+                step("${spec.shortName}：載入（可能要一兩分鐘）")
+                val first = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.NPU, spec = spec)
+                val ready = llm.status.value as? LlmStatus.Ready
+                out.line("載入 ${sec(ready?.loadMs ?: 0)}：${ready?.info.orEmpty()}")
+                out.line("載入後：${memory()}")
+                step("${spec.shortName}：翻 8 句")
+                val second = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.NPU, spec = spec)
+                for ((n, p) in listOf("第一次" to first, "第二次" to second)) {
+                    out.line("$n：8 句 ${sec(p.wallMs)}，第一句 ${sec(p.firstDoneMs)}，每秒 ${"%.1f".format(p.genPerSec)} 個 token")
+                }
+                val each = second.wallMs / BENCH_LINES
+                out.line("一句約 ${sec(each)}：1000 句的影片光翻譯約 ${each * 1000 / 60_000} 分鐘（不含降溫休息）")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                out.line("失敗：${npuError() ?: t.message ?: t.javaClass.simpleName}")
+                out.line("現在 ${memory()}")
+                out.line("── NPU 相關記錄 ──\n${npuLog().takeLast(4_000)}")
+            }
+            out.line("現在 ${heat()}")
+        }
+        // 大模型不留在記憶體裡
+        llm.unload()
+    }
+
     // ── 文字辨識 NPU ─────────────────────────────────────────────
 
     /** 一張和手機螢幕一樣大（1080×2400）的測試畫面：把自我測試的畫面由上到下排在一起。 */
@@ -541,6 +603,9 @@ class Experiments(
 
     companion object {
         private const val WAV_HEADER = 44
+
+        /** 測速一次翻幾句（TranslationService 裡固定的那幾句）。 */
+        private const val BENCH_LINES = 8
 
         /**
          * 即時字幕除了整句，說話途中每 0.9 秒還會把目前的聲音從頭辨識一次（最長 6 秒），

@@ -15,6 +15,9 @@ object SubtitleBatch {
     const val MAX_LINES = 8
     const val MAX_CHARS = 200
 
+    /** 影片剛開始時湊到這幾句就先翻，快一點看到譯文。 */
+    const val FIRST_LINES = 3
+
     /** 隔這麼久沒有人說話，多半換了場景，不放在同一組。 */
     const val MAX_GAP_MS = 15_000L
 
@@ -23,9 +26,9 @@ object SubtitleBatch {
 
     /**
      * 下一組要翻的（[cues] 的索引，連續的）。[needs]：這一句還要不要翻。
-     * [complete] 是 false 時後面還會有新的句子：還沒湊滿一組的先不翻，回傳空的。
+     * [complete] 是 false 時後面還會有新的句子：還沒湊到 [ready] 句的先不翻，回傳空的。
      */
-    fun next(cues: List<SubtitleCue>, complete: Boolean, needs: (SubtitleCue) -> Boolean): IntRange {
+    fun next(cues: List<SubtitleCue>, complete: Boolean, needs: (SubtitleCue) -> Boolean, ready: Int = MAX_LINES): IntRange {
         var first = 0
         while (first < cues.size) {
             if (!needs(cues[first])) {
@@ -47,8 +50,8 @@ object SubtitleBatch {
                     }
                 }
             }
-            // 停在清單結尾、又還沒湊滿：等後面的句子
-            if (complete || closed || last - first + 1 >= MAX_LINES) return first..last
+            // 停在清單結尾、又還沒湊夠：等後面的句子
+            if (complete || closed || last - first + 1 >= ready) return first..last
             return IntRange.EMPTY
         }
         return IntRange.EMPTY

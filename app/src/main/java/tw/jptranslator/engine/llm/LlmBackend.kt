@@ -18,6 +18,9 @@ interface LlmBackend {
     fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int, device: LlmDevice): Long =
         load(path, nCtx, threads, threadsBatch, slots, gpuLayers)
 
+    /** 最近一次沒辦法在 NPU 上載入的原因；不支援 NPU 的後端是 null。 */
+    val npuLoadError: String? get() = null
+
     /** [handle] 實際在哪裡算（顯示用）。 */
     fun placement(handle: Long): LlmDevice = LlmDevice.CPU
 

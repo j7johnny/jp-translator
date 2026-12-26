@@ -330,6 +330,7 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
         if (job.phase.active) {
             ProgressLine(job.overallProgress)
             Text(progressText(job), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            translatorText(job)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
             job.heat?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
         } else if (job.phase == VideoJobPhase.PAUSED) {
             ProgressLine(job.overallProgress)
@@ -431,6 +432,18 @@ internal fun progressText(job: VideoJob): String = buildString {
     job.asrModelName?.takeIf { job.phase == VideoJobPhase.RECOGNIZING }?.let { append("・$it") }
     if (job.elapsedMs > 0) append("・已花 ${duration(job.elapsedMs)}")
     job.etaMs?.takeIf { it > 0 }?.let { append("・大約還要 ${duration(it)}") }
+}
+
+/** 用什麼翻、有沒有和辨識同時進行；還沒開始翻是 null。 */
+internal fun translatorText(job: VideoJob): String? {
+    val name = job.translatorName ?: return null
+    val how = when {
+        job.phase != VideoJobPhase.RECOGNIZING -> ""
+        job.translatingTogether == true -> "，和辨識同時進行"
+        job.translatingTogether == false -> "。翻譯也要用 CPU，所以等辨識完才翻；翻譯改用 NPU 就能同時進行"
+        else -> ""
+    }
+    return "翻譯：$name$how"
 }
 
 /** 溫度的紀錄：「\n最高 41.2°C・降溫休息 3 分 5 秒」；沒有就是空的。 */

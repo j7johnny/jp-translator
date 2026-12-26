@@ -89,12 +89,15 @@ class TranslateLane(
         }
     }
 
-    /** 翻 [cues] 裡還沒翻的。[complete] 是 false（還在辨識）時，只翻已經湊滿一組的。 */
+    /** 翻 [cues] 裡還沒翻的。[complete] 是 false（還在辨識）時，只翻已經湊滿一組的（第一組只要幾句）。 */
     suspend fun run(complete: Boolean) {
         while (complete || !stepAside) {
             // 辨識時清單會一直變長：每一組都看最新的
             val all = cues
-            val group = SubtitleBatch.next(all, complete) { it.translation.isBlank() && !it.failed }
+            val group = SubtitleBatch.next(
+                all, complete, { it.translation.isBlank() && !it.failed },
+                ready = if (lines.isEmpty()) SubtitleBatch.FIRST_LINES else SubtitleBatch.MAX_LINES,
+            )
             if (group.isEmpty()) return
             translateGroup(all, group)
         }

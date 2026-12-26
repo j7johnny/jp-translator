@@ -167,6 +167,10 @@ class LogicTest {
                     sec <= 2.0 -> "中等"
                     else -> "慢"
                 }
+            } else if (m.id == ModelCatalog.SAKURA_14B_NPU) {
+                // 只有它還在試驗：沒有量過就說沒有量過，不寫數字
+                assertTrue("${m.id} 速度寫法：${m.speed}", detail.startsWith("還沒量過"))
+                "慢"
             } else {
                 val g = Regex("^一句約 ([\\d.]+) 秒（([\\d.]+)～([\\d.]+) 秒）$").find(detail)?.groupValues?.drop(1)?.map { it.toDouble() }
                 assertTrue("${m.id} 速度寫法：${m.speed}", g != null && g[1] <= g[0] && g[0] <= g[2])
@@ -205,7 +209,7 @@ class LogicTest {
             order(ModelKind.ASR).take(7),
         )
         // 只會一個方向的模型最後才用；自己匯入的模型排在內建的後面
-        assertEquals(listOf("galtransl-v4-4b", "galtransl-7b-v3.7", "sakura-14b-v2"), order(ModelKind.LLM).takeLast(3))
+        assertEquals(listOf("galtransl-v4-4b", "galtransl-7b-v3.7", "sakura-14b-v2", ModelCatalog.SAKURA_14B_NPU), order(ModelKind.LLM).takeLast(4))
         assertEquals(Int.MAX_VALUE, ModelCatalog.fallbackRank("custom-1234"))
     }
 

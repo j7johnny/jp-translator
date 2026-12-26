@@ -121,6 +121,10 @@ data class VideoJob(
     val heat: String? = null,
     /** 這次用的語音辨識模型（顯示用） */
     val asrModelName: String? = null,
+    /** 實際用什麼翻譯、在哪裡算，例如「Hy-MT3 1.8B・NPU」；還沒翻過是 null */
+    val translatorName: String? = null,
+    /** 翻譯不佔 CPU，和辨識同時進行；還不知道是 null */
+    val translatingTogether: Boolean? = null,
     val createdAt: Long = 0,
     val finishedAt: Long? = null,
 ) {

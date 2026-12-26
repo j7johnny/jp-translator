@@ -57,7 +57,7 @@ class ModePlanTest {
         // 對話最適合的就是它：不提建議；看漫畫最建議的是 GalTransl，提一下
         assertNull(pick(UseCase.CONVERSATION, ModelSlot.LLM, only).better)
         assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, only).better?.id)
-        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, only).better?.id)
+        assertNull(pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, only).better)
     }
 
     @Test
@@ -67,7 +67,10 @@ class ModePlanTest {
         assertEquals("hy-mt3-1.8b", pick(UseCase.CAMERA, ModelSlot.LLM, many).spec?.id)
         assertEquals("galtransl-v4-4b", pick(UseCase.SCREEN, ModelSlot.LLM, many).spec?.id)
         assertEquals("plamo-3-translate-0.8b", pick(UseCase.LIVE_SUBTITLE, ModelSlot.LLM, many).spec?.id)
-        assertEquals("gemma-4-e4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, many).spec?.id)
+        assertEquals("hy-mt3-1.8b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, many).spec?.id)
+        // 下載了 7B 來試，影片的「自動」不會因此換成只能在 CPU 上翻的（辨識和翻譯就不能同時進行了）
+        assertEquals("hy-mt3-1.8b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, setOf("hy-mt3-7b", "hy-mt3-1.8b")).spec?.id)
+        assertEquals("galtransl-v4-4b", pick(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM, setOf("hy-mt3-7b", "galtransl-v4-4b")).spec?.id)
         // 都已經是最適合的：沒有建議
         assertTrue(UseCase.entries.all { pick(it, ModelSlot.LLM, many).better == null })
     }

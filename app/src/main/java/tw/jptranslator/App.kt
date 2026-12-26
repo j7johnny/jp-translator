@@ -197,10 +197,10 @@ class AppGraph(val app: Application) {
     fun llmDevice(useCase: UseCase, spec: ModelSpec, s: Settings = settings.current): LlmDevice {
         if (!llmBackend.npuBundled) return LlmDevice.CPU
         // NPU 沒有回應過：指定要用 NPU 的也只能用 CPU
-        if (llmBackend.npuHung) return LlmDevice.CPU
+        if (llmBackend.npuHung || ModelFacts.npuUnsupported(spec) != null) return LlmDevice.CPU
         s.pinnedDevice(useCase)?.let { return it }
         return when {
-            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || npuCrashedLastTime -> LlmDevice.CPU
+            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuFirst(spec) || npuCrashedLastTime -> LlmDevice.CPU
             speechOnNpu(useCase, s) -> LlmDevice.CPU
             else -> LlmDevice.AUTO
         }
@@ -216,7 +216,7 @@ class AppGraph(val app: Application) {
     /** 影片的翻譯這次不能用 NPU 的原因（重開 App 就會再試）；可以用、或本來就設定成 CPU 時是 null。 */
     fun videoNpuTrouble(): String? {
         val spec = translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA) ?: return null
-        if (!llmBackend.npuBundled || !ModelFacts.npuTested(spec)) return null
+        if (!llmBackend.npuBundled || !ModelFacts.npuFirst(spec)) return null
         val pinned = settings.current.pinnedDevice(UseCase.VIDEO_SUBTITLE)
         if (pinned == LlmDevice.CPU || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
         return when {
@@ -310,7 +310,7 @@ class AppGraph(val app: Application) {
     )
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
-    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, npuGate, asr, models)
+    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, { llmBackend.npuError.value }, npuGate, asr, models)
 
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {

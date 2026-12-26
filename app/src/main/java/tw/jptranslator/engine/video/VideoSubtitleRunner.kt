@@ -176,14 +176,16 @@ class VideoSubtitleRunner(
 
         val model = resolveModel(initial.options)
         var checkpoint = withContext(Dispatchers.IO) { store.loadRecognition(id) }
+        val translator = JobTranslator(id)
         val lane = TranslateLane(
-            id, store, withContext(Dispatchers.IO) { store.loadTranslations(id) }, cueTranslator, alive,
+            id, store, withContext(Dispatchers.IO) { store.loadTranslations(id) }, translator, alive,
             pace = { pace(id, Work.TRANSLATE, it) },
         )
         lane.show(CueBuilder.build(checkpoint.segments))
         if (!checkpoint.complete) {
             // 辨識要花很久，先確認翻譯能用，免得辨識完才發現沒有翻譯模型
-            val together = lang != Lang.ZH && checkTranslator()
+            val together = lang != Lang.ZH && checkTranslator(translator)
+            if (lang != Lang.ZH) store.update(id) { it.copy(translatingTogether = together) }
             clock.together = together
             val from = checkpoint
             checkpoint = coroutineScope {
@@ -233,24 +235,35 @@ class VideoSubtitleRunner(
      * 先翻一句試試（順便把模型載好）。
      * @return 翻譯是不是不佔 CPU（在 NPU 或雲端），可以和辨識同時進行
      */
-    private suspend fun checkTranslator(): Boolean =
+    private suspend fun checkTranslator(translator: JobTranslator): Boolean =
         try {
             val t = graph.translator.translate("こんにちは", Lang.JA, Lang.ZH, emptyList(), Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false)
-            cueTranslator.offCpu(t)
+            translator.offCpu(t)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             throw VideoJobException("翻譯還不能用：${e.message ?: "翻譯失敗"}")
         }
 
-    private val cueTranslator = object : CueTranslator {
+    private inner class JobTranslator(private val id: String) : CueTranslator {
+        private var shown: String? = null
+
         override suspend fun lines(texts: List<String>, context: List<ContextLine>) =
             graph.translator.translateLines(texts, context, UseCase.VIDEO_SUBTITLE)
 
         override suspend fun one(text: String, from: Lang, context: List<ContextLine>) =
             graph.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false)
 
-        override fun offCpu(t: Translation) = !t.local || graph.translator.lastOnNpu
+        override fun offCpu(t: Translation): Boolean {
+            val off = !t.local || graph.translator.lastOnNpu
+            // 實際用什麼翻的寫在卡片上（自動挑到的、NPU 失敗改用 CPU 的都看得到）
+            val name = t.engineLabel.removePrefix("本地・").replace("（NPU）", "") + if (!t.local) "" else if (off) "・NPU" else "・CPU"
+            if (name != shown) {
+                shown = name
+                store.update(id) { it.copy(translatorName = name, translatingTogether = if (off) it.translatingTogether else false) }
+            }
+            return off
+        }
     }
 
     // ── 第一階段：辨識 ───────────────────────────────────────────

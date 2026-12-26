@@ -46,6 +46,8 @@ class RoutingLlmBackend(
     /** NPU 最近一次載入或產生失敗的原因；成功載入後清掉。 */
     val npuError: StateFlow<String?> = _npuError.asStateFlow()
 
+    override val npuLoadError: String? get() = _npuError.value
+
     /** 這個版本有打包 NPU（GenieX）。 */
     val npuBundled: Boolean get() = npu != null
 

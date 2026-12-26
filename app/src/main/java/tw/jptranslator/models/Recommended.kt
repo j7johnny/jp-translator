@@ -1,6 +1,7 @@
 package tw.jptranslator.models
 
 import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.engine.llm.NpuPlan
 
 /** 在哪個硬體上算（顯示用）。 */
 enum class Hardware(val label: String) {
@@ -88,7 +89,8 @@ object ModelFacts {
         "index-translate-9b" to "高品質，車站廣播最道地；慢、檔案大",
         "hy-mt3-7b" to "高品質、中翻日自然有禮；最慢",
         "galtransl-7b-v3.7" to "口語自然，比 4B 好一點點；慢，只會日翻中",
-        "sakura-14b-v2" to "Sakura 家族最通順；最慢、最燙、檔案最大，只會日翻中",
+        "sakura-14b-v2" to "Sakura 家族最通順；最慢、最燙，只能用 CPU，只會日翻中",
+        ModelCatalog.SAKURA_14B_NPU to "Sakura 14B 的 NPU 版；檔案最大，還在試驗",
         "sensevoice" to "中日自動判斷、有標點；偶爾聽錯專有名詞",
         ModelCatalog.ASR_SENSE_VOICE_NPU to "已停用：會和 NPU 翻譯互搶",
         "qwen3-asr-0.6b" to "中文最準（含中英夾雜）；日文較弱",
@@ -144,6 +146,13 @@ object ModelFacts {
     /** 在手機的 NPU 上實測過能正常翻譯的模型。沒測過的（Gemma 4、7B 以上、自己匯入的…）照建議時用 CPU。 */
     fun npuTested(spec: ModelSpec): Boolean = spec.kind == ModelKind.LLM && phoneSec(spec, Hardware.NPU) != null
 
+    /** 照建議時先試 NPU 的：實測過的，和專門做給 NPU 用的（放不進去會自動改用 CPU）。 */
+    fun npuFirst(spec: ModelSpec): Boolean = npuTested(spec) || spec.id == ModelCatalog.SAKURA_14B_NPU
+
+    /** 檔案的壓縮格式 NPU 不會算時，是那個格式的名稱。 */
+    fun npuUnsupported(spec: ModelSpec): String? =
+        if (spec.kind != ModelKind.LLM) null else spec.files.firstNotNullOfOrNull { NpuPlan.unsupportedFormat(it.path.substringAfterLast('/')) }
+
     fun phoneSec(spec: ModelSpec, hw: Hardware): Double? = phone[spec.id]?.get(hw)
 
     /** 用什麼推論（框架）。 */
@@ -161,7 +170,13 @@ object ModelFacts {
 
     /** 這個模型能在哪些硬體上跑（模型頁上顯示）。 */
     fun hardwareChoices(spec: ModelSpec, npuBundled: Boolean): String = when (spec.kind) {
-        ModelKind.LLM -> if (npuBundled) if (npuTested(spec)) "CPU 或 NPU（每個用法各自選）" else "CPU（NPU 還沒實測過，可以自己指定試試）" else "CPU"
+        ModelKind.LLM -> when {
+            !npuBundled -> "CPU"
+            npuUnsupported(spec) != null -> "CPU（檔案的壓縮格式 NPU 不支援）"
+            npuTested(spec) -> "CPU 或 NPU（每個用法各自選）"
+            npuFirst(spec) -> "NPU（還沒實測過，放不進去會改用 CPU）"
+            else -> "CPU（NPU 還沒實測過，可以自己指定試試）"
+        }
         ModelKind.ASR -> when (spec.asrArch) {
             AsrArch.SENSE_VOICE_ACCEL -> "NPU、GPU 或 CPU（設定裡選）"
             AsrArch.SYSTEM -> "手機內建的語音服務（Android System Intelligence）"

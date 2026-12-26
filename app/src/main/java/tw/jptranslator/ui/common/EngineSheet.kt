@@ -212,9 +212,11 @@ private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
     val pinned = settings.pinnedDevice(useCase)
     // 照建議時實際會用的（沒實測過的模型、語音也用 NPU 時是 CPU）
     val rec = if (g.llmDevice(useCase, spec, settings.withDevice(useCase, null)).wantsNpu) LlmDevice.NPU else LlmDevice.CPU
+    val format = ModelFacts.npuUnsupported(spec)
     val whyCpu = when {
         rec != LlmDevice.CPU -> ""
-        !ModelFacts.npuTested(spec) -> "。這個模型還沒在 NPU 上實測過"
+        format != null -> "。這個檔案的壓縮格式（$format）NPU 不支援，只能用 CPU"
+        !ModelFacts.npuFirst(spec) -> "。這個模型還沒在 NPU 上實測過"
         g.llmBackend.npuHung -> "。NPU 這次沒有回應過，重新開啟 App 後會再試"
         g.npuCrashedLastTime -> "。上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU"
         g.speechOnNpu(useCase, settings) -> "。語音正在用 NPU，兩個一起用會互搶、翻譯慢好幾倍"
@@ -234,7 +236,7 @@ private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
         { set(null) },
         body = if (rec == LlmDevice.CPU) cpu + whyCpu else npu + "。NPU 不能用時自動改用 CPU",
     )
-    OptionRow("NPU", pinned == LlmDevice.NPU, { set(LlmDevice.NPU) }, body = npu + if (rec == LlmDevice.NPU) "" else "（和建議不同）")
+    if (format == null) OptionRow("NPU", pinned == LlmDevice.NPU, { set(LlmDevice.NPU) }, body = npu + if (rec == LlmDevice.NPU) "" else "（和建議不同）")
     OptionRow("CPU", pinned == LlmDevice.CPU, { set(LlmDevice.CPU) }, body = cpu + if (rec == LlmDevice.CPU) "" else "（和建議不同）")
     g.llmBackend.npuError.collectAsState().value?.let {
         Text("NPU 最近一次的錯誤：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

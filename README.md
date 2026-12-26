@@ -111,10 +111,11 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | Index-Translate 9B 🆕 | 5.38 GB | Bilibili Index 團隊・2026-09 | 慢・2.2 秒（1.1～4.6） | 只有菜名「味玉」翻成「味增蛋」；車站廣播翻得最道地 |
 | Hy-MT3 7B | 4.79 GB | 騰訊混元・2026-11 | 慢・3.0 秒（1.6～5.9） | 句意都對（菜名「チャーシュー」翻成「滷肉」），中翻日自然有禮；最慢 |
 | GalTransl 7B v3.7 🆕 | 3.96 GB | SakuraLLM 社群・2025-08 | 慢・約 2.3 秒（換算） | **只會日翻中**，比 4B 好一點點。限非商業使用 |
-| Sakura 14B v2.0 beta1 🆕 | 7.62 GB | SakuraLLM 社群・2026-12 | 慢・約 4.2 秒（換算） | **只會日翻中**，家族裡最通順，但最慢最燙。限非商業使用 |
+| Sakura 14B v2.0 beta1 🆕 | 7.62 GB | SakuraLLM 社群・2026-12 | 慢・約 4.2 秒（換算） | **只會日翻中**，家族裡最通順，但最慢最燙，只能用 CPU。限非商業使用 |
+| Sakura 14B v2.0 beta1 NPU 版 🆕 | 8.38 GB | 同上 | 還沒在手機上量過 | 同一個模型，換成 NPU 會算的壓縮格式，分四區放上 NPU。**試驗中** |
 | 自訂 GGUF | — | — | — | 從檔案匯入，可選提示格式（一般聊天／HY-MT／Hy-MT3 1.8B／TranslateGemma／PLaMo／Index-Translate／GalTransl／Sakura v2） |
 
-大型模型（Gemma 4 E4B、Index-Translate 9B、Hy-MT3 7B、GalTransl 7B）適合記憶體 12 GB 以上的手機，Sakura 14B 要 16 GB 以上。GalTransl、Sakura 只會日文翻中文：選了它之後，中翻日會改用雲端，沒有雲端就會提示換模型。
+大型模型（Gemma 4 E4B、Index-Translate 9B、Hy-MT3 7B、GalTransl 7B）適合記憶體 12 GB 以上的手機，Sakura 14B 要 16 GB 以上（NPU 版估計要 24 GB 才穩）。GalTransl、Sakura 只會日文翻中文：選了它之後，中翻日會改用雲端，沒有雲端就會提示換模型。
 
 **語音辨識（sherpa-onnx，int8）**
 
@@ -206,7 +207,7 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | 相機 | 招牌菜單：句子短、一次很多塊 | Hy-MT3 1.8B → PLaMo 0.8B → PLaMo 2B | — | — | 漫畫版 → 官方版 → ML Kit |
 | 螢幕翻譯 | 漫畫、遊戲的口語台詞 | GalTransl v4 4B → Gemma 4 E4B → Hy-MT3 1.8B | — | — | 漫畫版 → 官方版 → ML Kit |
 | 即時字幕 | 跟著聲音，越快越好 | PLaMo 0.8B → Hy-MT3 1.8B → PLaMo 2B | Haas v1.5 → Parakeet → Cohere 2.0 nano | SenseVoice → X-ASR → Qwen3-ASR | — |
-| 影片轉字幕 | 不趕時間，準確優先 | Gemma 4 E4B → Hy-MT3 7B → GalTransl v4 4B | Haas v1.5 → Haas v1.0 輕量版 → Cohere 2.0 nano | FireRedASR2 完整版 → Qwen3-ASR → FireRedASR2 精簡版 | — |
+| 影片轉字幕 | 句子多、時間長：NPU 上實測過的優先，才能邊辨識邊翻 | Hy-MT3 1.8B → GalTransl v4 4B → PLaMo 2B | Haas v1.5 → Haas v1.0 輕量版 → Cohere 2.0 nano | FireRedASR2 完整版 → Qwen3-ASR → FireRedASR2 精簡版 | — |
 
 - GalTransl 只會日翻中：螢幕翻譯中文畫面（中翻日）時會自動換下一個會中翻日的模型。
 - 自己匯入的 GGUF 不會被自動挑到；匯入時會先指定給所有用途，可以在「設定 → 用途」改回自動。

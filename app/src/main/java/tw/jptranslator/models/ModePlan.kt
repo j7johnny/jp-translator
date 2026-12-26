@@ -11,7 +11,7 @@ enum class UseCase(val label: String, val blurb: String) {
     CAMERA("相機", "招牌、菜單：句子短，一次很多塊"),
     SCREEN("螢幕翻譯", "漫畫、遊戲：口語的台詞"),
     LIVE_SUBTITLE("即時字幕", "跟著聲音走，越快越好"),
-    VIDEO_SUBTITLE("影片轉字幕", "不趕時間，準確優先"),
+    VIDEO_SUBTITLE("影片轉字幕", "句子多、時間長：邊辨識邊翻"),
 }
 
 /** 一種用法裡要選的東西。 */
@@ -48,7 +48,8 @@ object ModePlan {
      * - 相機：招牌菜單句子短、一次很多塊，速度優先。
      * - 螢幕（漫畫、遊戲）：口語台詞。GalTransl 專門翻這個（只會日翻中，中翻日時自動換下一個），再來是 Gemma 4 E4B。
      * - 即時字幕：聲音不等人，最快的 PLaMo 0.8B 優先。
-     * - 影片轉字幕：不趕時間，用翻得最好的（Gemma 4 E4B、Hy-MT3 7B）。
+     * - 影片轉字幕：NPU 上實測過的優先（和建議的一樣，先是 Hy-MT3 1.8B）。這樣翻譯不佔 CPU，能和辨識同時進行；
+     *   Gemma 4 E4B、Hy-MT3 7B 只能在 CPU 上翻，要等辨識完才開始，整部片慢好幾倍也燙，要自己指定才用。
      *
      * Sakura 7B、14B 都排最後：又慢又燙，要自己指定才會用。
      *
@@ -68,27 +69,27 @@ object ModePlan {
             UseCase.CONVERSATION -> listOf(
                 "hy-mt3-1.8b", "gemma-4-e4b", "plamo-3-translate-2b", "plamo-3-translate-0.8b", "index-translate-2b",
                 "translategemma-4b", "hy-mt3-7b", "index-translate-9b", "qwen3.5-4b", "galtransl-v4-4b",
-                "galtransl-7b-v3.7", "sakura-14b-v2",
+                "galtransl-7b-v3.7", "sakura-14b-v2", ModelCatalog.SAKURA_14B_NPU,
             )
             UseCase.CAMERA -> listOf(
                 "hy-mt3-1.8b", "plamo-3-translate-0.8b", "plamo-3-translate-2b", "index-translate-2b", "gemma-4-e4b",
                 "translategemma-4b", "qwen3.5-4b", "hy-mt3-7b", "index-translate-9b", "galtransl-v4-4b",
-                "galtransl-7b-v3.7", "sakura-14b-v2",
+                "galtransl-7b-v3.7", "sakura-14b-v2", ModelCatalog.SAKURA_14B_NPU,
             )
             UseCase.SCREEN -> listOf(
                 "galtransl-v4-4b", "gemma-4-e4b", "hy-mt3-1.8b", "plamo-3-translate-2b", "index-translate-2b",
                 "plamo-3-translate-0.8b", "translategemma-4b", "qwen3.5-4b", "index-translate-9b", "hy-mt3-7b",
-                "galtransl-7b-v3.7", "sakura-14b-v2",
+                "galtransl-7b-v3.7", "sakura-14b-v2", ModelCatalog.SAKURA_14B_NPU,
             )
             UseCase.LIVE_SUBTITLE -> listOf(
                 "plamo-3-translate-0.8b", "hy-mt3-1.8b", "plamo-3-translate-2b", "index-translate-2b", "gemma-4-e4b",
                 "translategemma-4b", "qwen3.5-4b", "galtransl-v4-4b", "index-translate-9b", "hy-mt3-7b",
-                "galtransl-7b-v3.7", "sakura-14b-v2",
+                "galtransl-7b-v3.7", "sakura-14b-v2", ModelCatalog.SAKURA_14B_NPU,
             )
             UseCase.VIDEO_SUBTITLE -> listOf(
-                "gemma-4-e4b", "hy-mt3-7b", "galtransl-v4-4b", "index-translate-9b", "hy-mt3-1.8b",
-                "plamo-3-translate-2b", "translategemma-4b", "index-translate-2b", "qwen3.5-4b", "plamo-3-translate-0.8b",
-                "galtransl-7b-v3.7", "sakura-14b-v2",
+                "hy-mt3-1.8b", "galtransl-v4-4b", "plamo-3-translate-2b", "index-translate-2b", "plamo-3-translate-0.8b",
+                "gemma-4-e4b", "hy-mt3-7b", "index-translate-9b", "translategemma-4b", "qwen3.5-4b",
+                "galtransl-7b-v3.7", "sakura-14b-v2", ModelCatalog.SAKURA_14B_NPU,
             )
         }
         ModelSlot.ASR_JA -> when (useCase) {

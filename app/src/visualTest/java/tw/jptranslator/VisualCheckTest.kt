@@ -387,6 +387,7 @@ class VisualCheckTest(private val dark: Boolean) {
                 durationMs = 47 * 60_000L, recognitionProgress = 0.45f, translationProgress = 0.43f, recognizedCount = 262, totalCues = 266,
                 heat = "電池 39.4°C・有點熱，稍微放慢", maxBatteryC = 39.4f, restMs = 70_000,
                 translatedCues = 254, elapsedMs = 11 * 60_000L, etaMs = 8 * 60_000L, asrModelName = "SenseVoice",
+                translatorName = "Hy-MT3 7B・CPU", translatingTogether = false,
                 preview = listOf(
                     PreviewLine(754_000, "こちらが名物のだし巻き卵です。", "這是招牌的高湯蛋捲。"),
                     PreviewLine(758_500, "ふわふわで、出汁の香りがすごい。", "口感鬆軟，高湯的香氣很濃。"),

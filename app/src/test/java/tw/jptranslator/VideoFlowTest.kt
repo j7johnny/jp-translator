@@ -174,6 +174,20 @@ class VideoFlowTest {
         assertTrue(again.groups.isEmpty() && again.singles.isEmpty())
     }
 
+    /** 剛開始湊到 3 句就先翻，讓人早點看到譯文；之後照樣湊滿一組。 */
+    @Test
+    fun firstGroupStartsEarly() = runBlocking {
+        val (_, store) = tempStore()
+        val fake = Fake()
+        val lane = TranslateLane("j", store, emptyMap(), fake)
+        val segs = (0 until 11).map { seg(it) }
+        for (n in 1..segs.size) {
+            lane.show(CueBuilder.build(segs.take(n)))
+            lane.run(complete = false)
+        }
+        assertEquals(listOf(3, 8), fake.groups)
+    }
+
     @Test
     fun newLinesArrivingDuringTranslationAreNotLost() = runBlocking {
         val (_, store) = tempStore()
