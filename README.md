@@ -112,10 +112,10 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 | Hy-MT3 7B | 4.79 GB | 騰訊混元・2026-11 | 慢・3.0 秒（1.6～5.9） | 句意都對（菜名「チャーシュー」翻成「滷肉」），中翻日自然有禮；最慢 |
 | GalTransl 7B v3.7 🆕 | 3.96 GB | SakuraLLM 社群・2025-08 | 慢・約 2.3 秒（換算） | **只會日翻中**，比 4B 好一點點。限非商業使用 |
 | Sakura 14B v2.0 beta1 🆕 | 7.62 GB | SakuraLLM 社群・2026-12 | 慢・約 4.2 秒（換算） | **只會日翻中**，家族裡最通順，但最慢最燙，只能用 CPU。限非商業使用 |
-| Sakura 14B v2.0 beta1 NPU 版 🆕 | 8.38 GB | 同上 | 慢・2.1 秒（手機 NPU） | 同一個模型，換成 NPU 會算的壓縮格式，分四區放上 NPU（ROG Phone 9 實測可用） |
+| Sakura 14B v2.0 beta1 NPU 版 🆕 | 8.38 GB | 同上 | 慢・2.1 秒（手機 NPU） | 同一個模型，換成 NPU 會算的壓縮格式，分四區放上 NPU（短句實測可用；翻影片時在 beta8 當掉過，beta9 待確認） |
 | 自訂 GGUF | — | — | — | 從檔案匯入，可選提示格式（一般聊天／HY-MT／Hy-MT3 1.8B／TranslateGemma／PLaMo／Index-Translate／GalTransl／Sakura v2） |
 
-大型模型（Gemma 4 E4B、Index-Translate 9B、Hy-MT3 7B、GalTransl 7B）適合記憶體 12 GB 以上的手機，Sakura 14B 要 16 GB 以上（NPU 版在 24 GB 的手機上實測可用，載入後還剩 4.6 GB）。GalTransl、Sakura 只會日文翻中文：選了它之後，中翻日會改用雲端，沒有雲端就會提示換模型。
+大型模型（Gemma 4 E4B、Index-Translate 9B、Hy-MT3 7B、GalTransl 7B）適合記憶體 12 GB 以上的手機，Sakura 14B 要 16 GB 以上（NPU 版在 24 GB 的手機上載入後還剩 4.6 GB）。GalTransl、Sakura 只會日文翻中文：選了它之後，中翻日會改用雲端，沒有雲端就會提示換模型。
 
 **語音辨識（sherpa-onnx，int8）**
 

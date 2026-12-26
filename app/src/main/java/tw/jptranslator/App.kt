@@ -43,6 +43,7 @@ import tw.jptranslator.engine.early.EarlyStats
 import tw.jptranslator.engine.cloud.CloudService
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.llm.NpuBackends
+import tw.jptranslator.engine.llm.NpuPlan
 import tw.jptranslator.engine.llm.JniLlmBackend
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.RoutingLlmBackend
@@ -189,6 +190,10 @@ class AppGraph(val app: Application) {
      */
     val npuCrashedLastTime: Boolean = NativeGuard.interrupted.any { LocalLlm.NPU_MARK in it }
 
+    /** [npuCrashedLastTime] 時 [spec] 要不要避開 NPU：大模型出的事不影響其他模型。 */
+    fun avoidNpu(spec: ModelSpec): Boolean = npuCrashedLastTime &&
+        NpuPlan.avoid(NativeGuard.interrupted, LocalLlm.NPU_MARK, spec.name, ModelCatalog.llm.filter { NpuPlan.isBig(it.totalBytes) }.map { it.name })
+
     /**
      * [useCase] 用 [spec] 翻譯時要在哪裡算（交給 LocalLlm）。使用者指定的照指定；沒指定就照建議用 NPU
      * （[LlmDevice.AUTO]：載入失敗自動改用 CPU），下面幾種情況改用 CPU：
@@ -200,7 +205,7 @@ class AppGraph(val app: Application) {
         if (llmBackend.npuHung || ModelFacts.npuUnsupported(spec) != null) return LlmDevice.CPU
         s.pinnedDevice(useCase)?.let { return it }
         return when {
-            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || npuCrashedLastTime -> LlmDevice.CPU
+            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || avoidNpu(spec) -> LlmDevice.CPU
             speechOnNpu(useCase, s) -> LlmDevice.CPU
             else -> LlmDevice.AUTO
         }
@@ -222,7 +227,7 @@ class AppGraph(val app: Application) {
         return when {
             llmBackend.npuHung -> "NPU 這次沒有回應過"
             pinned != null -> null
-            npuCrashedLastTime -> "上次用 NPU 時 App 被關閉過，這次先不用"
+            avoidNpu(spec) -> "上次用 NPU 時 App 被關閉過，這次先不用"
             llmBackend.npuFailed(models.primaryFile(spec).path) -> "這個翻譯模型這次在 NPU 上失敗過"
             else -> null
         }
@@ -319,6 +324,13 @@ class AppGraph(val app: Application) {
         p.inputStream.bufferedReader().useLines { l -> l.filter { want.containsMatchIn(it) }.toList() }
             .let(NpuGate::collapse).takeLast(60).joinToString("\n") { it.take(300) }
     }.getOrElse { "讀不到 logcat：$it" }
+
+    init {
+        // 上次在用 NPU 時被關掉：趁系統的記錄還沒被蓋掉，把當時的經過留下來
+        if (npuCrashedLastTime) {
+            scope.launch(Dispatchers.IO) { CrashReporter.note("上次用 NPU 時的記錄", "${NativeGuard.interrupted.joinToString("\n")}\n\n${npuLog()}") }
+        }
+    }
 
     private val warmedUp = AtomicBoolean(false)
 

@@ -47,8 +47,18 @@ object NpuPlan {
     fun firstMs(bytes: Long): Long = if (isBig(bytes)) 60_000 else 15_000
     fun nextMs(bytes: Long): Long = if (isBig(bytes)) 20_000 else 8_000
 
-    /** 一次讀入幾個 token：分區時少一點，最後一區才放得下輸出的暫存。 */
-    fun microBatch(bytes: Long): Int = if (isBig(bytes)) 256 else 512
+    /**
+     * 一次讀入幾個 token：暫存跟著它變大。分區時每一區還要放別區的暫存，放不下時 NPU 那端會整個中斷
+     * （beta8 用 256，14B 翻影片時當掉；短句用不到那麼多，所以實驗沒有發現）。
+     */
+    fun microBatch(bytes: Long): Int = if (isBig(bytes)) 128 else 512
+
+    /**
+     * 上次用 NPU 時 App 被關掉（[steps] 是當時正在做的事，[mark] 是 NPU 的記號），這次 [name] 要不要先用 CPU。
+     * 是大模型（[bigNames]）出的事就只避開它，不用連累其他模型。
+     */
+    fun avoid(steps: List<String>, mark: String, name: String, bigNames: List<String>): Boolean =
+        steps.filter { mark in it }.any { step -> name in step || bigNames.none { it in step } }
 
     /**
      * 大模型放上 NPU 之後，記憶體不能像 CPU 那樣被系統先丟掉再讀回來，不夠時整個 App 會被關掉。

@@ -21,7 +21,7 @@ val betaApp = providers.gradleProperty("betaApp").orNull == "true"
 // NPU（Snapdragon Hexagon）上的翻譯：Qualcomm GenieX（預編譯的 llama.cpp＋Hexagon 後端）。預設打包；
 // -Pnpu=false 不打包（APK 小一些，只剩 CPU）。
 val withNpu = providers.gradleProperty("npu").orNull != "false"
-val geniexVersion = "0.12.0"
+val geniexVersion = "0.13.0"
 
 // NPU／GPU 上的語音辨識（SenseVoice）：ONNX Runtime 的 QNN 版。和 NPU 翻譯一起打包（-Pnpu=false 時都不打包）。
 // QNN 的 HTP（NPU）函式庫用 GenieX 附的那一份（2.51，探測時實測過），GPU 的 libQnnGpu.so 從 qnn-runtime 拿。
@@ -131,8 +131,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.9.0-beta8"
+        versionCode = 35
+        versionName = "1.9.0-beta9"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 

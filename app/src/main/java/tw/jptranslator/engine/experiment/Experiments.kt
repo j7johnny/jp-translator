@@ -76,7 +76,7 @@ enum class Experiment(val title: String, val blurb: String) {
     BIG_NPU(
         "大模型放 NPU",
         "已下載的 7B 以上翻譯模型（例如 Hy-MT3 7B、Sakura 14B NPU 版），分成幾個工作區放上 NPU，看放不放得下、載入多久、翻得多快、會不會熱。" +
-            "一個模型約 1～4 分鐘。記憶體不夠時 App 可能會被系統關掉，重開後看得到做到哪裡；請先關掉其他 App。",
+            "一個模型約 2～5 分鐘。記憶體不夠時 App 可能會被系統關掉，重開後看得到做到哪裡；請先關掉其他 App。",
     ),
     OCR_NPU(
         "文字辨識和翻譯搶不搶 NPU",
@@ -436,6 +436,13 @@ class Experiments(
                 }
                 val each = (first.wallMs + second.wallMs) / 2 / BENCH_LINES
                 out.line("一句約 ${sec(each)}：1000 句的影片光翻譯約 ${each * 1000 / 60_000} 分鐘（不含降溫休息）")
+                // 影片一次翻好幾句又帶前文，讀入的多得多：短句沒事的，這裡才會出事（beta8 就是這樣當掉的）
+                step("${spec.shortName}：像影片那樣一次翻 $BENCH_LINES 句")
+                out.line("像影片那樣一次翻 $BENCH_LINES 句，連續 $VIDEO_ROUNDS 組…（如果紀錄停在這裡，就是 App 在這一步被關掉）")
+                val video = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.NPU, spec = spec, videoRounds = VIDEO_ROUNDS)
+                out.line("完成：${sec(video.wallMs)}，平均一句 ${sec(video.wallMs / VIDEO_ROUNDS / BENCH_LINES)}，讀入 ${video.promptTokens} 個 token、寫出 ${video.genTokens} 個")
+                out.line("最後一組的譯文：\n${video.texts.lastOrNull().orEmpty()}")
+                out.line("之後：${memory()}")
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -611,6 +618,7 @@ class Experiments(
 
         /** 測速一次翻幾句（TranslationService 裡固定的那幾句）。 */
         private const val BENCH_LINES = 8
+        private const val VIDEO_ROUNDS = 3
 
         /**
          * 即時字幕除了整句，說話途中每 0.9 秒還會把目前的聲音從頭辨識一次（最長 6 秒），

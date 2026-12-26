@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import tw.jptranslator.core.CrashReporter
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -92,6 +93,8 @@ class GenieXLlmBackend(
         runCatching { android.system.Os.setenv("GGML_HEXAGON_OPPOLL", "0", true) }
         // 多登記幾個工作區給大模型分著放（見 NpuPlan）；用到才會真的開
         runCatching { android.system.Os.setenv("GGML_HEXAGON_DEVICES", "${NpuPlan.MAX_SESSIONS}", true) }
+        // 0.13 起預設改用 8 位元整數算（比較快，但數值不一樣）。手機上測過品質的是 FP16，先固定成一樣的
+        for (name in listOf("GGML_HEXAGON_MM_SELECT", "GGML_HEXAGON_FA_SELECT")) runCatching { android.system.Os.setenv(name, "2", true) }
         val latch = CountDownLatch(1)
         var err: String? = null
         try {
@@ -113,6 +116,8 @@ class GenieXLlmBackend(
             Log.w(TAG, initError!!)
         } else {
             initialized = true
+            val watching = runCatching { LlamaNative.nativeNpuWatchAbort(CrashReporter.nativeAbortFile(context).path) }.getOrDefault(false)
+            if (!watching) Log.w(TAG, "接不到 NPU 中止的原因")
             Log.i(TAG, "GenieX 初始化完成：SDK ${runCatching { GenieXSdk.getInstance().getSdkVersion() }.getOrNull()}")
         }
     }

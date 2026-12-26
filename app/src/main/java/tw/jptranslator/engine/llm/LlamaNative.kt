@@ -47,6 +47,9 @@ object LlamaNative {
      */
     external fun nativeNpuBusyWait(on: Boolean): Int
 
+    /** GenieX 內附的那份 llama.cpp 中止時，也把原因寫進 [abortFile]。GenieX 還沒載入時回傳 false。 */
+    external fun nativeNpuWatchAbort(abortFile: String): Boolean
+
     /** 可以用的 GPU 等運算裝置，一行一個「名稱\t說明」；沒有就是空的。 */
     external fun nativeDevices(): ByteArray
 

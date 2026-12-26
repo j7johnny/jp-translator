@@ -423,14 +423,16 @@ class TranslationService(
         /** 用不用效能提示；null 是照設定。 */
         perfHint: Boolean? = null,
         spec: ModelSpec = localModel(UseCase.SCREEN, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型"),
+        /** 改成像影片那樣一次翻好幾句、帶前文，而且重複幾次；0 是翻平常那 8 個短句。 */
+        videoRounds: Int = 0,
     ): LlmPerf {
         return llm.benchmark(
             model = LlmModel(models.primaryFile(spec), spec.name, device),
             sampling = spec.sampling,
             threads = threads,
             parallel = parallel,
-            maxTokens = 64,
-            prompts = benchPrompts(spec),
+            maxTokens = if (videoRounds > 0) 300 else 64,
+            prompts = if (videoRounds > 0) List(videoRounds) { videoPrompt(spec, it) } else benchPrompts(spec),
             perfHint = perfHint,
         )
     }
@@ -449,6 +451,15 @@ class TranslationService(
             Prompts.localPrompt(spec.promptStyle, text, Lang.JA, Lang.ZH, emptyList(), Purpose.SCREEN) { system, user ->
                 template(system, user)
             }
+        }
+    }
+
+    /** 影片的一組字幕：[BENCH_TEXTS] 從不同的地方開始（每次的內容不一樣），前文是另外三句。 */
+    private fun videoPrompt(spec: ModelSpec, round: Int): (ChatTemplater) -> String = { template ->
+        val lines = BENCH_TEXTS.indices.map { BENCH_TEXTS[(it + round) % BENCH_TEXTS.size] }
+        val context = BENCH_TEXTS.takeLast(3).map { ContextLine(Lang.JA, it, it) }
+        Prompts.localPrompt(spec.promptStyle, SubtitleBatch.plain(lines), Lang.JA, Lang.ZH, context, Purpose.SUBTITLE) { system, user ->
+            template(system, user)
         }
     }
 

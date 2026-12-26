@@ -441,6 +441,23 @@ Java_tw_jptranslator_engine_llm_LlamaNative_nativeNpuBusyWait(JNIEnv * /*env*/, 
     return old;
 }
 
+// GenieX 內附的是另一份 ggml（libggml-base.so；我們自己的改名成 libpggml-base.so）：它中止時也把原因寫進同一個檔案。
+// 沒有接的話，當機紀錄裡只有函式名稱，看不到錯誤碼。
+JNIEXPORT jboolean JNICALL
+Java_tw_jptranslator_engine_llm_LlamaNative_nativeNpuWatchAbort(JNIEnv * env, jobject /*thiz*/, jstring jabort_file) {
+    void * lib = dlopen("libggml-base.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) return JNI_FALSE;
+    using set_callback = ggml_abort_callback_t (*)(ggml_abort_callback_t);
+    auto set = (set_callback) dlsym(lib, "ggml_set_abort_callback");
+    if (set) {
+        const std::string file = to_string(env, jabort_file);
+        snprintf(g_abort_path, sizeof(g_abort_path), "%s", file.c_str());
+        set(on_ggml_abort);
+    }
+    dlclose(lib);
+    return set ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_tw_jptranslator_engine_llm_LlamaNative_nativeSystemInfo(JNIEnv * env, jobject /*thiz*/) {
     return to_bytes(env, llama_print_system_info());

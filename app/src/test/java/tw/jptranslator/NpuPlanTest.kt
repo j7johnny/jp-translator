@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.llm.NpuPlan
 import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelFacts
@@ -33,6 +34,24 @@ class NpuPlanTest {
         assertTrue(NpuPlan.loadMs(sakura) in 120_000..180_000)
         // 影片工作超過 5 分鐘沒有進展會被當成卡住：載入的上限要比它短
         assertTrue(NpuPlan.loadMs(sakura) + 90_000 < 5 * 60_000)
+    }
+
+    @Test
+    fun crashOfABigModelDoesNotBlockOthers() {
+        val sakura = spec(ModelCatalog.SAKURA_14B_NPU).name
+        val small = spec("hy-mt3-1.8b").name
+        val mark = LocalLlm.NPU_MARK
+        val big = ModelCatalog.llm.filter { NpuPlan.isBig(it.totalBytes) }.map { it.name }
+        fun avoid(step: String, name: String) = NpuPlan.avoid(listOf(step), mark, name, big)
+        assertTrue(avoid("用 $sakura 翻譯$mark（17:06:31 開始）", sakura))
+        assertFalse(avoid("用 $sakura 翻譯$mark（17:06:31 開始）", small))
+        // 小模型出的事：NPU 本身可能有問題，全部先不用
+        assertTrue(avoid("用 $small 翻譯$mark（17:06:31 開始）", small))
+        assertTrue(avoid("用 $small 翻譯$mark（17:06:31 開始）", sakura))
+        // 不是在 NPU 上的不算
+        assertFalse(avoid("用 $sakura 翻譯（17:06:31 開始）", sakura))
+        // 分區時一次讀入的量要小
+        assertEquals(128, NpuPlan.microBatch(spec(ModelCatalog.SAKURA_14B_NPU).totalBytes))
     }
 
     @Test
