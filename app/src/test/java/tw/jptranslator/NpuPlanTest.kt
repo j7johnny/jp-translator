@@ -16,7 +16,7 @@ class NpuPlanTest {
 
     @Test
     fun smallModelsKeepOneSession() {
-        for (m in ModelCatalog.llm.filter { ModelFacts.npuTested(it) }) {
+        for (m in ModelCatalog.llm.filter { ModelFacts.npuTested(it) && !NpuPlan.isBig(it.totalBytes) }) {
             assertEquals("${m.id} 實測過的放法不能變", listOf("npu"), NpuPlan.devices(m.totalBytes))
             assertEquals(512, NpuPlan.microBatch(m.totalBytes))
             assertEquals(30_000L, NpuPlan.loadMs(m.totalBytes))
@@ -54,7 +54,9 @@ class NpuPlanTest {
             listOf("galtransl-7b-v3.7", "sakura-14b-v2"),
             ModelCatalog.llm.filter { it.kind == ModelKind.LLM && ModelFacts.npuUnsupported(it) != null }.map { it.id },
         )
-        assertTrue(ModelFacts.npuFirst(spec(ModelCatalog.SAKURA_14B_NPU)))
-        assertFalse(ModelFacts.npuFirst(spec("hy-mt3-7b")))
+        // 兩個大的在 1.9.0-beta8 用實驗頁確認過；沒確認過的不自動放上去
+        assertTrue(ModelFacts.npuTested(spec(ModelCatalog.SAKURA_14B_NPU)))
+        assertTrue(ModelFacts.npuTested(spec("hy-mt3-7b")))
+        assertFalse(ModelFacts.npuTested(spec("index-translate-9b")))
     }
 }

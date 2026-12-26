@@ -665,14 +665,13 @@ object ModelCatalog {
         ModelSpec(
             id = SAKURA_14B_NPU,
             kind = ModelKind.LLM,
-            name = "Sakura 14B v2.0 beta1 NPU 版（只會日翻中・試驗中）",
+            name = "Sakura 14B v2.0 beta1 NPU 版（只會日翻中）",
             publisher = "SakuraLLM 社群（sakuraumi）",
             released = "2026 年 12 月",
-            speed = "慢・還沒量過（用 CPU 時應該和上面的 14B 差不多）",
+            speed = "慢・一句約 2.1 秒（ROG Phone 9 實機，用 NPU）",
             description = "和上面的 Sakura 14B 是同一個模型，換成 NPU 會算的壓縮格式，品質應該一樣。" +
-                "模型太大，NPU 的一個工作區放不下，所以分成四區放；還沒在手機上實測過，載入可能要一分鐘以上，放不進去會自動改用 CPU。" +
-                "先到「設定 → 一般 → 實驗」跑「大模型放 NPU」看能不能用。" +
-                "檔案 9 GB，而且放上 NPU 之後系統不能暫時收回記憶體，估計要記憶體 24 GB 才穩，16 GB 的很勉強。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+                "模型太大，NPU 的一個工作區放不下，所以分成四區放。24 GB 記憶體的 ROG Phone 9 實測載入 16 秒，記憶體不夠時會自動改用 CPU。" +
+                "檔案 9 GB，載入前要有 8.3 GB 以上可用的記憶體，16 GB 的手機很勉強。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
             promptStyle = PromptStyle.SAKURA,
             sampling = Sampling(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f),
             files = listOf(hf("SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF", "sakura-14b-qwen3-v2.0beta1-q4km.gguf", 9_001_751_840)),

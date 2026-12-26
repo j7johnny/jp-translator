@@ -185,8 +185,8 @@ class LogicTest {
                     else -> "慢"
                 }
             } else if (m.id == ModelCatalog.SAKURA_14B_NPU) {
-                // 只有它還在試驗：沒有量過就說沒有量過，不寫數字
-                assertTrue("${m.id} 速度寫法：${m.speed}", detail.startsWith("還沒量過"))
+                // 專門給 NPU 用的：電腦上沒有 NPU，寫手機上量的
+                assertTrue("${m.id} 速度寫法：${m.speed}", Regex("^一句約 [\\d.]+ 秒（ROG Phone 9 實機，用 NPU）$").matches(detail))
                 "慢"
             } else {
                 val g = Regex("^一句約 ([\\d.]+) 秒（([\\d.]+)～([\\d.]+) 秒）$").find(detail)?.groupValues?.drop(1)?.map { it.toDouble() }

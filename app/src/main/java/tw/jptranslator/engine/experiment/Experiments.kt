@@ -427,9 +427,14 @@ class Experiments(
                 step("${spec.shortName}：翻 8 句")
                 val second = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.NPU, spec = spec)
                 for ((n, p) in listOf("第一次" to first, "第二次" to second)) {
-                    out.line("$n：8 句 ${sec(p.wallMs)}，第一句 ${sec(p.firstDoneMs)}，每秒 ${"%.1f".format(p.genPerSec)} 個 token")
+                    out.line("$n：8 句 ${sec(p.wallMs)}，第一句 ${sec(p.firstDoneMs)}，共 ${p.genTokens} 個 token，每秒 ${"%.1f".format(p.genPerSec)} 個")
                 }
-                val each = second.wallMs / BENCH_LINES
+                // 兩次翻的句子一樣，時間差很多就是其中一次多寫了：把譯文列出來才看得到是哪一句
+                for ((i, t) in second.texts.withIndex()) {
+                    val before = first.texts.getOrNull(i)
+                    out.line("${i + 1}. $t" + if (before != null && before != t) "（第一次：$before）" else "")
+                }
+                val each = (first.wallMs + second.wallMs) / 2 / BENCH_LINES
                 out.line("一句約 ${sec(each)}：1000 句的影片光翻譯約 ${each * 1000 / 60_000} 分鐘（不含降溫休息）")
             } catch (c: CancellationException) {
                 throw c

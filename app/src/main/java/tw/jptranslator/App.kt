@@ -200,7 +200,7 @@ class AppGraph(val app: Application) {
         if (llmBackend.npuHung || ModelFacts.npuUnsupported(spec) != null) return LlmDevice.CPU
         s.pinnedDevice(useCase)?.let { return it }
         return when {
-            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuFirst(spec) || npuCrashedLastTime -> LlmDevice.CPU
+            Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || npuCrashedLastTime -> LlmDevice.CPU
             speechOnNpu(useCase, s) -> LlmDevice.CPU
             else -> LlmDevice.AUTO
         }
@@ -216,7 +216,7 @@ class AppGraph(val app: Application) {
     /** 影片的翻譯這次不能用 NPU 的原因（重開 App 就會再試）；可以用、或本來就設定成 CPU 時是 null。 */
     fun videoNpuTrouble(): String? {
         val spec = translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA) ?: return null
-        if (!llmBackend.npuBundled || !ModelFacts.npuFirst(spec)) return null
+        if (!llmBackend.npuBundled || !ModelFacts.npuTested(spec)) return null
         val pinned = settings.current.pinnedDevice(UseCase.VIDEO_SUBTITLE)
         if (pinned == LlmDevice.CPU || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
         return when {

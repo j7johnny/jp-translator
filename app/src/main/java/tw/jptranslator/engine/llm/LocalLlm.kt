@@ -2,6 +2,7 @@ package tw.jptranslator.engine.llm
 
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -115,6 +116,8 @@ data class LlmPerf(
     val firstDoneMs: Long = 0,
     /** 實際在哪裡算（要求 NPU 但載入失敗、改用 CPU 時是 CPU）。 */
     val device: LlmDevice = LlmDevice.CPU,
+    /** 測速時每一句的輸出（只有 [LocalLlm.benchmark] 會填）。 */
+    val texts: List<String> = emptyList(),
 ) {
     /** 每秒處理的 token（提示＋產生）。 */
     val tokensPerSec: Double get() = (promptTokens + genTokens) * 1000.0 / decodeMs.coerceAtLeast(1)
@@ -166,6 +169,10 @@ class LocalLlm(
         val prompt: (ChatTemplater) -> String,
     ) : Task {
         val result = CompletableDeferred<String>()
+
+        /** 已經跑完的輸出（還沒跑完、失敗時是空的）。 */
+        @OptIn(ExperimentalCoroutinesApi::class)
+        fun output(): String = if (result.isCompleted && result.getCompletionExceptionOrNull() == null) result.getCompleted() else ""
 
         /** 呼叫端不要這個結果了（換頁、畫面變了）。 */
         @Volatile
@@ -858,7 +865,7 @@ class LocalLlm(
             var left = jobs.size
             val perf = run(session, parallel) { left-- > 0 }
             jobs.firstNotNullOfOrNull { it.failure }?.let { throw it }
-            perf ?: throw LlmException("測速沒有產生任何文字")
+            perf?.copy(texts = jobs.map { it.output().trim() }) ?: throw LlmException("測速沒有產生任何文字")
         } finally {
             // 萬一中途失敗，還沒跑到的測速請求要從佇列拿掉
             queue.removeAll(jobs.toSet())
