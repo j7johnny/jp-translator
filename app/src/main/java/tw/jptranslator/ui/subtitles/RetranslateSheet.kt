@@ -23,6 +23,7 @@ import tw.jptranslator.App
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.engine.video.langName
 import tw.jptranslator.models.Hardware
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelFacts
@@ -57,7 +58,7 @@ internal fun RetranslateContent(job: VideoJob, onDismiss: () -> Unit) {
 
     val options = remember(states) {
         val order = ModePlan.preference(UseCase.VIDEO_SUBTITLE, ModelSlot.LLM)
-        g.translator.localModels(Lang.JA).sortedBy { s -> order.indexOf(s.id).let { if (it < 0) Int.MAX_VALUE else it } }
+        g.translator.localModels(job.options.from).sortedBy { s -> order.indexOf(s.id).let { if (it < 0) Int.MAX_VALUE else it } }
     }
     // 名稱互相包含的（Sakura 14B 和它的 NPU 版）要整段一樣才算
     fun isCurrent(s: ModelSpec) = job.translatorName?.substringBeforeLast('・') == s.name
@@ -82,7 +83,7 @@ internal fun RetranslateContent(job: VideoJob, onDismiss: () -> Unit) {
             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
         )
         if (options.isEmpty()) {
-            NoticeCard("還沒有下載會日文翻中文的翻譯模型", actionLabel = "去下載", onAction = { onDismiss(); nav.openModels() })
+            NoticeCard("還沒有下載會${langName(job.options.from)}翻${langName(job.options.to)}的翻譯模型", actionLabel = "去下載", onAction = { onDismiss(); nav.openModels() })
             return@Column
         }
 

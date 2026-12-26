@@ -1,5 +1,7 @@
 package tw.jptranslator.engine.video
 
+import tw.jptranslator.core.Lang
+
 import kotlinx.serialization.Serializable
 
 // 這個檔案不依賴 Android，可以直接在電腦上做單元測試。
@@ -84,10 +86,14 @@ object SrtWriter {
     /**
      * 依輸出方式產生要存的字幕檔。
      * @param baseName 影片檔名去掉副檔名（見 [SubtitlePaths.baseName]）
-     * @param sourceLangCode 原文的語言代碼（Lang.code），兩個檔的模式用來命名原文字幕檔
+     * @param sourceLang 影片的語言（null = 自動判斷），用來命名檔案
      */
-    fun files(baseName: String, cues: List<SubtitleCue>, mode: SrtMode, sourceLangCode: String = "ja"): List<SrtFile> =
-        SubtitleComposer(cues).files(baseName, mode.layout, replace = true, sourceLangCode) { if (it.source) "原文" else "中文" }
+    fun files(baseName: String, cues: List<SubtitleCue>, mode: SrtMode, sourceLang: Lang? = Lang.JA): List<SrtFile> {
+        val from = sourceLang ?: Lang.JA
+        return SubtitleComposer(cues).files(baseName, mode.layout, replace = true, from, from.other) {
+            if (it.source) sourceName(sourceLang) else langName(from.other)
+        }
+    }
 }
 
 /**

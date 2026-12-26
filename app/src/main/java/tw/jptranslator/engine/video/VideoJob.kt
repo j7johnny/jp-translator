@@ -42,7 +42,7 @@ enum class VideoJobPhase(val label: String) {
 /** 每個工作各自的選項。 */
 @Serializable
 data class VideoJobOptions(
-    /** 影片裡講的語言；null = 自動判斷中日文（需要能辨識兩種語言的語音模型） */
+    /** 影片裡講的語言；null = 自動判斷中日文（需要能辨識兩種語言的語音模型），日文的部分翻成中文 */
     val sourceLang: Lang? = Lang.JA,
     val outputMode: SrtMode = SrtMode.ZH_ONLY,
     /**
@@ -54,7 +54,11 @@ data class VideoJobOptions(
     val llmModelId: String? = null,
     /** 指定了 [llmModelId] 時在哪裡算；null = 照建議 */
     val llmDevice: LlmDevice? = null,
-)
+) {
+    /** 要翻的語言和翻成的語言：中文影片翻成日文，其他（日文、自動判斷）翻成中文。 */
+    val from: Lang get() = sourceLang ?: Lang.JA
+    val to: Lang get() = from.other
+}
 
 /** 換模型重翻之前的那一份譯文（檔案是 translations-<id>.jsonl），可以拿來對照或換回來。 */
 @Serializable
@@ -175,9 +179,9 @@ data class VideoJob(
         get() = phase == VideoJobPhase.FAILED || phase == VideoJobPhase.CANCELLED || phase == VideoJobPhase.PAUSED ||
             (phase == VideoJobPhase.DONE && failedCues > 0)
 
-    /** 可以換一個翻譯模型：停著的、已經有辨識好的日文（全部是中文的影片沒有東西要翻）。 */
+    /** 可以換一個翻譯模型：停著的、已經有辨識好的內容。 */
     val canRetranslate: Boolean
-        get() = !phase.active && recognizedCount > 0 && options.sourceLang != Lang.ZH
+        get() = !phase.active && recognizedCount > 0
 }
 
 /** 辨識階段的中斷點。 */

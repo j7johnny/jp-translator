@@ -428,6 +428,23 @@ class VisualCheckTest(private val dark: Boolean) {
         }
     }
 
+    /** 中文影片翻成日文的選項。 */
+    @Test
+    fun videoChinese() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        VideoSubtitleBus.store.jobs.value.forEach { VideoSubtitleBus.store.remove(it.id) }
+        app("3-video-chinese", "video") {
+            rule.waitForIdle()
+            rule.onNodeWithText("字幕設定").performClick()
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(1000)
+            rule.waitForIdle()
+            rule.onNodeWithText("中文").performClick()
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(1000)
+        }
+    }
+
     /** 設定頁也鎖住。 */
     @Test
     fun videoBusySettings() {

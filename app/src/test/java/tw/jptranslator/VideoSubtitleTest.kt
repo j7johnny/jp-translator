@@ -104,7 +104,7 @@ class VideoSubtitleTest {
         assertEquals(listOf("第1話.srt"), both.map { it.fileName })
         assertTrue(both.single().content.contains("你好。\r\nこんにちは。"))
 
-        val two = SrtWriter.files("第1話", sampleCues, SrtMode.TWO_FILES, "ja")
+        val two = SrtWriter.files("第1話", sampleCues, SrtMode.TWO_FILES, Lang.JA)
         assertEquals(listOf("第1話.zh-TW.srt", "第1話.ja.srt"), two.map { it.fileName })
         assertEquals(listOf(SubtitleKind.ZH, SubtitleKind.SOURCE), two.map { it.kind })
         assertTrue(two[1].content.contains("こんにちは。"))

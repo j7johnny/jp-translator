@@ -150,7 +150,7 @@ internal fun ColumnScope.VideoTranscriptPage(job: VideoJob, compareWith: Int? = 
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 64.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(shown, key = { it.index }) { CueRow(it, active, compare?.let { v -> versionLabel(v) }, other[it.index]?.takeIf { l -> l.source == it.source }) }
+            items(shown, key = { it.index }) { CueRow(it, active, compare?.let { v -> versionLabel(v) }, other[it.index]?.takeIf { l -> l.source == it.source }, job.options.to) }
         }
         if (active && !follow) {
             Button(onClick = { follow = true }, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)) { Text("回到最新") }
@@ -185,16 +185,16 @@ private fun versionLabel(v: TranslationVersion): String = tw.jptranslator.models
 
 /** [otherName]、[other]：正在對照的另一份譯文，和這一句在那一份裡的內容。 */
 @Composable
-private fun CueRow(cue: SubtitleCue, active: Boolean, otherName: String?, other: TranslatedLine?) {
+private fun CueRow(cue: SubtitleCue, active: Boolean, otherName: String?, other: TranslatedLine?, to: Lang) {
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth()) {
         Text(clock(cue.startMs), Modifier.width(56.dp), style = MaterialTheme.typography.labelMedium.plain(), color = scheme.outline)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val from = Lang.fromCode(cue.lang) ?: Lang.JA
+            val from = Lang.fromCode(cue.lang) ?: to.other
             Text(cue.source, style = MaterialTheme.typography.bodySmall.forLang(from), color = scheme.onSurfaceVariant)
             when {
                 cue.translation.isNotBlank() ->
-                    Text(cue.translation, style = MaterialTheme.typography.bodyLarge.forLang(Lang.ZH), color = scheme.onSurface)
+                    Text(cue.translation, style = MaterialTheme.typography.bodyLarge.forLang(to), color = scheme.onSurface)
                 cue.failed -> Text("沒翻成功（字幕用原文）", style = MaterialTheme.typography.bodySmall, color = scheme.error)
                 else -> Text(if (active) "等待翻譯…" else "還沒翻", style = MaterialTheme.typography.bodySmall, color = scheme.outline)
             }
@@ -205,7 +205,7 @@ private fun CueRow(cue: SubtitleCue, active: Boolean, otherName: String?, other:
                     other.translation == cue.translation -> "一樣"
                     else -> other.translation
                 }
-                Text("$otherName：$text", style = MaterialTheme.typography.bodyMedium.forLang(Lang.ZH), color = scheme.primary)
+                Text("$otherName：$text", style = MaterialTheme.typography.bodyMedium.forLang(to), color = scheme.primary)
             }
         }
     }

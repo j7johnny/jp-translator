@@ -1,5 +1,8 @@
 package tw.jptranslator
 
+import tw.jptranslator.engine.video.TranslationVersion
+import tw.jptranslator.engine.video.VideoJobOptions
+import tw.jptranslator.engine.video.SrtWriter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import tw.jptranslator.engine.video.SrtFile
@@ -393,6 +396,38 @@ class VideoFlowTest {
         assertTrue(e is VideoJobException)
     }
 
+    /** 中文影片翻成日文：中文的句子都要翻、一句一句翻，前文也給中文的。 */
+    @Test
+    fun chineseVideosAreTranslatedIntoJapanese() = runBlocking {
+        val (_, store) = tempStore()
+        store.update("j") { it.copy(options = VideoJobOptions(sourceLang = Lang.ZH)) }
+        val fake = Fake()
+        val lane = TranslateLane("j", store, emptyMap(), fake, to = store.get("j")!!.options.to)
+        lane.show((1..3).map { cue(it, "句子$it", "zh") } + cue(4, "はい", "ja"))
+        lane.run(complete = true)
+        assertEquals(listOf("句子1", "句子2", "句子3"), fake.singles)
+        assertEquals(listOf("中句子1", "中句子2", "中句子3", "はい"), lane.cues.map { it.translation })
+        assertTrue(fake.groups.isEmpty())
+
+        // 換模型重翻、匯出：同一份中文配不同的日文
+        val job = store.get("j")!!.copy(
+            phase = VideoJobPhase.DONE, recognizedCount = 4, recognitionProgress = 1f, translatorName = "Hy-MT3 7B・NPU",
+            versions = listOf(TranslationVersion(1, "舊模型", lines = 4)),
+        )
+        assertTrue(job.canRetranslate && job.canExport)
+        val tracks = job.tracks()
+        assertEquals(listOf("中文", "Hy-MT3 7B", "舊模型"), tracks.map { it.second })
+        val names = tracks.toMap()
+        val composer = SubtitleComposer(lane.cues, mapOf(1 to mapOf(1 to TranslatedLine(1, "句子1", "ふるい"))))
+        fun files(l: SubtitleLayout, replace: Boolean = true) = composer.files("片", l, replace, job.options.from, job.options.to) { names.getValue(it) }
+        assertTrue(files(SubtitleLayout(SubtitleTrack.SOURCE, tracks[2].first)).single().content.contains("句子1\r\nふるい"))
+        assertEquals(listOf("片.ja.srt", "片.zh-TW.srt"), files(SrtMode.TWO_FILES.layout).map { it.fileName })
+        assertEquals("片.中文+舊模型.srt", files(SubtitleLayout(SubtitleTrack.SOURCE, tracks[2].first), false).single().fileName)
+        assertEquals(listOf("片.ja.srt", "片.zh-TW.srt"), SrtWriter.files("片", lane.cues, SrtMode.TWO_FILES, Lang.ZH).map { it.fileName })
+        // 日文、自動判斷的影片還是翻成中文
+        assertEquals(listOf(Lang.ZH, Lang.ZH), listOf(VideoJobOptions(), VideoJobOptions(sourceLang = null)).map { it.to })
+    }
+
     // ── 匯出 ────────────────────────────────────────────────────
 
     /** 三句都翻好的一份，換模型重翻後第 3 句失敗、再換一個模型只翻了第 1 句。 */
@@ -415,7 +450,7 @@ class VideoFlowTest {
         val names = tracks.toMap()
         val old = tracks[2].first
         val composer = SubtitleComposer(store.exportCues(job), mapOf(old.version!! to store.loadTranslations("j", old.version)))
-        fun files(l: SubtitleLayout, replace: Boolean) = composer.files("第1話", l, replace, "ja") { names.getValue(it) }
+        fun files(l: SubtitleLayout, replace: Boolean) = composer.files("第1話", l, replace, Lang.JA, Lang.ZH) { names.getValue(it) }
         fun text(f: SrtFile) = f.content.split("\r\n\r\n").filter { it.isNotBlank() }.map { b -> b.split("\r\n").drop(2).filter { it.isNotBlank() } }
         val ja = store.exportCues(job).map { it.source }
 
@@ -437,7 +472,7 @@ class VideoFlowTest {
         // 只有一份沒翻好的中文：那一句用日文頂著
         assertEquals(ja[2], text(files(SubtitleLayout(old), false).single())[2].single())
         // 檔名太長也不超過系統的上限，字尾留著
-        val long = composer.files("あ".repeat(80), SubtitleLayout(SubtitleTrack.SOURCE, old), false, "ja") { names.getValue(it) }.single().fileName
+        val long = composer.files("あ".repeat(80), SubtitleLayout(SubtitleTrack.SOURCE, old), false, Lang.JA, Lang.ZH) { names.getValue(it) }.single().fileName
         assertTrue(long.toByteArray().size <= 255 && long.endsWith(".日文+舊模型.srt"))
     }
 

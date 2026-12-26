@@ -93,7 +93,7 @@ class VideoSubtitleRunner(
             // 剛開始的幾秒（載入模型）還看不出速度
             if (spent < 5_000 || gained < 0.01f) return null
             var remaining = (spent * (1f - progress) / gained).toLong()
-            if (job.phase == VideoJobPhase.RECOGNIZING && job.options.sourceLang != Lang.ZH) {
+            if (job.phase == VideoJobPhase.RECOGNIZING) {
                 // 還要加上翻譯的時間：照目前的句數推估整部影片有幾句
                 val left = ((job.totalCues / progress - job.translatedCues) * TranslateLane.msPerCue).toLong()
                 remaining = if (together) max(remaining, left) else remaining + left
@@ -177,30 +177,32 @@ class VideoSubtitleRunner(
 
         var checkpoint = withContext(Dispatchers.IO) { store.loadRecognition(id) }
         val choice = initial.options.llmModelId?.let { LlmChoice(it, initial.options.llmDevice) }
-        if (lang != Lang.ZH) makeRoom(choice)
-        val translator = JobTranslator(id, choice)
+        val from = initial.options.from
+        makeRoom(choice, from)
+        val translator = JobTranslator(id, choice, from)
         val lane = TranslateLane(
             id, store, withContext(Dispatchers.IO) { store.loadTranslations(id) }, translator, alive,
             pace = { pace(id, Work.TRANSLATE, it) },
+            to = initial.options.to,
         )
         lane.show(CueBuilder.build(checkpoint.segments))
         if (!checkpoint.complete) {
             // 已經辨識完的（換模型重翻）用不到語音模型，刪掉了也沒關係
             val model = resolveModel(initial.options)
             // 辨識要花很久，先確認翻譯能用，免得辨識完才發現沒有翻譯模型
-            val together = lang != Lang.ZH && checkTranslator(translator)
-            if (lang != Lang.ZH) store.update(id) { it.copy(translatingTogether = together) }
+            val together = checkTranslator(translator, from)
+            store.update(id) { it.copy(translatingTogether = together) }
             clock.together = together
-            val from = checkpoint
+            val start = checkpoint
             checkpoint = if (together) {
                 lane.alongside(
                     recognized = { done ->
                         val cues = CueBuilder.build(done.segments)
                         if (cues.isNotEmpty()) startTranslating(id, cues, lane, clock)
                     },
-                ) { onCues -> recognize(id, uri, lang, model, from, clock, lane, onCues) }
+                ) { onCues -> recognize(id, uri, lang, model, start, clock, lane, onCues) }
             } else {
-                recognize(id, uri, lang, model, from, clock, lane) {}
+                recognize(id, uri, lang, model, start, clock, lane) {}
             }
         }
 
@@ -239,21 +241,21 @@ class VideoSubtitleRunner(
      * 開始前先確認指定的翻譯模型還在（沒有就丟出說明，不要等連續失敗十句）；
      * 很大的模型要整個放進記憶體，把剛才用的其他模型先卸掉。
      */
-    private suspend fun makeRoom(choice: LlmChoice?) {
-        val file = modelFor(choice)?.let(graph.models::primaryFile) ?: return
+    private suspend fun makeRoom(choice: LlmChoice?, from: Lang) {
+        val file = modelFor(choice, from)?.let(graph.models::primaryFile) ?: return
         if (NpuPlan.isBig(file.length())) graph.llm.keepOnly(file)
     }
 
-    private fun modelFor(choice: LlmChoice?): ModelSpec? =
-        if (choice != null) graph.translator.chosen(choice, Lang.JA) else graph.translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
+    private fun modelFor(choice: LlmChoice?, from: Lang): ModelSpec? =
+        if (choice != null) graph.translator.chosen(choice, from) else graph.translator.localModel(UseCase.VIDEO_SUBTITLE, from)
 
     /**
      * 先翻一句試試（順便把模型載好）。
      * @return 翻譯是不是不佔 CPU（在 NPU 或雲端），可以和辨識同時進行
      */
-    private suspend fun checkTranslator(translator: JobTranslator): Boolean =
+    private suspend fun checkTranslator(translator: JobTranslator, from: Lang): Boolean =
         try {
-            translator.offCpu(translator.one("こんにちは", Lang.JA, emptyList()))
+            translator.offCpu(translator.one(if (from == Lang.ZH) "你好" else "こんにちは", from, emptyList()))
         } catch (e: CancellationException) {
             throw e
         } catch (e: VideoJobException) {
@@ -263,7 +265,7 @@ class VideoSubtitleRunner(
         }
 
     /** [choice]：這個工作指定的翻譯模型；null 是照設定。 */
-    private inner class JobTranslator(private val id: String, private val choice: LlmChoice?) : CueTranslator {
+    private inner class JobTranslator(private val id: String, private val choice: LlmChoice?, private val main: Lang) : CueTranslator {
         private var shown: String? = null
 
         override suspend fun lines(texts: List<String>, context: List<ContextLine>) =
@@ -271,11 +273,11 @@ class VideoSubtitleRunner(
 
         override suspend fun one(text: String, from: Lang, context: List<ContextLine>): Translation =
             try {
-                graph.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false, choice = choice)
+                graph.translator.translate(text, from, from.other, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false, choice = choice)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val spec = runCatching { modelFor(choice) }.getOrNull()
+                val spec = runCatching { modelFor(choice, main) }.getOrNull()
                 if (spec != null && graph.llmBackend.refusal(graph.models.primaryFile(spec).path) != null) throw VideoJobException(NPU_STUCK_MESSAGE)
                 throw e
             }
@@ -481,7 +483,7 @@ class VideoSubtitleRunner(
             if (used.any { it !in names }) return@withContext null
             val composer = SubtitleComposer(store.exportCues(job), used.mapNotNull { it.version }.associateWith { store.loadTranslations(jobId, it) })
             val base = SubtitlePaths.baseName(job.displayName)
-            val files = composer.files(base, layout, replace, (job.options.sourceLang ?: Lang.JA).code) { names.getValue(it) }
+            val files = composer.files(base, layout, replace, job.options.from, job.options.to) { names.getValue(it) }
             val (outputs, note) = writeAndExport(job, files, extra = !replace)
             store.update(jobId, save = true) {
                 it.copy(
@@ -519,7 +521,7 @@ class VideoSubtitleRunner(
     }
 
     private fun writeAndExport(job: VideoJob, cues: List<SubtitleCue>, mode: SrtMode): Pair<List<SavedSubtitle>, String?> =
-        writeAndExport(job, SrtWriter.files(SubtitlePaths.baseName(job.displayName), cues, mode, (job.options.sourceLang ?: Lang.JA).code), extra = false)
+        writeAndExport(job, SrtWriter.files(SubtitlePaths.baseName(job.displayName), cues, mode, job.options.sourceLang), extra = false)
 
     /**
      * 寫出字幕檔（私有空間一定有一份），再匯出到影片旁邊或下載資料夾。在背景執行緒上呼叫。

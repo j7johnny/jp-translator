@@ -33,6 +33,8 @@ class TranslateLane(
     /** 每翻完一組就呼叫，參數是花了幾毫秒；在裡面等多久，翻譯就停多久（降溫用）。 */
     private val pace: suspend (workMs: Long) -> Unit = {},
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** 翻成什麼語言；本來就是這個語言的句子不用翻。 */
+    private val to: Lang = Lang.ZH,
 ) {
     private val lines = ConcurrentHashMap(saved)
 
@@ -141,14 +143,14 @@ class TranslateLane(
         for (i in group) {
             alive()
             val cue = current[i]
-            val from = Lang.fromCode(cue.lang) ?: Lang.JA
+            val from = Lang.fromCode(cue.lang) ?: to.other
             val t0 = if (batch.size > 1 && i == group.first) started else now()
-            // 本來就是中文（辨識時已轉成台灣正體）的不用翻
-            val text = if (from == Lang.ZH) cue.source else translateWithRetry(cue.source, from, contextFor(current, i))
+            // 本來就是要翻成的語言（例如自動判斷時的中文，辨識時已轉成台灣正體）的不用翻
+            val text = if (from == to) cue.source else translateWithRetry(cue.source, from, contextFor(current, i))
             done(cue, text)
             current = current.toMutableList().also { it[i] = filled(cue) }
             publish()
-            if (from != Lang.ZH) finished(t0, 1)
+            if (from != to) finished(t0, 1)
         }
     }
 
@@ -206,8 +208,8 @@ class TranslateLane(
         while (i >= 0 && lines.size < CONTEXT_LINES) {
             val c = cues[i]
             if (current.startMs - c.endMs > CONTEXT_WINDOW_MS) break
-            val from = Lang.fromCode(c.lang) ?: Lang.JA
-            if (from != Lang.ZH && !c.failed && c.translation.isNotBlank()) {
+            val from = Lang.fromCode(c.lang) ?: to.other
+            if (from != to && !c.failed && c.translation.isNotBlank()) {
                 lines += ContextLine(from, c.source, c.translation)
             }
             i--

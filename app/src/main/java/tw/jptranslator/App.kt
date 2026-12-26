@@ -226,8 +226,8 @@ class AppGraph(val app: Application) {
     }
 
     /** 影片的翻譯這次不能用 NPU 的原因（重開 App 就會再試）；可以用、或本來就設定成 CPU 時是 null。 */
-    fun videoNpuTrouble(): String? {
-        val spec = translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA) ?: return null
+    fun videoNpuTrouble(from: Lang = Lang.JA): String? {
+        val spec = translator.localModel(UseCase.VIDEO_SUBTITLE, from) ?: return null
         if (!llmBackend.npuBundled || !ModelFacts.npuTested(spec)) return null
         val pinned = settings.current.pinnedDevice(UseCase.VIDEO_SUBTITLE)
         if (pinned == LlmDevice.CPU || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
@@ -265,12 +265,12 @@ class AppGraph(val app: Application) {
 
     private fun videoChoice(job: VideoJob): LlmChoice? = job.options.llmModelId?.let { LlmChoice(it, job.options.llmDevice) }
 
-    /** [job] 要用的本地翻譯模型；不用翻譯、只用雲端、模型不見了是 null。 */
+    /** [job] 要用的本地翻譯模型；只用雲端、模型不見了是 null。 */
     private fun videoModel(job: VideoJob): ModelSpec? {
-        if (job.options.sourceLang == Lang.ZH || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
+        if (settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
         val choice = videoChoice(job)
         return runCatching {
-            if (choice != null) translator.chosen(choice, Lang.JA) else translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
+            if (choice != null) translator.chosen(choice, job.options.from) else translator.localModel(UseCase.VIDEO_SUBTITLE, job.options.from)
         }.getOrNull()
     }
 

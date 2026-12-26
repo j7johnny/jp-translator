@@ -116,7 +116,9 @@ class VideoRecognizer(
                         failures = 0
                         val text = AsrTextFilter.clean(result.text, to - from)
                         if (text.isNotEmpty()) {
-                            send(RecognitionEvent.Recognized(RecognizedSegment(from, to, text, result.lang.code)))
+                            // 中文影片：模型偶爾把中文標成日文，那一句就不會翻；看有沒有假名比較準
+                            val spoken = if (lang == Lang.ZH) Lang.detect(text) else result.lang
+                            send(RecognitionEvent.Recognized(RecognizedSegment(from, to, text, spoken.code)))
                         }
                     } catch (e: CancellationException) {
                         throw e

@@ -50,6 +50,7 @@ import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.video.SrtMode
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.canExport
+import tw.jptranslator.engine.video.langName
 import tw.jptranslator.engine.video.VideoJobOptions
 import tw.jptranslator.engine.video.VideoJobPhase
 import tw.jptranslator.service.VideoSubtitleBus
@@ -83,7 +84,8 @@ fun ColumnScope.VideoSubtitlePage() {
     val states by g.models.states.collectAsState()
 
     var mode by rememberSaveable { mutableStateOf(SrtMode.ZH_ONLY) }
-    var autoLang by rememberSaveable { mutableStateOf(false) }
+    // 影片的語言；null 是自動判斷
+    var lang by rememberSaveable { mutableStateOf<Lang?>(Lang.JA) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
     // 這一批改用 Haas v1.5（只會日文）；平常照「各用途的模型」選的（下載了就會自動用它）
     var fast by rememberSaveable { mutableStateOf(false) }
@@ -93,12 +95,12 @@ fun ColumnScope.VideoSubtitlePage() {
         VideoTranscriptPage(it) { openId = null }
         return
     }
-    val lang: Lang? = if (autoLang) null else Lang.JA
+    val from = lang ?: Lang.JA
     val quick = remember { g.models.spec(FAST_ASR) }
-    val useFast = fast && !autoLang && quick != null
+    val useFast = fast && lang == Lang.JA && quick != null
     val quickState = states[FAST_ASR]
-    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrEnabled }
-    val canTranslate = remember(states, settings) { g.translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA) != null || settings.cloudReady }
+    val hasAsr = remember(states, settings, lang) { g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrEnabled }
+    val canTranslate = remember(states, settings, from) { g.translator.localModel(UseCase.VIDEO_SUBTITLE, from) != null || settings.cloudReady }
 
     fun enqueue(uris: List<android.net.Uri>) {
         for (uri in uris) VideoSubtitleService.enqueue(context, uri, VideoJobOptions(sourceLang = lang, outputMode = mode, asrModelId = if (useFast) FAST_ASR else null))
@@ -145,7 +147,7 @@ fun ColumnScope.VideoSubtitlePage() {
         } else if (!canTranslate) {
             item {
                 NoticeCard(
-                    "先下載一個翻譯模型，或設定雲端 AI。",
+                    if (from == Lang.ZH) "中文翻日文要用兩個方向都會的翻譯模型（例如 Hy-MT3），或設定雲端 AI。" else "先下載一個翻譯模型，或設定雲端 AI。",
                     title = "還不能翻譯",
                     actionLabel = "去下載",
                     onAction = nav.openModels,
@@ -154,7 +156,7 @@ fun ColumnScope.VideoSubtitlePage() {
         }
 
         // NPU 不能用時，開始前先說：改用 CPU 會慢很多、也燙很多
-        val trouble = if (running || !canTranslate) null else g.videoNpuTrouble()
+        val trouble = if (running || !canTranslate) null else g.videoNpuTrouble(from)
         if (trouble != null) {
             item {
                 NoticeCard(
@@ -188,11 +190,11 @@ fun ColumnScope.VideoSubtitlePage() {
         optionsOpen,
         { optionsOpen = !optionsOpen },
         Modifier.padding(horizontal = 16.dp),
-        summary = modeLabel(mode) + "・" + (if (autoLang) "中日文自動判斷" else "日文") + if (useFast) "・Haas v1.5" else "",
+        summary = modeLabel(mode, from) + "・" + (lang?.let(::langName) ?: "中日文自動判斷") + if (useFast) "・Haas v1.5" else "",
     ) {
         Text("字幕內容", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SegmentedChoice(
-            listOf(SrtMode.ZH_ONLY, SrtMode.BILINGUAL, SrtMode.TWO_FILES).map { it to modeLabel(it) },
+            listOf(SrtMode.ZH_ONLY, SrtMode.BILINGUAL, SrtMode.TWO_FILES).map { it to modeLabel(it, from) },
             mode,
             { mode = it },
             Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
@@ -204,17 +206,17 @@ fun ColumnScope.VideoSubtitlePage() {
         )
         Text("影片的語言", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SegmentedChoice(
-            listOf(false to "日文", true to "中日文自動判斷"),
-            autoLang,
-            { autoLang = it },
+            listOf(Lang.JA to "日文", Lang.ZH to "中文", null to "自動判斷"),
+            lang,
+            { lang = it },
             Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
             fill = true,
         )
         Text("語音辨識", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val chosen = remember(states, settings, autoLang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE) }
+        val chosen = remember(states, settings, lang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE) }
         val normal = chosen?.shortName
         // 本來就用 Haas v1.5 時沒有什麼好選的
-        val canSwitch = !autoLang && chosen?.id != FAST_ASR
+        val canSwitch = lang == Lang.JA && chosen?.id != FAST_ASR
         if (canSwitch) {
             SegmentedChoice(
                 listOf(false to (normal ?: "設定裡的模型"), true to "Haas v1.5（建議）"),
@@ -226,7 +228,8 @@ fun ColumnScope.VideoSubtitlePage() {
         }
         Text(
             when {
-                autoLang -> "用 ${normal ?: "設定裡選的模型"}。日文影片請選「日文」，才能用最準的 Haas v1.5。"
+                lang == Lang.ZH -> "翻成日文字幕，語音用 ${normal ?: "設定裡選的模型"}。"
+                lang == null -> "日文的部分翻成中文，中文的部分照原樣。用 ${normal ?: "設定裡選的模型"}。日文影片請選「日文」，才能用最準的 Haas v1.5。"
                 canSwitch -> "日文影片建議用 Haas v1.5：戲劇、動畫、歌曲、有配樂時錯字都最少，比 Whisper 快很多，手機也比較不燙。"
                 else -> "用 $normal：戲劇、動畫、歌曲、有配樂時錯字都最少，也比較不燙。要換別的模型：設定 → 用途。"
             },
@@ -262,12 +265,12 @@ fun ColumnScope.VideoSubtitlePage() {
 /** 日文影片建議的語音模型。 */
 private const val FAST_ASR = "haas-ja-v1.5"
 
-private fun modeLabel(mode: SrtMode): String = when (mode) {
-    SrtMode.ZH_ONLY -> "只有中文"
-    SrtMode.BILINGUAL -> "中日對照"
-    SrtMode.TWO_FILES -> "中、日各一檔"
-    SrtMode.SOURCE_FIRST -> "日中對照"
-    SrtMode.SOURCE_ONLY -> "只有日文"
+private fun modeLabel(mode: SrtMode, from: Lang): String = when (mode) {
+    SrtMode.ZH_ONLY -> "只有${langName(from.other)}"
+    SrtMode.BILINGUAL -> "${from.other.short}${from.short}對照"
+    SrtMode.TWO_FILES -> "${from.other.short}、${from.short}各一檔"
+    SrtMode.SOURCE_FIRST -> "${from.short}${from.other.short}對照"
+    SrtMode.SOURCE_ONLY -> "只有${langName(from)}"
 }
 
 /** 顯示順序：正在處理的在最上面，再來是暫停的、排隊的（先排的先做），最後是結束的（新的在上）。 */
@@ -371,13 +374,13 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
                     Column {
                         Text(
                             "${clock(line.startMs)}　${line.source}",
-                            style = MaterialTheme.typography.bodySmall.forLang(Lang.JA),
+                            style = MaterialTheme.typography.bodySmall.forLang(job.options.from),
                             color = scheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (line.translation.isNotBlank()) {
-                            Text(line.translation, style = MaterialTheme.typography.bodyMedium.forLang(Lang.ZH), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(line.translation, style = MaterialTheme.typography.bodyMedium.forLang(job.options.to), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

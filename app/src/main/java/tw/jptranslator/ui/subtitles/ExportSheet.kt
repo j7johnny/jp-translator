@@ -123,7 +123,7 @@ internal fun ExportContent(job: VideoJob) {
             )
         }
 
-        data?.let { (cues, composer) -> Preview(cues, composer, layout, names) }
+        data?.let { (cues, composer) -> Preview(cues, composer, layout, names, job.options.to) }
 
         GroupLabel("怎麼存")
         SegmentedChoice(
@@ -173,7 +173,7 @@ internal fun ExportContent(job: VideoJob) {
 
 /** 挑一句看看存出來的樣子，並說明有幾句沒有內容。 */
 @Composable
-private fun Preview(cues: List<SubtitleCue>, composer: SubtitleComposer, layout: SubtitleLayout, names: Map<SubtitleTrack, String>) {
+private fun Preview(cues: List<SubtitleCue>, composer: SubtitleComposer, layout: SubtitleLayout, names: Map<SubtitleTrack, String>, to: Lang) {
     val scheme = MaterialTheme.colorScheme
     val used = layout.files.flatten()
     val sample = remember(cues, layout) { cues.firstOrNull { c -> used.all { composer.text(it, c).isNotBlank() } } ?: cues.firstOrNull() } ?: return
@@ -186,7 +186,7 @@ private fun Preview(cues: List<SubtitleCue>, composer: SubtitleComposer, layout:
                 Text("第 ${i + 1} 個檔", Modifier.padding(top = if (i > 0) 6.dp else 0.dp), style = MaterialTheme.typography.labelMedium, color = scheme.outline)
             }
             for (line in composer.lines(tracks, sample)) {
-                val lang = if (line == sample.source.trim()) Lang.fromCode(sample.lang) ?: Lang.JA else Lang.ZH
+                val lang = if (line == sample.source.trim()) Lang.fromCode(sample.lang) ?: to.other else to
                 Text(line, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge.forLang(lang), textAlign = TextAlign.Center)
             }
         }

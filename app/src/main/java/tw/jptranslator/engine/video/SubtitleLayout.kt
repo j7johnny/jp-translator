@@ -30,16 +30,21 @@ data class SubtitleLayout(val top: SubtitleTrack, val bottom: SubtitleTrack? = n
         }
 }
 
+/** 介面上的說法 */
+fun langName(lang: Lang): String = if (lang == Lang.JA) "日文" else "中文"
+
+/** 自動判斷時可能兩種都有，叫「原文」。 */
+fun sourceName(lang: Lang?): String = lang?.let(::langName) ?: "原文"
+
+/** 字幕檔名用的語言代碼，播放器看得懂的。 */
+private fun fileCode(lang: Lang) = if (lang == Lang.JA) "ja" else "zh-TW"
+
 /** 一個工作可以匯出的內容和它們的名稱（名稱不會重複，也用在檔名上）。還沒有譯文的不列。 */
 fun VideoJob.tracks(): List<Pair<SubtitleTrack, String>> {
     val out = ArrayList<Pair<SubtitleTrack, String>>()
-    out += SubtitleTrack.SOURCE to when (options.sourceLang) {
-        Lang.ZH -> return listOf(SubtitleTrack.SOURCE to "中文")
-        Lang.JA -> "日文"
-        else -> "原文"
-    }
+    out += SubtitleTrack.SOURCE to sourceName(options.sourceLang)
     fun add(track: SubtitleTrack, translator: String?) {
-        val name = translator?.let { shortModelName(it.removeSuffix("・CPU").removeSuffix("・NPU")) } ?: "中文"
+        val name = translator?.let { shortModelName(it.removeSuffix("・CPU").removeSuffix("・NPU")) } ?: langName(options.to)
         val used = out.map { it.second }
         out += track to generateSequence(1) { it + 1 }.map { if (it == 1) name else "$name-$it" }.first { it !in used }
     }
@@ -78,13 +83,13 @@ class SubtitleComposer(
      *   false 是另外多存，檔名後面加上內容（例如「第1話.日文+Sakura 14B.srt」）
      * @param nameOf 每一種內容的名稱（[VideoJob.tracks]）
      */
-    fun files(baseName: String, layout: SubtitleLayout, replace: Boolean, sourceLangCode: String, nameOf: (SubtitleTrack) -> String): List<SrtFile> {
+    fun files(baseName: String, layout: SubtitleLayout, replace: Boolean, from: Lang, to: Lang, nameOf: (SubtitleTrack) -> String): List<SrtFile> {
         val content = layout.files
         val oneTranslation = content.flatten().count { !it.source } == 1
         fun tag(t: SubtitleTrack) = when {
-            t.source -> sourceLangCode.ifBlank { "ja" }
+            t.source -> fileCode(from)
             // 兩個檔時照慣例用語言代碼，播放器才認得
-            replace && oneTranslation -> "zh-TW"
+            replace && oneTranslation -> fileCode(to)
             else -> SubtitlePaths.sanitize(nameOf(t))
         }
         return content.map { tracks ->
