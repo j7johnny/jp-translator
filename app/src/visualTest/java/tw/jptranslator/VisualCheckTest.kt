@@ -857,20 +857,21 @@ class VisualCheckTest(private val dark: Boolean) {
             shader = android.graphics.LinearGradient(0f, 820f, w.toFloat(), 1400f, Color.rgb(40, 70, 140), Color.rgb(120, 50, 110), android.graphics.Shader.TileMode.CLAMP)
         }
         c.drawRect(0f, 820f, w.toFloat(), 1400f, photo)
-        write(listOf("ここから先は立入禁止です"), 150f, 1250f, 56f, Color.WHITE, "前方禁止進入")
-
-        // 和服務裡一樣：框外面一圈當底色、框裡的筆畫當字色
-        fun Rect.toBox() = tw.jptranslator.engine.vision.Box(left, top, right, bottom)
-        fun inkOf(f: Found): tw.jptranslator.engine.vision.TextInk? {
-            val box = f.box.toBox()
-            val region = box.inflate(6).clip(w, h)
-            val px = IntArray(region.width * region.height)
-            screen.getPixels(px, 0, region.width, region.left, region.top, region.width, region.height)
-            return tw.jptranslator.engine.vision.TextInk.sample(
-                px, region.width,
-                tw.jptranslator.engine.vision.Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top),
-            )?.copy(size = tw.jptranslator.engine.vision.TextInk.glyphSize(f.lines.map { it.toBox() }, box))
+        // 照片裡的東西：光點、柱子（看得出背景有沒有跟著霧化）
+        val deco = Paint(Paint.ANTI_ALIAS_FLAG)
+        for (k in 0 until 9) {
+            deco.color = Color.argb(150, 90 + k * 12, 60 + k * 9, 60)
+            c.drawCircle(80f + k * 120f, 1010f + (k * 53 % 270), 46f + k * 5, deco)
         }
+        deco.color = Color.rgb(28, 40, 60)
+        for (k in 0 until 5) c.drawRect(90f + k * 210f, 1130f, 130f + k * 210f, 1400f, deco)
+        write(listOf("ここから先は立入禁止です"), 150f, 1250f, 56f, Color.WHITE, "前方禁止進入")
+        write(listOf("夏の終わりの花火大会"), 120f, 940f, 62f, Color.rgb(255, 236, 150), "夏末的煙火大會")
+
+        // 和服務裡用同一支取樣
+        fun inkOf(f: Found) = tw.jptranslator.engine.vision.InkSampler.sample(
+            screen, tw.jptranslator.engine.ocr.OcrBlock("", f.box, f.lines, true),
+        )
         val items = boxes.map { f -> tw.jptranslator.service.OverlayItem(f.box, f.translation, inkOf(f)) }
 
         val outBmp = Bitmap.createBitmap(w * 3 + 60, h, Bitmap.Config.ARGB_8888)
@@ -947,21 +948,9 @@ class VisualCheckTest(private val dark: Boolean) {
         bubble(270f, 960f, 190f, 250f, listOf("この先は", "危ないから", "気をつけて", "行くんだぞ"), 40f, "前面很危險，要小心走喔。")
         bubble(800f, 960f, 150f, 200f, listOf("９時に", "来てね"), 52f, "9點來喔")
 
-        fun Rect.toBox() = tw.jptranslator.engine.vision.Box(left, top, right, bottom)
         val items = found.map { f ->
-            val box = f.box.toBox()
-            val region = box.inflate(6).clip(w, h)
-            val px = IntArray(region.width * region.height)
-            page.getPixels(px, 0, region.width, region.left, region.top, region.width, region.height)
-            val lines = f.lines.map { it.toBox() }
-            val ink = tw.jptranslator.engine.vision.TextInk.sample(
-                px, region.width,
-                tw.jptranslator.engine.vision.Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top),
-            )?.copy(
-                size = tw.jptranslator.engine.vision.TextInk.glyphSize(lines, box),
-                vertical = tw.jptranslator.engine.vision.VerticalText.isVertical(lines, box),
-            )
-            tw.jptranslator.service.OverlayItem(f.box, f.translation, ink)
+            val block = tw.jptranslator.engine.ocr.OcrBlock("", f.box, f.lines, true)
+            tw.jptranslator.service.OverlayItem(f.box, f.translation, tw.jptranslator.engine.vision.InkSampler.sample(page, block))
         }
         val out = Bitmap.createBitmap(w * 2 + 30, h, Bitmap.Config.ARGB_8888)
         val o = Canvas(out)

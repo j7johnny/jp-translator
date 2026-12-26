@@ -33,6 +33,9 @@ class ScreenLiveTracker(
         val ink: TextInk? = null,
     ) {
         var ref: IntArray? = null
+
+        /** 畫到的範圍，連淡出的邊緣。 */
+        val drawn: Box get() = box.inflate(edge(ink))
     }
 
     private val _shown = ArrayList<Shown>()
@@ -101,6 +104,9 @@ class ScreenLiveTracker(
 
     /** 我們自己蓋住、辨識時要遮掉的區域（譯文＋呼叫端給的 [extra]，例如浮動按鈕）。 */
     fun masks(extra: List<Box> = emptyList()): List<Box> = _shown.map { it.box.inflate(MASK_MARGIN) } + extra
+
+    /** 比對前後兩張畫面時不看的區域：比 [masks] 大一圈，譯文淡出的邊緣才不會被當成畫面變了。 */
+    fun drawn(extra: List<Box> = emptyList()): List<Box> = _shown.map { it.drawn } + extra
 
     /**
      * 辨識完成。[blocks] 是遮掉 [masks] 之後辨識到、需要翻譯的文字。
@@ -200,6 +206,12 @@ class ScreenLiveTracker(
     companion object {
         /** 譯文的框畫出來會比文字的範圍大一點（邊框、圓角），遮的時候多留幾個像素。 */
         const val MASK_MARGIN = 3
+
+        /**
+         * 譯文的背景往外淡出，畫到框外面幾個像素（不含）：跟著字的大小。淡出的地方沒有字，辨識時不用遮（遮了反而會切到旁邊的字），
+         * 只有比對畫面時要避開。不能太寬：剛貼上去就捲了一點的話，要靠框旁邊的樣子才看得出來。
+         */
+        fun edge(ink: TextInk?): Int = MASK_MARGIN + ((ink?.size ?: 0) / 4 - 3).coerceIn(4, 8)
 
         /** 一直動的背景上的譯文，貼上去之後至少留多久。 */
         const val MOVING_MIN_SHOW_MS = 2500L

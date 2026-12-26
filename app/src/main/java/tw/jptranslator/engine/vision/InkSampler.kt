@@ -18,6 +18,19 @@ object InkSampler {
         val box = Box(r.left, r.top, r.right, r.bottom)
         val region = box.inflate(MARGIN).clip(frame.width, frame.height)
         if (region.isEmpty) return@runCatching null
+        val px = pixels(frame, region, masked)
+        val inner = Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top)
+        val lines = block.lineBoxes.map { Box(it.left, it.top, it.right, it.bottom) }
+        val ink = TextInk.sample(px, region.width, inner)
+            ?.copy(size = TextInk.glyphSize(lines, box), vertical = VerticalText.isVertical(lines, box))
+            ?: return@runCatching null
+        // 霧要連淡出的邊緣一起蓋到，看的範圍比取底色時大一點
+        val wide = box.inflate(ScreenLiveTracker.edge(ink)).clip(frame.width, frame.height)
+        ink.copy(fog = Fog.make(pixels(frame, wide, masked), wide, ink))
+    }.getOrNull()
+
+    /** [region] 的像素；[masked] 的地方是透明的（不知道）。 */
+    private fun pixels(frame: Bitmap, region: Box, masked: List<Box>): IntArray {
         val px = IntArray(region.width * region.height)
         frame.getPixels(px, 0, region.width, region.left, region.top, region.width, region.height)
         // 塗掉的地方是灰色的，不是原本的顏色：標成「不知道」（透明）
@@ -28,9 +41,6 @@ object InkSampler {
                 for (x in maxOf(m.left, region.left) until minOf(m.right, region.right)) px[row + x] = 0
             }
         }
-        val inner = Box(box.left - region.left, box.top - region.top, box.right - region.left, box.bottom - region.top)
-        val lines = block.lineBoxes.map { Box(it.left, it.top, it.right, it.bottom) }
-        TextInk.sample(px, region.width, inner)
-            ?.copy(size = TextInk.glyphSize(lines, box), vertical = VerticalText.isVertical(lines, box))
-    }.getOrNull()
+        return px
+    }
 }

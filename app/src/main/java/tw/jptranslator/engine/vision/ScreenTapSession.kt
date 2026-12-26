@@ -74,13 +74,13 @@ class ScreenTapSession(
         val fresh = tracker.shown.filter { it.ref == null }
         val removed = tracker.checkShown(now, crop)
         // 我們自己的東西（貼上去的譯文、浮動按鈕）和狀態列不比
-        val skip = skipMask(ignore + tracker.masks() + removed.map { it.box.inflate(ScreenLiveTracker.MASK_MARGIN) })
+        val skip = skipMask(ignore + tracker.drawn() + removed.map { it.drawn })
         // 還沒貼上去的字：和辨識那一刻比
         val waiting = tracker.candidates.filter { changed(b, thumb, skip, it.box) }
         // 剛貼上去的譯文底下被蓋住了看不到，改看它外面一圈：捲動的話旁邊的字會移進來。
         // 不然貼上去之前剛好捲了一點，就會把捲過的畫面當成原本的樣子，譯文一直留在錯的位置
         val moved = fresh.filter { s ->
-            s in tracker.shown && changed(b, thumb, skip, s.box.inflate(ScreenLiveTracker.MASK_MARGIN + BAND * scale))
+            s in tracker.shown && changed(b, thumb, skip, s.drawn.inflate(BAND * scale))
         }
         if (moved.isNotEmpty()) tracker.drop(moved)
         val changedBlocks = removed.size + waiting.size + moved.size

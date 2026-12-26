@@ -39,8 +39,8 @@ class ScreenLive(maxWanted: Int = 12, scale: Int = 4) {
         lastIgnore = ignore
         val removed = tracker.checkShown(now, crop)
         // 拿掉的譯文這張畫面上還在，那幾塊不比；其他地方照常比對，等著貼的字底下變了就不要了
-        val gone = removed.map { it.box.inflate(ScreenLiveTracker.MASK_MARGIN) }
-        settle.onFrame(thumb, thumbWidth, tracker.masks(ignore) + gone, now)
+        val gone = removed.map { it.drawn }
+        settle.onFrame(thumb, thumbWidth, tracker.drawn(ignore) + gone, now)
         // 譯文底下的字換了：早點重新辨識。一直動的背景上的字幕，譯文至少留了一陣子才拿掉（見 ScreenLiveTracker.Shown），
         // 拿掉之後馬上再看一次，同一句還在的話就貼回去，不會一直空在那裡
         for (s in removed) settle.touch(s.box, now)

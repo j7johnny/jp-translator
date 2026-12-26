@@ -3,12 +3,15 @@ package tw.jptranslator.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.hardware.input.InputManager
 import android.text.Layout
@@ -19,20 +22,21 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import tw.jptranslator.engine.vision.Fog
 import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.TextInk
 import tw.jptranslator.engine.vision.VerticalText
 
 /**
  * 畫在螢幕上的一塊譯文。座標是整個螢幕的像素座標（和擷取到的畫面相同）。
- * [ink] 是原文的樣子：譯文用同樣的底色蓋住原文、用同樣顏色的字寫上去，原文直排的話譯文也直排；
+ * [ink] 是原文的樣子：譯文用模糊過的原背景（純色的就用同樣的底色）蓋住原文、用同樣顏色的字寫上去，原文直排的話譯文也直排；
  * 不知道就用米白底黑字橫排。
  */
 data class OverlayItem(val box: Rect, val text: String, val ink: TextInk? = null)
 
 /**
  * 把譯文畫在螢幕上對應的位置；[background] 不是 null 時先畫上暫停的畫面（按住翻譯）。
- * 和系統「畫圈搜尋」的翻譯一樣，直接用原文的底色和字色把原文換成譯文，不另外加框。
+ * 和系統「畫圈搜尋」的翻譯一樣，原文的地方起一層霧（模糊過的背景，邊緣淡出）再用原文的字色寫上譯文，不另外加框。
  * 用一般的 View 自己畫，避免在 Service 裡處理 Compose 的生命週期。
  */
 @SuppressLint("ViewConstructor")
@@ -64,7 +68,10 @@ class ScreenOverlayView(context: Context) : View(context) {
     private val boxRect = RectF()
     private val hintRect = RectF()
 
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    /** 每一塊霧放大來畫的筆刷：同一塊譯文重畫時不用重做。 */
+    private var shaders: Map<Fog, BitmapShader> = emptyMap()
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = INK_DEFAULT
         // 和一般 App 的內文差不多粗，比粗體自然
@@ -100,7 +107,57 @@ class ScreenOverlayView(context: Context) : View(context) {
             Laid(item.box, layout, ((item.box.height() - layout.height) / 2f).coerceAtLeast(0f), item.ink)
         }
         fitted = next
+        shaders = items.mapNotNull { it.ink?.fog }.associateWith { shaders[it] ?: shaderOf(it) }
         invalidate()
+    }
+
+    private fun shaderOf(fog: Fog): BitmapShader {
+        val small = Bitmap.createBitmap(fog.colors, fog.cols, fog.rows, Bitmap.Config.ARGB_8888)
+        return BitmapShader(small, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            filterMode = BitmapShader.FILTER_MODE_LINEAR
+            setLocalMatrix(Matrix().apply {
+                setScale(fog.cell.toFloat(), fog.cell.toFloat())
+                postTranslate(fog.box.left.toFloat(), fog.box.top.toFloat())
+            })
+        }
+    }
+
+    /**
+     * 蓋住原文的那一塊霧。中間完全蓋住（比框大 [COVER_PX]，蓋掉字的邊緣），再往外淡出，看不到生硬的邊。
+     * 淡出的寬度跟著字的大小；不畫到別塊譯文上，不然別塊底下會被當成畫面變了。
+     */
+    private fun drawFog(canvas: Canvas, l: Laid) {
+        boxPaint.color = l.ink?.background ?: PAPER_DEFAULT
+        boxPaint.shader = l.ink?.fog?.let { shaders[it] }
+        val fade = ScreenLiveTracker.edge(l.ink) - ScreenLiveTracker.MASK_MARGIN
+        val radius = 3 * dpScale
+        canvas.save()
+        boxRect.set(l.box)
+        boxRect.inset(-COVER_PX - fade, -COVER_PX - fade)
+        for (o in laid) {
+            if (o === l) continue
+            hintRect.set(o.box)
+            hintRect.inset(-COVER_PX, -COVER_PX)
+            if (RectF.intersects(hintRect, boxRect)) canvas.clipOutRect(hintRect)
+        }
+        // 一圈一圈接著畫，不重疊（疊很多層淡的顏色，誤差會累積成一條看得到的線）；關掉反鋸齒，圈和圈之間才不會有縫
+        boxPaint.isAntiAlias = false
+        for (d in fade downTo 1) {
+            val t = 1f - d / (fade + 1f)
+            boxPaint.alpha = (255 * t * t * (3 - 2 * t)).toInt()
+            boxRect.set(l.box)
+            boxRect.inset(-COVER_PX - d, -COVER_PX - d)
+            hintRect.set(boxRect)
+            hintRect.inset(1f, 1f)
+            canvas.drawDoubleRoundRect(boxRect, radius + d, radius + d, hintRect, radius + d - 1, radius + d - 1, boxPaint)
+        }
+        boxPaint.isAntiAlias = true
+        canvas.restore()
+        boxPaint.alpha = 255
+        boxRect.set(l.box)
+        boxRect.inset(-COVER_PX, -COVER_PX)
+        canvas.drawRoundRect(boxRect, radius, radius, boxPaint)
+        boxPaint.shader = null
     }
 
     private fun layVertical(item: OverlayItem, pad: Float, maxSize: Float): Laid {
@@ -150,15 +207,11 @@ class ScreenOverlayView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(-location[0].toFloat(), -location[1].toFloat())
         background?.takeIf { !it.isRecycled }?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-        val radius = 3 * dpScale
         val pad = 2 * dpScale
         for (l in laid) {
-            // 用原文的底色蓋住原文（稍微大一點，蓋掉字的邊緣），不加框。
-            // 只能大一點點：辨識、比對畫面時遮掉的範圍只比框大 MASK_MARGIN，超出去會被當成畫面變了
+            drawFog(canvas, l)
             boxRect.set(l.box)
             boxRect.inset(-COVER_PX, -COVER_PX)
-            boxPaint.color = l.ink?.background ?: PAPER_DEFAULT
-            canvas.drawRoundRect(boxRect, radius, radius, boxPaint)
             val v = l.vertical
             if (v != null) {
                 canvas.save()
