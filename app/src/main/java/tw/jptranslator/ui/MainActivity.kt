@@ -350,7 +350,8 @@ internal fun AppRoot(
                 }
                 CompositionLocalProvider(LocalPageIndex provides current.ordinal, LocalUseCase provides pageUseCase) {
                     when {
-                        videoRunning && (current == Tab.CAMERA || current == Tab.SCREEN || current == Tab.CONVERSATION) ->
+                        // 字幕分頁自己處理（影片轉字幕那一頁要能用）；設定也鎖：換模型、改設定會影響正在翻的影片
+                        videoRunning && current != Tab.SUBTITLES ->
                             VideoBusyScreen(current.label)
                         else -> when (current) {
                             Tab.CAMERA -> CameraScreen(cameraVm)

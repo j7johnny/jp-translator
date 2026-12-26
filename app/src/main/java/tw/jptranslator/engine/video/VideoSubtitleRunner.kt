@@ -8,7 +8,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -193,15 +192,15 @@ class VideoSubtitleRunner(
             if (lang != Lang.ZH) store.update(id) { it.copy(translatingTogether = together) }
             clock.together = together
             val from = checkpoint
-            checkpoint = coroutineScope {
-                // 有新的句子就叫翻譯看一下；翻譯比較慢時，好幾次通知併成一次
-                val heard = Channel<Unit>(Channel.CONFLATED)
-                if (together) launch { for (x in heard) lane.run(complete = false) }
-                try {
-                    recognize(id, uri, lang, model, from, clock, lane) { heard.trySend(Unit) }
-                } finally {
-                    heard.close()
-                }
+            checkpoint = if (together) {
+                lane.alongside(
+                    recognized = { done ->
+                        val cues = CueBuilder.build(done.segments)
+                        if (cues.isNotEmpty()) startTranslating(id, cues, lane, clock)
+                    },
+                ) { onCues -> recognize(id, uri, lang, model, from, clock, lane, onCues) }
+            } else {
+                recognize(id, uri, lang, model, from, clock, lane) {}
             }
         }
 
@@ -386,8 +385,16 @@ class VideoSubtitleRunner(
 
     /** 第二階段：把辨識時還沒翻到的（和上次失敗的）翻完。 */
     private suspend fun translate(id: String, cues: List<SubtitleCue>, lane: TranslateLane, clock: Clock): List<SubtitleCue> {
-        lane.show(cues)
         lane.retryFailed()
+        startTranslating(id, cues, lane, clock)
+        lane.run(complete = true)
+        return lane.cues
+    }
+
+    /** 語音全部辨識完了，換到翻譯階段（邊辨識邊翻時，這時翻譯可能還在追）。已經在翻譯階段就不用再換。 */
+    private suspend fun startTranslating(id: String, cues: List<SubtitleCue>, lane: TranslateLane, clock: Clock) {
+        lane.show(cues)
+        if (store.get(id)?.phase == VideoJobPhase.TRANSLATING) return lane.publish()
         enter(id) {
             it.copy(
                 phase = VideoJobPhase.TRANSLATING,
@@ -401,8 +408,6 @@ class VideoSubtitleRunner(
         }
         lane.publish()
         clock.startPhase(store.get(id)?.translationProgress ?: 0f)
-        lane.run(complete = true)
-        return lane.cues
     }
 
     // ── 存檔與匯出 ───────────────────────────────────────────────
@@ -464,12 +469,48 @@ class VideoSubtitleRunner(
     }
 
     /**
-     * 把完成的字幕檔寫到使用者用「另存新檔」（ACTION_CREATE_DOCUMENT）選的位置。
-     * @param kind 要存哪一個檔（兩個檔的模式）；null = 第一個（中文）
+     * 用留下來的辨識結果和任一份譯文，照 [layout] 匯出字幕檔，不用重新辨識、翻譯。
+     * @param replace true：取代影片旁邊原本的字幕檔；false：另外多存一份
+     * @return 這次存好的檔；工作還在處理或沒有內容時是 null
      */
-    suspend fun saveCopyTo(jobId: String, destination: Uri, kind: SubtitleKind? = null): Boolean {
-        val job = store.get(jobId) ?: return false
-        val output = job.outputs.firstOrNull { kind == null || it.kind == kind } ?: return false
+    suspend fun export(jobId: String, layout: SubtitleLayout, replace: Boolean): List<SavedSubtitle>? = exportLock.withLock {
+        withContext(Dispatchers.IO) {
+            val job = store.get(jobId)?.takeIf { it.canExport } ?: return@withContext null
+            val names = job.tracks().toMap()
+            val used = layout.files.flatten()
+            if (used.any { it !in names }) return@withContext null
+            val composer = SubtitleComposer(store.exportCues(job), used.mapNotNull { it.version }.associateWith { store.loadTranslations(jobId, it) })
+            val base = SubtitlePaths.baseName(job.displayName)
+            val files = composer.files(base, layout, replace, (job.options.sourceLang ?: Lang.JA).code) { names.getValue(it) }
+            val (outputs, note) = writeAndExport(job, files, extra = !replace)
+            store.update(jobId, save = true) {
+                it.copy(
+                    outputs = outputs, note = note,
+                    // 之後重翻、補翻失敗的句子時照同一種存（用到以前譯文的除外）
+                    options = layout.mode?.takeIf { replace }?.let { m -> it.options.copy(outputMode = m) } ?: it.options,
+                )
+            }
+            val saved = files.map { it.fileName }.toSet()
+            outputs.filter { it.fileName in saved }
+        }
+    }
+
+    /** 刪掉一個另外多存的字幕檔。 */
+    suspend fun deleteExport(jobId: String, fileName: String) = exportLock.withLock {
+        withContext(Dispatchers.IO) {
+            val out = store.get(jobId)?.outputs?.firstOrNull { it.fileName == fileName && it.extra } ?: return@withContext
+            out.exportedUri?.let { exporter.delete(Uri.parse(it)) }
+            File(out.privatePath).delete()
+            store.update(jobId, save = true) { it.copy(outputs = it.outputs.filterNot { o -> o.fileName == fileName && o.extra }) }
+        }
+    }
+
+    /**
+     * 把完成的字幕檔寫到使用者用「另存新檔」（ACTION_CREATE_DOCUMENT）選的位置。
+     * @param fileName 要存哪一個檔
+     */
+    suspend fun saveCopyTo(jobId: String, destination: Uri, fileName: String): Boolean {
+        val output = store.get(jobId)?.outputs?.firstOrNull { it.fileName == fileName } ?: return false
         return withContext(Dispatchers.IO) {
             runCatching { exporter.copyTo(File(output.privatePath), destination) }
                 .onFailure { Log.w(TAG, "另存字幕檔失敗：${it.message}") }
@@ -477,13 +518,19 @@ class VideoSubtitleRunner(
         }
     }
 
-    /** 寫出字幕檔（私有空間一定有一份），再匯出到影片旁邊或下載資料夾。在背景執行緒上呼叫。 */
-    private fun writeAndExport(job: VideoJob, cues: List<SubtitleCue>, mode: SrtMode): Pair<List<SavedSubtitle>, String?> {
-        val base = SubtitlePaths.baseName(job.displayName)
-        val files = SrtWriter.files(base, cues, mode, (job.options.sourceLang ?: Lang.JA).code)
+    private fun writeAndExport(job: VideoJob, cues: List<SubtitleCue>, mode: SrtMode): Pair<List<SavedSubtitle>, String?> =
+        writeAndExport(job, SrtWriter.files(SubtitlePaths.baseName(job.displayName), cues, mode, (job.options.sourceLang ?: Lang.JA).code), extra = false)
+
+    /**
+     * 寫出字幕檔（私有空間一定有一份），再匯出到影片旁邊或下載資料夾。在背景執行緒上呼叫。
+     * [extra] 是 false 時取代原本的，另外多存的留著。
+     * @return 這個工作現在所有的字幕檔，和要給使用者看的提醒
+     */
+    private fun writeAndExport(job: VideoJob, files: List<SrtFile>, extra: Boolean): Pair<List<SavedSubtitle>, String?> {
+        val merge = SubtitleOutputs.plan(job.outputs, files.map { it.fileName }, extra)
         val dir = store.outputDir(job.id)
-        dir.deleteRecursively()
-        if (!dir.mkdirs() && !dir.isDirectory) throw IOException("無法建立存放字幕的資料夾")
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("無法建立存放字幕的資料夾")
+        for (old in merge.dropped) File(old.privatePath).delete()
 
         val location = exporter.locateVideo(Uri.parse(job.uri))
         val results = files.map { f ->
@@ -498,12 +545,14 @@ class VideoSubtitleRunner(
                 exportedUri = exported?.uri?.toString(),
                 exportedPath = exported?.displayPath,
                 nextToVideo = exported?.nextToVideo ?: false,
+                label = f.label,
+                extra = f.fileName in merge.asExtra,
             )
             saved to exported
         }
         // 換了輸出方式之後用不到的舊檔（自己之前匯出的）拿掉，免得播放器載到舊的
-        val kept = results.mapNotNull { it.first.exportedUri }.toSet()
-        for (old in job.outputs) {
+        val kept = (results.map { it.first } + merge.kept).mapNotNull { it.exportedUri }.toSet()
+        for (old in merge.dropped) {
             val uri = old.exportedUri ?: continue
             if (uri !in kept) exporter.delete(Uri.parse(uri))
         }
@@ -516,7 +565,7 @@ class VideoSubtitleRunner(
                 "影片旁邊已經有同名的字幕檔，新的字幕存成了另一個檔名，播放器不會自動載入"
             else -> null
         }
-        return results.map { it.first } to note
+        return (merge.kept + results.map { it.first }).sortedBy { it.extra } to note
     }
 
     companion object {

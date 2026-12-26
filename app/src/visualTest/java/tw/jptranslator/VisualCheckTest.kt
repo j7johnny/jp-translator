@@ -428,6 +428,21 @@ class VisualCheckTest(private val dark: Boolean) {
         }
     }
 
+    /** 設定頁也鎖住。 */
+    @Test
+    fun videoBusySettings() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val store = VideoSubtitleBus.store
+        store.add(oneVideo(VideoJobPhase.TRANSLATING))
+        VideoSubtitleBus._running.value = true
+        try {
+            app("3-video-busy-settings", "settings")
+        } finally {
+            VideoSubtitleBus._running.value = false
+            store.jobs.value.forEach { store.remove(it.id) }
+        }
+    }
+
     @Test
     fun videoPaused() {
         fakeModels("hy-mt3-1.8b", "sensevoice")
@@ -447,6 +462,10 @@ class VisualCheckTest(private val dark: Boolean) {
     /** 換模型重翻：選模型的面板。 */
     @Test
     fun videoRetranslate() = transcript(1)
+
+    /** 匯出字幕：選組合。 */
+    @Test
+    fun videoExport() = transcript(3)
 
     /** 重翻之後和舊的對照。 */
     @Test
@@ -484,6 +503,21 @@ class VisualCheckTest(private val dark: Boolean) {
                 store.appendTranslation("v", tw.jptranslator.engine.video.TranslatedLine(i + 1, ja, if (i % 3 == 0) zh else "$zh（新）"))
             }
             store.update("v") { it.copy(phase = VideoJobPhase.PAUSED, translatedCues = 20, translatorName = "GalTransl v4 4B・NPU") }
+            if (step == 3) {
+                store.update("v") {
+                    it.copy(
+                        phase = VideoJobPhase.DONE, recognitionProgress = 1f,
+                        options = it.options.copy(outputMode = tw.jptranslator.engine.video.SrtMode.SOURCE_FIRST),
+                        outputs = listOf(
+                            SavedSubtitle(SubtitleKind.BILINGUAL, "旅番組_京都の朝ごはん.srt", "/x", "content://y", "內部儲存空間/Movies/a.srt", true, "日文＋GalTransl v4 4B"),
+                            SavedSubtitle(SubtitleKind.ZH, "旅番組_京都の朝ごはん.Hy-MT3 7B.srt", "/x", "content://z", "內部儲存空間/Movies/b.srt", true, "Hy-MT3 7B", extra = true),
+                        ),
+                    )
+                }
+                return shot("3-video-export", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
+                    tw.jptranslator.ui.subtitles.ExportContent(store.get("v")!!)
+                }
+            }
             shot("3-video-compare", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
                 androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
                     VideoTranscriptPage(store.get("v")!!, compareWith = again.versions.single().id) {}

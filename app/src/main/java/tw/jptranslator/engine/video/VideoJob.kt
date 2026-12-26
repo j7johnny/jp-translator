@@ -94,6 +94,10 @@ data class SavedSubtitle(
     val exportedPath: String? = null,
     /** 是不是存在影片旁邊（false = 存到下載資料夾，或使用者另存的位置） */
     val nextToVideo: Boolean = false,
+    /** 裡面是什麼，例如「日文＋Sakura 14B」 */
+    val label: String = "",
+    /** 使用者另外多存的（重翻、換輸出方式時不會被取代） */
+    val extra: Boolean = false,
 )
 
 /**
@@ -438,6 +442,10 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         dir(id).mkdirs()
         writeAtomically(cuesFile(id), json.encodeToString(cues))
     }
+
+    /** 匯出要用的字幕：完成的用最後存的那份，其他的用到目前為止的內容。 */
+    fun exportCues(job: VideoJob): List<SubtitleCue> =
+        (if (job.phase == VideoJobPhase.DONE) loadCues(job.id) else null) ?: transcript(job.id).read()
 
     fun loadCues(id: String): List<SubtitleCue>? = runCatching {
         json.decodeFromString<List<SubtitleCue>>(cuesFile(id).readText())

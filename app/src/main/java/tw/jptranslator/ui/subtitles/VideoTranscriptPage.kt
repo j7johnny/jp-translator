@@ -47,6 +47,7 @@ import tw.jptranslator.engine.video.TranslatedLine
 import tw.jptranslator.engine.video.TranslationVersion
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoTranscript
+import tw.jptranslator.engine.video.canExport
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.common.Button
@@ -73,6 +74,8 @@ internal fun ColumnScope.VideoTranscriptPage(job: VideoJob, compareWith: Int? = 
     val current by rememberUpdatedState(job)
     var retranslate by remember { mutableStateOf(false) }
     if (retranslate) RetranslateSheet(job) { retranslate = false }
+    var export by remember { mutableStateOf(false) }
+    if (export) ExportSheet(job) { export = false }
     // 對照以前翻的那一份
     var compareId by remember(job.id) { mutableStateOf(compareWith) }
     val compare = job.versions.firstOrNull { it.id == compareId }
@@ -154,7 +157,7 @@ internal fun ColumnScope.VideoTranscriptPage(job: VideoJob, compareWith: Int? = 
         }
     }
 
-    if (active || job.canResume || job.canRetranslate) {
+    if (active || job.canResume || job.canRetranslate || job.canExport) {
         FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -163,6 +166,7 @@ internal fun ColumnScope.VideoTranscriptPage(job: VideoJob, compareWith: Int? = 
                 OutlinedButton(onClick = { VideoSubtitleService.pause() }) { Text("暫停") }
             } else {
                 if (job.canResume) OutlinedButton(onClick = { VideoSubtitleService.resume(context, job.id) }) { Text(resumeLabel(job)) }
+                if (job.canExport) OutlinedButton(onClick = { export = true }) { Text("匯出字幕") }
                 if (job.canRetranslate) {
                     OutlinedButton(onClick = { retranslate = true }) { Text("換模型重翻") }
                     if (compare != null) {

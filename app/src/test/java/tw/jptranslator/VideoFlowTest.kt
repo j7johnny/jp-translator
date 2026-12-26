@@ -1,5 +1,17 @@
 package tw.jptranslator
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import tw.jptranslator.engine.video.SrtFile
+import tw.jptranslator.engine.video.SrtMode
+import tw.jptranslator.engine.video.SavedSubtitle
+import tw.jptranslator.engine.video.SubtitleKind
+import tw.jptranslator.engine.video.SubtitleComposer
+import tw.jptranslator.engine.video.SubtitleLayout
+import tw.jptranslator.engine.video.SubtitleOutputs
+import tw.jptranslator.engine.video.SubtitleTrack
+import tw.jptranslator.engine.video.canExport
+import tw.jptranslator.engine.video.tracks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -350,6 +362,124 @@ class VideoFlowTest {
         lane.show((1..24).map { cue(it) })
         val e = runCatching { lane.run(complete = true) }.exceptionOrNull()
         assertTrue(e is VideoJobException && "連續 10 句" in e.message!!)
+    }
+
+    /** 辨識一做完就換階段，不等翻譯追上（以前會停在「辨識 99%」，暫停再繼續才跳過去）。 */
+    @Test
+    fun recognitionEndsWithoutWaitingForTheTranslation() = runBlocking {
+        val (_, store) = tempStore()
+        val gate = CompletableDeferred<Unit>()
+        val fake = Fake(before = { gate.await() })
+        val lane = TranslateLane("j", store, emptyMap(), fake)
+        var doneBefore = -1
+        val out = withTimeout(5_000) {
+            lane.alongside(recognized = { n: Int ->
+                doneBefore = lane.cues.count { it.translation.isNotBlank() }
+                assertEquals(20, n)
+                gate.complete(Unit)
+            }) { onCues ->
+                lane.show((1..20).map { cue(it) })
+                onCues()
+                delay(50)
+                20
+            }
+        }
+        assertEquals(20, out)
+        assertEquals("換階段時翻譯還沒翻好任何一句", 0, doneBefore)
+        lane.run(complete = true)
+        assertEquals(20, lane.cues.count { it.translation.isNotBlank() })
+        // 辨識失敗時不會卡住，也不會換階段
+        val e = runCatching { withTimeout(5_000) { lane.alongside<Int>(recognized = { throw AssertionError() }) { throw VideoJobException("讀不到") } } }.exceptionOrNull()
+        assertTrue(e is VideoJobException)
+    }
+
+    // ── 匯出 ────────────────────────────────────────────────────
+
+    /** 三句都翻好的一份，換模型重翻後第 3 句失敗、再換一個模型只翻了第 1 句。 */
+    private fun threeVersions(): Pair<VideoJobStore, VideoJob> {
+        val (_, store) = finished()
+        store.retranslate("j", "a", null, all = true)
+        val src = CueBuilder.build(store.loadRecognition("j").segments)
+        src.forEachIndexed { i, c -> store.appendTranslation("j", TranslatedLine(c.index, c.source, "新$i")) }
+        store.update("j") { it.copy(phase = VideoJobPhase.DONE, translatorName = "Sakura 14B（NPU 版）・NPU", translatedCues = 3, failedCues = 0) }
+        store.saveCues("j", store.transcript("j").read())
+        return store to store.get("j")!!
+    }
+
+    @Test
+    fun exportMixesAnyTracksInAnyOrder() {
+        val (store, job) = threeVersions()
+        assertTrue(job.canExport)
+        val tracks = job.tracks()
+        assertEquals(listOf("日文", "Sakura 14B", "舊模型"), tracks.map { it.second })
+        val names = tracks.toMap()
+        val old = tracks[2].first
+        val composer = SubtitleComposer(store.exportCues(job), mapOf(old.version!! to store.loadTranslations("j", old.version)))
+        fun files(l: SubtitleLayout, replace: Boolean) = composer.files("第1話", l, replace, "ja") { names.getValue(it) }
+        fun text(f: SrtFile) = f.content.split("\r\n\r\n").filter { it.isNotBlank() }.map { b -> b.split("\r\n").drop(2).filter { it.isNotBlank() } }
+        val ja = store.exportCues(job).map { it.source }
+
+        // 日文在上、同一份日文配不同的譯文
+        val a = files(SubtitleLayout(SubtitleTrack.SOURCE, SubtitleTrack.CURRENT), true).single()
+        assertEquals("第1話.srt", a.fileName)
+        assertEquals(listOf(listOf(ja[0], "新0"), listOf(ja[1], "新1"), listOf(ja[2], "新2")), text(a))
+        val b = files(SubtitleLayout(SubtitleTrack.SOURCE, old), false).single()
+        assertEquals("第1話.日文+舊模型.srt", b.fileName)
+        assertEquals("日文＋舊模型", b.label)
+        // 舊的那份第 3 句沒翻成功：只放日文，不要留空行
+        assertEquals(listOf(listOf(ja[0], "舊0"), listOf(ja[1], "舊1"), listOf(ja[2])), text(b))
+        assertEquals(1, composer.missing(old))
+        // 兩份中文對照、各存一個檔
+        assertEquals(listOf(listOf("新0", "舊0"), listOf("新1", "舊1"), listOf("新2")), text(files(SubtitleLayout(SubtitleTrack.CURRENT, old), false).single()))
+        val two = files(SubtitleLayout(old, SubtitleTrack.SOURCE, separate = true), true)
+        assertEquals(listOf("第1話.zh-TW.srt", "第1話.ja.srt"), two.map { it.fileName })
+        assertEquals(listOf("第1話.Sakura 14B.srt", "第1話.舊模型.srt"), files(SubtitleLayout(SubtitleTrack.CURRENT, old, separate = true), true).map { it.fileName })
+        // 只有一份沒翻好的中文：那一句用日文頂著
+        assertEquals(ja[2], text(files(SubtitleLayout(old), false).single())[2].single())
+        // 檔名太長也不超過系統的上限，字尾留著
+        val long = composer.files("あ".repeat(80), SubtitleLayout(SubtitleTrack.SOURCE, old), false, "ja") { names.getValue(it) }.single().fileName
+        assertTrue(long.toByteArray().size <= 255 && long.endsWith(".日文+舊模型.srt"))
+    }
+
+    @Test
+    fun exportLayoutsMatchTheUsualModes() {
+        for (m in SrtMode.entries) assertEquals(m, m.layout.mode)
+        assertEquals(SrtMode.TWO_FILES, SubtitleLayout(SubtitleTrack.SOURCE, SubtitleTrack.CURRENT, separate = true).mode)
+        assertNull(SubtitleLayout(SubtitleTrack.SOURCE, SubtitleTrack(false, 1)).mode)
+        assertEquals(1, SubtitleLayout(SubtitleTrack.SOURCE, SubtitleTrack.SOURCE, separate = true).files.size)
+    }
+
+    @Test
+    fun onlyTranslationsThatExistCanBeExported() {
+        val (_, store) = finished()
+        // 重翻才剛開始就暫停：現在這份還沒有內容，舊的還可以匯出
+        store.retranslate("j", "a", null, all = true)
+        assertFalse(store.get("j")!!.canExport)
+        val paused = store.update("j") { it.copy(phase = VideoJobPhase.PAUSED) }!!
+        assertTrue(paused.canExport)
+        assertEquals(listOf("日文", "舊模型"), paused.tracks().map { it.second })
+        // 同一個模型翻了兩次，名稱要分得出來
+        val twice = paused.copy(translatedCues = 3, translatorName = "舊模型・NPU")
+        assertEquals(listOf("日文", "舊模型", "舊模型-2"), twice.tracks().map { it.second })
+        // 語音還沒辨識完的不能
+        assertFalse(paused.copy(recognitionProgress = 0.99f).canExport)
+    }
+
+    @Test
+    fun extraExportsSurviveReplacingTheMainOne() {
+        fun out(name: String, extra: Boolean = false) = SavedSubtitle(SubtitleKind.ZH, name, "/x/$name", extra = extra)
+        val now = listOf(out("a.srt"), out("a.日文+舊.srt", extra = true))
+        // 換掉原本的：另外多存的留著
+        SubtitleOutputs.plan(now, listOf("a.zh-TW.srt", "a.ja.srt"), extra = false).let {
+            assertEquals(listOf("a.日文+舊.srt"), it.kept.map { o -> o.fileName })
+            assertEquals(listOf("a.srt"), it.dropped.map { o -> o.fileName })
+            assertTrue(it.asExtra.isEmpty())
+        }
+        // 再多存一個：原本的都留著；同名的換新
+        SubtitleOutputs.plan(now, listOf("a.ja.srt"), extra = true).let { assertEquals(now, it.kept); assertEquals(setOf("a.ja.srt"), it.asExtra) }
+        SubtitleOutputs.plan(now, listOf("a.日文+舊.srt"), extra = true).let { assertEquals(listOf("a.srt"), it.kept.map { o -> o.fileName }); assertEquals(1, it.asExtra.size) }
+        // 和影片旁邊那份同名：它還是影片旁邊那份
+        SubtitleOutputs.plan(listOf(out("a.zh-TW.srt"), out("a.ja.srt")), listOf("a.ja.srt"), extra = true).let { assertTrue(it.asExtra.isEmpty()); assertEquals(1, it.kept.size) }
     }
 
     /** NPU 卡住：再試也沒有用，馬上停下來，沒翻到的留著下次接著翻，不要記成「失敗」。 */

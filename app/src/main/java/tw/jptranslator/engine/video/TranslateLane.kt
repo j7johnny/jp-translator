@@ -1,5 +1,8 @@
 package tw.jptranslator.engine.video
 
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
@@ -100,6 +103,22 @@ class TranslateLane(
             )
             if (group.isEmpty()) return
             translateGroup(all, group)
+        }
+    }
+
+    /**
+     * [recognize] 一邊辨識一邊翻，直到辨識做完、已經湊滿一組的也翻完。
+     * [recognize] 裡每辨識出一段就呼叫給它的函式。[recognized] 在辨識做完的當下呼叫，這時翻譯多半還落後很多：
+     * 要在這裡就把工作換到下一個階段，不然畫面會一直停在「辨識 99%」等翻譯追上。
+     */
+    suspend fun <T> alongside(recognized: suspend (T) -> Unit, recognize: suspend (onCues: () -> Unit) -> T): T = coroutineScope {
+        // 有新的句子就叫翻譯看一下；翻譯比較慢時，好幾次通知併成一次
+        val heard = Channel<Unit>(Channel.CONFLATED)
+        launch { for (x in heard) run(complete = false) }
+        try {
+            recognize { heard.trySend(Unit) }.also { recognized(it) }
+        } finally {
+            heard.close()
         }
     }
 

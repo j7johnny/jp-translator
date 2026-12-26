@@ -41,6 +41,7 @@ import tw.jptranslator.engine.video.SavedSubtitle
 import tw.jptranslator.engine.video.SrtMode
 import tw.jptranslator.engine.video.SubtitleExporter
 import tw.jptranslator.engine.video.SubtitleKind
+import tw.jptranslator.engine.video.SubtitleLayout
 import tw.jptranslator.engine.video.HeatGovernor
 import tw.jptranslator.engine.video.HeatLevel
 import tw.jptranslator.engine.video.HeatReading
@@ -89,7 +90,7 @@ object VideoSubtitleBus {
     /** 正在處理影片時，其他功能要顯示的說明；沒有在處理時是 null。 */
     fun busyMessage(): String? = if (_running.value) BUSY_MESSAGE else null
 
-    const val BUSY_MESSAGE = "影片轉字幕處理中，其他翻譯功能先停用。到「字幕 → 影片轉字幕」按「暫停」就能使用"
+    const val BUSY_MESSAGE = "影片轉字幕處理中，其他功能先停用。到「字幕 → 影片轉字幕」按「暫停」就能使用"
 
     fun job(jobId: String): VideoJob? = store.get(jobId)
 
@@ -808,14 +809,25 @@ class VideoSubtitleService : LifecycleService() {
         /**
          * 把字幕檔另存到使用者選的位置（ACTION_CREATE_DOCUMENT 回傳的 Uri，建議檔名用 [SavedSubtitle.fileName]）。
          * 想把字幕放在任何資料夾（例如 DCIM 裡的影片旁邊）時，這是一定可行的做法。
-         * @param kind 兩個檔的模式下要存哪一個；null = 第一個（中文）
+         * @param fileName 要存哪一個（[SavedSubtitle.fileName]）
          */
-        suspend fun saveCopyTo(context: Context, jobId: String, destination: Uri, kind: SubtitleKind? = null): Boolean =
-            VideoSubtitleRunner(context.applicationContext, store, App.graph).saveCopyTo(jobId, destination, kind)
+        suspend fun saveCopyTo(context: Context, jobId: String, destination: Uri, fileName: String): Boolean =
+            VideoSubtitleRunner(context.applicationContext, store, App.graph).saveCopyTo(jobId, destination, fileName)
 
-        /** 分享字幕檔的 Intent（已包成選擇器）；工作沒有字幕檔時回傳 null。 */
-        fun shareIntent(context: Context, jobId: String): Intent? {
-            val uris = privateUris(context, jobId)
+        /** 照選的組合匯出字幕檔，見 [VideoSubtitleRunner.export]。 */
+        suspend fun export(context: Context, jobId: String, layout: SubtitleLayout, replace: Boolean): List<SavedSubtitle>? =
+            VideoSubtitleRunner(context.applicationContext, store, App.graph).export(jobId, layout, replace)
+
+        suspend fun deleteExport(context: Context, jobId: String, fileName: String) =
+            VideoSubtitleRunner(context.applicationContext, store, App.graph).deleteExport(jobId, fileName)
+
+        /**
+         * 分享字幕檔的 Intent（已包成選擇器）；工作沒有字幕檔時回傳 null。
+         * @param fileName 只分享這一個；null = 影片旁邊的那一份（可能是兩個檔），不含另外多存的
+         */
+        fun shareIntent(context: Context, jobId: String, fileName: String? = null): Intent? {
+            val outputs = store.get(jobId)?.outputs.orEmpty().filter { if (fileName == null) !it.extra else it.fileName == fileName }
+            val uris = outputs.mapNotNull { privateUri(context, it) }
             if (uris.isEmpty()) return null
             val send = if (uris.size == 1) {
                 Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
@@ -905,9 +917,6 @@ class VideoSubtitleService : LifecycleService() {
                 FileProvider.getUriForFile(context, "${context.packageName}.subtitles", file, output.fileName)
             }.getOrNull()
         }
-
-        private fun privateUris(context: Context, jobId: String): List<Uri> =
-            store.get(jobId)?.outputs.orEmpty().mapNotNull { privateUri(context, it) }
 
         private fun clipOf(context: Context, uris: List<Uri>): ClipData {
             val clip = ClipData.newUri(context.contentResolver, "字幕", uris[0])

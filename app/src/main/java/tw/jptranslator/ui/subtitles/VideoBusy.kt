@@ -43,7 +43,7 @@ fun VideoBusyCard(feature: String, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().paper().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("影片轉字幕處理中，「$feature」先停用", style = MaterialTheme.typography.titleMedium)
         Text(
-            "處理影片會用滿語音辨識和 NPU，同時再做別的翻譯會更燙、兩邊都變慢。要用的話先暫停影片，之後會從停下來的地方接著做。",
+            "處理影片會用滿語音辨識和 NPU。這時翻別的、換模型或改設定，會更燙、更慢，也可能讓影片中斷。要用的話先暫停影片，之後會從停下來的地方接著做。",
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurfaceVariant,
         )

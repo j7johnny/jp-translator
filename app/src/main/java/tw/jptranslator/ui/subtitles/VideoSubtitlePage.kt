@@ -33,7 +33,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,13 +43,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.launch
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.video.SrtMode
 import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.engine.video.canExport
 import tw.jptranslator.engine.video.VideoJobOptions
 import tw.jptranslator.engine.video.VideoJobPhase
 import tw.jptranslator.service.VideoSubtitleBus
@@ -128,7 +127,7 @@ fun ColumnScope.VideoSubtitlePage() {
         if (jobs.isEmpty()) {
             item {
                 Text(
-                    "選手機裡的影片，在背景慢慢辨識、翻譯，做成 .srt 字幕檔。可以一次排很多部；處理時手機的其他 App 照常使用，這個 App 的其他翻譯功能會先停用。",
+                    "選手機裡的影片，在背景慢慢辨識、翻譯，做成 .srt 字幕檔。可以一次排很多部；處理時手機的其他 App 照常使用，這個 App 的其他功能會先鎖住，按「暫停」就能用。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -193,11 +192,15 @@ fun ColumnScope.VideoSubtitlePage() {
     ) {
         Text("字幕內容", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SegmentedChoice(
-            SrtMode.entries.map { it to modeLabel(it) },
+            listOf(SrtMode.ZH_ONLY, SrtMode.BILINGUAL, SrtMode.TWO_FILES).map { it to modeLabel(it) },
             mode,
             { mode = it },
             Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
             fill = true,
+        )
+        Text(
+            "做好之後可以在「匯出字幕」換別的組合。",
+            Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text("影片的語言", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SegmentedChoice(
@@ -263,6 +266,8 @@ private fun modeLabel(mode: SrtMode): String = when (mode) {
     SrtMode.ZH_ONLY -> "只有中文"
     SrtMode.BILINGUAL -> "中日對照"
     SrtMode.TWO_FILES -> "中、日各一檔"
+    SrtMode.SOURCE_FIRST -> "日中對照"
+    SrtMode.SOURCE_ONLY -> "只有日文"
 }
 
 /** 顯示順序：正在處理的在最上面，再來是暫停的、排隊的（先排的先做），最後是結束的（新的在上）。 */
@@ -281,21 +286,13 @@ internal fun resumeLabel(job: VideoJob): String = if (job.phase == VideoJobPhase
 @Composable
 private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
     val sc = stateColors
-    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val ok = VideoSubtitleService.saveCopyTo(context, job.id, uri)
-                Toast.makeText(context, if (ok) "已另存字幕檔" else "另存失敗", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     val hasContent = job.recognizedCount > 0
     var retranslate by remember { mutableStateOf(false) }
     if (retranslate) RetranslateSheet(job) { retranslate = false }
+    var export by remember { mutableStateOf(false) }
+    if (export) ExportSheet(job) { export = false }
     Column(
         Modifier.fillMaxWidth().paper()
             .clickable(enabled = hasContent, onClickLabel = "看全部內容", role = Role.Button, onClick = onOpen)
@@ -344,7 +341,8 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
             )
         } else if (job.phase == VideoJobPhase.DONE || job.outputs.isNotEmpty()) {
             // 重翻失敗的句子時被取消或又失敗了：原本做好的字幕檔還在，照樣可以拿
-            val where = job.outputs.mapNotNull { it.exportedPath }.distinct()
+            val where = job.outputs.filter { !it.extra }.mapNotNull { it.exportedPath }.distinct()
+            val extra = job.outputs.count { it.extra }
             Text(
                 buildString {
                     append("${job.totalCues} 句・花了 ${duration(job.elapsedMs)}")
@@ -352,6 +350,7 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
                     if (job.failedCues > 0) append("・${job.failedCues} 句沒翻成功（保留原文）")
                     append(heatSummary(job))
                     if (where.isNotEmpty()) append("\n存在：${where.joinToString("、")}")
+                    if (extra > 0) append("\n另外多存了 $extra 個字幕檔")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
@@ -400,8 +399,8 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
                         OutlinedButton(onClick = { open(context, VideoSubtitleService.shareIntent(context, job.id), "沒有可以分享的 App") }) {
                             Text("分享字幕")
                         }
-                        OutlinedButton(onClick = { saveAs.launch(job.outputs.firstOrNull()?.fileName ?: "字幕.srt") }) { Text("另存") }
                     }
+                    if (job.canExport) OutlinedButton(onClick = { export = true }) { Text("匯出字幕") }
                     if (job.canResume) {
                         OutlinedButton(onClick = { VideoSubtitleService.resume(context, job.id) }) { Text(resumeLabel(job)) }
                     }

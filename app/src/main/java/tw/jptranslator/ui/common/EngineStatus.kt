@@ -46,6 +46,7 @@ import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.shortModelName
 import tw.jptranslator.service.ScreenTranslateBus
+import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.theme.stateColors
 import tw.jptranslator.ui.theme.deco
 import tw.jptranslator.ui.theme.styleShape
@@ -125,6 +126,13 @@ object EngineNotices {
  */
 @Composable
 fun EngineStatusBar(modifier: Modifier = Modifier, interactive: Boolean = true) {
+    // 處理影片時不能換模型
+    val videoRunning by VideoSubtitleBus.running.collectAsState()
+    EngineStatusBarContent(modifier, interactive && !videoRunning)
+}
+
+@Composable
+private fun EngineStatusBarContent(modifier: Modifier, interactive: Boolean) {
     val g = App.graph
     val settings by g.settings.state.collectAsState()
     val llm by g.llm.status.collectAsState()

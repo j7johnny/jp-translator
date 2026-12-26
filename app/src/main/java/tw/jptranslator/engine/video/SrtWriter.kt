@@ -6,10 +6,16 @@ import kotlinx.serialization.Serializable
 
 /** 字幕檔的輸出方式。 */
 @Serializable
-enum class SrtMode(val label: String, val description: String) {
-    ZH_ONLY("只有中文", "一個字幕檔，只有中文譯文"),
-    BILINGUAL("中日對照", "一個字幕檔，每句上面是中文、下面是原文"),
-    TWO_FILES("中文、原文各一個檔", "兩個字幕檔：中文（.zh-TW.srt）與原文（.ja.srt），可在播放器裡切換"),
+enum class SrtMode(val label: String, val description: String, val layout: SubtitleLayout) {
+    ZH_ONLY("只有中文", "一個字幕檔，只有中文譯文", SubtitleLayout(SubtitleTrack.CURRENT)),
+    BILINGUAL("中日對照", "一個字幕檔，每句上面是中文、下面是原文", SubtitleLayout(SubtitleTrack.CURRENT, SubtitleTrack.SOURCE)),
+    TWO_FILES(
+        "中文、原文各一個檔", "兩個字幕檔：中文（.zh-TW.srt）與原文（.ja.srt），可在播放器裡切換",
+        SubtitleLayout(SubtitleTrack.CURRENT, SubtitleTrack.SOURCE, separate = true),
+    ),
+    /** 這兩種只在匯出時選（見 SubtitleLayout）；選過之後重翻、補翻失敗的句子時照同一種存。 */
+    SOURCE_FIRST("日中對照", "一個字幕檔，每句上面是原文、下面是中文", SubtitleLayout(SubtitleTrack.SOURCE, SubtitleTrack.CURRENT)),
+    SOURCE_ONLY("只有原文", "一個字幕檔，只有原文", SubtitleLayout(SubtitleTrack.SOURCE)),
 }
 
 /** 一個字幕檔裡放的內容。 */
@@ -21,7 +27,7 @@ enum class SubtitleKind(val label: String) {
 }
 
 /** 產生好的一個字幕檔（還沒寫到磁碟）。 */
-data class SrtFile(val kind: SubtitleKind, val fileName: String, val content: String)
+data class SrtFile(val kind: SubtitleKind, val fileName: String, val content: String, val label: String = kind.label)
 
 /** 產生 SubRip（.srt）字幕檔的內容。 */
 object SrtWriter {
@@ -42,23 +48,14 @@ object SrtWriter {
     private fun pad(v: Long, width: Int): String = v.toString().padStart(width, '0')
 
     /**
-     * 字幕檔的文字內容（UTF-8 字串，不含 BOM）。
+     * 字幕檔的文字內容（UTF-8 字串，不含 BOM）；[linesOf] 是一句字幕由上到下的每一行。
      * 沒有文字的字幕會略過，序號一律從 1 重新連續編號。
      */
-    fun render(cues: List<SubtitleCue>, kind: SubtitleKind): String {
+    fun render(cues: List<SubtitleCue>, linesOf: (SubtitleCue) -> List<String>): String {
         val sb = StringBuilder(cues.size * 64)
         var number = 0
         for (cue in cues) {
-            val text = when (kind) {
-                SubtitleKind.ZH -> oneBlock(cue.display)
-                SubtitleKind.SOURCE -> oneBlock(cue.source)
-                SubtitleKind.BILINGUAL -> {
-                    val zh = oneBlock(cue.translation)
-                    val src = oneBlock(cue.source)
-                    // 原文本來就是中文、或沒有譯文時，不要同一句印兩次
-                    if (zh.isEmpty() || zh == src) src else zh + EOL + src
-                }
-            }
+            val text = linesOf(cue).filter { it.isNotEmpty() }.joinToString(EOL)
             if (text.isEmpty()) continue
             number++
             val start = maxOf(0L, cue.startMs)
@@ -71,8 +68,18 @@ object SrtWriter {
     }
 
     /** 字幕文字裡不能有空行（空行是字幕之間的分隔）。 */
-    private fun oneBlock(text: String): String =
+    internal fun oneBlock(text: String): String =
         text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(EOL)
+
+    fun render(cues: List<SubtitleCue>, kind: SubtitleKind): String {
+        val tracks = when (kind) {
+            SubtitleKind.ZH -> listOf(SubtitleTrack.CURRENT)
+            SubtitleKind.SOURCE -> listOf(SubtitleTrack.SOURCE)
+            SubtitleKind.BILINGUAL -> listOf(SubtitleTrack.CURRENT, SubtitleTrack.SOURCE)
+        }
+        val composer = SubtitleComposer(cues)
+        return render(cues) { composer.lines(tracks, it) }
+    }
 
     /**
      * 依輸出方式產生要存的字幕檔。
@@ -80,9 +87,7 @@ object SrtWriter {
      * @param sourceLangCode 原文的語言代碼（Lang.code），兩個檔的模式用來命名原文字幕檔
      */
     fun files(baseName: String, cues: List<SubtitleCue>, mode: SrtMode, sourceLangCode: String = "ja"): List<SrtFile> =
-        SubtitlePaths.fileNames(baseName, mode, sourceLangCode).map { (kind, name) ->
-            SrtFile(kind, name, render(cues, kind))
-        }
+        SubtitleComposer(cues).files(baseName, mode.layout, replace = true, sourceLangCode) { if (it.source) "原文" else "中文" }
 }
 
 /**
@@ -109,6 +114,7 @@ object SubtitlePaths {
 
     /** 檔名（含副檔名）最長 255 位元組；留位置給最長的字尾 `.zh-TW.srt`。 */
     private const val MAX_BASE_BYTES = 240
+    private const val MAX_NAME_BYTES = 255
 
     /**
      * 影片檔名去掉副檔名，並換掉檔名不能用的字元。
@@ -120,18 +126,24 @@ object SubtitlePaths {
         return sanitize(stem)
     }
 
-    internal fun sanitize(name: String): String {
+    /** [baseName] 加上字尾（含副檔名）；太長時截短前面。 */
+    internal fun withSuffix(baseName: String, suffix: String): String {
+        val room = MAX_NAME_BYTES - suffix.toByteArray(Charsets.UTF_8).size
+        return (if (baseName.toByteArray(Charsets.UTF_8).size > room) sanitize(baseName, room.coerceAtLeast(16)) else baseName) + suffix
+    }
+
+    internal fun sanitize(name: String, maxBytes: Int = MAX_BASE_BYTES): String {
         var s = ILLEGAL.replace(name, "_").trim().trimEnd('.').trim()
         if (s.isEmpty()) return "字幕"
         // 太長的檔名從後面截短（以 UTF-8 位元組計，不切斷一個字）
-        if (s.toByteArray(Charsets.UTF_8).size > MAX_BASE_BYTES) {
+        if (s.toByteArray(Charsets.UTF_8).size > maxBytes) {
             val sb = StringBuilder()
             var bytes = 0
             var i = 0
             while (i < s.length) {
                 val cp = s.codePointAt(i)
                 val size = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
-                if (bytes + size > MAX_BASE_BYTES) break
+                if (bytes + size > maxBytes) break
                 sb.appendCodePoint(cp)
                 bytes += size
                 i += Character.charCount(cp)
@@ -140,21 +152,6 @@ object SubtitlePaths {
         }
         return s
     }
-
-    /**
-     * 各種輸出方式的檔名：
-     * - 只有中文、中日對照：`<影片檔名>.srt`（播放器會自動載入）
-     * - 兩個檔：`<影片檔名>.zh-TW.srt` 與 `<影片檔名>.<原文語言>.srt`
-     */
-    fun fileNames(baseName: String, mode: SrtMode, sourceLangCode: String = "ja"): List<Pair<SubtitleKind, String>> =
-        when (mode) {
-            SrtMode.ZH_ONLY -> listOf(SubtitleKind.ZH to "$baseName.srt")
-            SrtMode.BILINGUAL -> listOf(SubtitleKind.BILINGUAL to "$baseName.srt")
-            SrtMode.TWO_FILES -> listOf(
-                SubtitleKind.ZH to "$baseName.zh-TW.srt",
-                SubtitleKind.SOURCE to "$baseName.${sourceLangCode.ifBlank { "ja" }}.srt",
-            )
-        }
 
     /**
      * 「檔案」App（com.android.externalstorage.documents）的文件代號，
