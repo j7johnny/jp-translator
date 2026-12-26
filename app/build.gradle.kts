@@ -14,8 +14,8 @@ plugins {
 // 會把各個畫面畫成 PNG 放在 app/build/visual/。平常建置與 CI 不會用到這些相依套件。
 val visualCheck = providers.gradleProperty("visualCheck").isPresent
 
-// 測試版（-PbetaApp=true，整合測試分支的 CI 會加）：另一個獨立的 App（tw.jptranslator.beta，名稱「旅日翻譯 測試版」），
-// 和正式版可以同時裝在手機上；設定、模型各自分開。
+// 測試版（-PbetaApp=true，beta/ 分支的 CI 會加）：名稱加上「測試版」、換成綠色 β 圖示。
+// 和正式版是同一個 App（見下面的 applicationId），直接蓋過去，模型和設定都留著。
 val betaApp = providers.gradleProperty("betaApp").orNull == "true"
 
 // NPU（Snapdragon Hexagon）上的翻譯：Qualcomm GenieX（預編譯的 llama.cpp＋Hexagon 後端）。預設打包；
@@ -121,7 +121,9 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = if (betaApp) "tw.jptranslator.beta" else "tw.jptranslator"
+        // 1.9.2 起正式版改用原本測試版的套件名稱：Android 靠它認 App，沿用才能保留手機上已經下載好的模型。
+        // 不要改回 tw.jptranslator（1.9.1 以前的正式版），改了就會變成另一個 App，模型全部要重新下載。
+        applicationId = "tw.jptranslator.beta"
         // 桌面、快速設定面板上的名稱（測試版加上「測試版」，才分得出來）
         manifestPlaceholders["appLabel"] = if (betaApp) "旅日翻譯 測試版" else "@string/app_name"
         manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher"
@@ -131,8 +133,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 39
-        versionName = "1.9.1"
+        versionCode = 40
+        versionName = "1.9.2"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 

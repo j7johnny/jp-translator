@@ -154,8 +154,8 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 
 ### 測試版
 
-加上 `-PbetaApp=true` 會建置成另一個獨立的 App（`tw.jptranslator.beta`，「旅日翻譯 測試版」），可以和正式版同時裝，設定、模型各自分開。
-1.8.0、1.9.0 都是先用測試版在手機上試過才合併的；要再做測試版時，見 `.github/workflows/android.yml` 開頭的說明。
+從 1.9.2 起，原本的測試版 App（`tw.jptranslator.beta`）就是正式版，正式版和測試版是同一個 App：測試版（`-PbetaApp=true`，名稱加上「測試版」、綠色 β 圖示）直接蓋過去，模型和設定都留著。
+1.9.1 以前的正式版（`tw.jptranslator`）是另一個 App，不會再更新。要做測試版時，見 `.github/workflows/android.yml` 開頭的說明。
 
 ### 建議組合與在哪裡算（CPU／NPU）🆕
 
@@ -303,7 +303,7 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 ## 安裝
 
 ### 下載 APK
-到 [Releases](https://github.com/j7johnny/jp-translator/releases/latest) 下載 `jp-translator-v*.apk`，傳到手機安裝（需要允許「安裝未知來源的應用程式」）。之後的版本用同一把金鑰簽章，可以直接覆蓋安裝、保留模型與設定。
+到 [Releases](https://github.com/j7johnny/jp-translator/releases/latest) 下載 `jp-translator-v*.apk`，傳到手機安裝（需要允許「安裝未知來源的應用程式」）。之後的版本用同一把金鑰簽章，可以直接覆蓋安裝、保留模型與設定。（1.9.2 起沿用原本測試版的套件名稱，可以蓋過任何測試版；1.9.1 以前的正式版是另一個 App，要另外移除。）
 
 ### 自己編譯
 需要 JDK 17 以上、Android SDK（platform 36、build-tools 36）、NDK 28.2.13676358、CMake 3.31.6。
