@@ -222,7 +222,7 @@ class StandInTest {
         assertEquals(TranslationService.Pick(gal, false), TranslationService.decideLocal(gal, emptyList(), emptyList(), true, false) { true })
         // 放不下兩個：背景載入會把頂替的卸掉，不如直接等
         assertEquals(TranslationService.Pick(gal, false), TranslationService.decideLocal(gal, listOf(hy), emptyList(), true, false) { false })
-        // 影片轉字幕（或關掉了背景載入、用 GPU）：等最適合的
+        // 關掉了背景載入、用 GPU：等最適合的
         assertEquals(TranslationService.Pick(gemma, false), TranslationService.decideLocal(gemma, listOf(hy), emptyList(), true, true) { true })
     }
 
@@ -234,10 +234,6 @@ class StandInTest {
         assertEquals(gemma, conv.spec)
         assertTrue(conv.standIn)
         assertFalse(conv.prefetchBest)
-        // 反過來：對話正在用 Hy-MT3，影片轉字幕要 Gemma、放不下：影片也先借 Hy-MT3（等前景閒下來才換）
-        val video = TranslationService.decideLocal(gemma, ready = listOf(hy), busy = listOf(hy), fitsWithBusy = false, waitForBest = true) { false }
-        assertEquals(hy, video.spec)
-        assertFalse(video.prefetchBest)
         // 正在用的那個不會這個方向（GalTransl 只會日翻中）：有別的就借別的，沒有只好載入
         assertEquals(plamo, TranslationService.decideLocal(hy, ready = listOf(plamo), busy = listOf(gal), fitsWithBusy = false, waitForBest = false) { false }.spec)
         assertEquals(TranslationService.Pick(hy, false), TranslationService.decideLocal(hy, ready = emptyList(), busy = listOf(gal), fitsWithBusy = false, waitForBest = false) { false })

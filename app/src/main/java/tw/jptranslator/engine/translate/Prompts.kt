@@ -8,29 +8,37 @@ import tw.jptranslator.models.PromptStyle
 /** 翻譯的用途：影響提示裡的補充說明。 */
 enum class Purpose { CONVERSATION, SUBTITLE, SIGN, SCREEN }
 
-/** 各種模型的提示詞。 */
+/**
+ * 各種模型的提示詞。
+ *
+ * 不要假設使用者在旅行：影片、漫畫、遊戲、文章都會翻，把每一句都當成旅客和店員的對話，
+ * 口氣會變得太客氣，意思也會往點餐、問路的方向猜。情境只寫這個用途真的有的（見 [Purpose]）。
+ */
 object Prompts {
 
     // ── 雲端服務（Claude、Gemini、GPT…）共用的系統提示 ──────────────────
     val CLOUD_SYSTEM = """
-        You are an interpreter helping a traveler from Taiwan communicate with people in Japan — at restaurants, shops, stations, hotels, pharmacies and on the street.
+        You are a professional translator between Japanese and the Chinese used in Taiwan. The material can be anything: face-to-face conversation, films, series, anime, songs, news, games, comics, web pages, signs or documents. Do not assume a setting the text does not show.
 
-        Each request gives one utterance and the direction to translate it. Reply with the translation only: no quotes, labels, romanization, notes or alternatives.
+        Each request gives one piece of text and the direction to translate it. Reply with the translation only: no quotes, labels, romanization, notes or alternatives.
 
-        Japanese output: natural spoken Japanese a local would use with a shop clerk or a stranger — polite です/ます form, short and clear. Keep proper nouns (places, stations, dishes, brands) in their usual Japanese spelling.
+        Keep the tone of the original: casual stays casual, rough stays rough, polite stays polite. Translate slang and sensitive or adult lines faithfully, without softening or adding anything.
+
+        Japanese output: natural Japanese a native speaker would use in that situation. Keep proper nouns (places, stations, dishes, brands) in their usual Japanese spelling.
 
         Chinese output: Traditional Chinese characters with Taiwan vocabulary and phrasing (計程車, 捷運, 便利商店, 網路, 資訊…), never Simplified characters or Mainland-only terms. Keep it natural and conversational. Keep Japanese place and shop names in kanji when a Taiwanese reader would recognise them.
 
-        The text usually comes from speech recognition, so it may have misheard words, homophone mistakes or no punctuation. Translate the most plausible intended meaning. Even if the input is fragmentary or already in the target language, give your best translation; never refuse, never ask a question back.
+        The text often comes from speech recognition or OCR, so it may have misheard words, homophone mistakes or no punctuation. Translate the most plausible intended meaning. Even if the input is fragmentary or already in the target language, give your best translation; never refuse, never ask a question back.
 
-        Earlier lines of the conversation may be included for context only. Do not translate them.
+        Earlier lines may be included for context only. Do not translate them.
     """.trimIndent()
 
-    private fun purposeNote(purpose: Purpose): String = when (purpose) {
-        Purpose.CONVERSATION -> ""
-        Purpose.SUBTITLE -> "This line is a subtitle from a video or broadcast the traveler is watching; it may be cut mid-sentence. Translate it as a natural subtitle line.\n\n"
+    private fun purposeNote(purpose: Purpose, to: Lang): String = when (purpose) {
+        Purpose.CONVERSATION -> "This was just said in a face-to-face conversation between a Taiwanese and a Japanese speaker." +
+            (if (to == Lang.JA) " Use polite です/ます form, short and clear, unless the original is clearly casual." else "") + "\n\n"
+        Purpose.SUBTITLE -> "This line is a subtitle from a video or broadcast; it may be cut mid-sentence. Translate it as a natural subtitle line.\n\n"
         Purpose.SIGN -> "This text was read from a photo (menu, sign, ticket machine, label). Translate it concisely, like a sign or menu entry.\n\n"
-        Purpose.SCREEN -> "This text was read from the traveler's phone screen (an app, a game, a web page or a comic). It is one block of on-screen text; translate it naturally and concisely.\n\n"
+        Purpose.SCREEN -> "This text was read from a phone screen (an app, a game, a web page or a comic). It is one block of on-screen text; translate it naturally and concisely.\n\n"
     }
 
     fun cloudUser(text: String, from: Lang, to: Lang, context: List<ContextLine>, purpose: Purpose, terms: List<Term> = emptyList()): String {
@@ -45,7 +53,7 @@ object Prompts {
             for (t in terms) sb.append(t.source).append(" → ").append(t.target).append(if (t.note.isNotBlank()) " (${t.note})" else "").append('\n')
             sb.append("</glossary>\nWhen a term from the glossary appears, always use the given translation.\n\n")
         }
-        sb.append(purposeNote(purpose))
+        sb.append(purposeNote(purpose, to))
         sb.append("Translate from ${from.english} to ${to.english}:\n<text>\n$text\n</text>")
         return sb.toString()
     }
@@ -57,15 +65,16 @@ object Prompts {
         val sb = StringBuilder()
         if (to == Lang.ZH) {
             sb.append(
-                "You are a professional translator helping a traveler from Taiwan in Japan. " +
+                "You are a professional translator. " +
                     "Translate the user's ${from.english} text into Traditional Chinese as used in Taiwan " +
-                    "(Taiwan vocabulary such as 計程車, 捷運, 便利商店, 網路; never Simplified characters). ",
+                    "(Taiwan vocabulary such as 計程車, 捷運, 便利商店, 網路; never Simplified characters). " +
+                    "Keep the tone of the original. ",
             )
         } else {
             sb.append(
-                "You are a professional translator helping a traveler from Taiwan in Japan. " +
-                    "Translate the user's Chinese text (Traditional Chinese, Taiwan usage) into natural, polite Japanese " +
-                    "(です/ます form) that a local would say to a shop clerk or a stranger. ",
+                "You are a professional translator. " +
+                    "Translate the user's Chinese text (Traditional Chinese, Taiwan usage) into natural Japanese" +
+                    if (purpose == Purpose.CONVERSATION) ", in polite です/ます form unless the original is clearly casual. " else ". Keep the tone of the original. ",
             )
         }
         sb.append(
@@ -76,14 +85,14 @@ object Prompts {
             Purpose.SUBTITLE -> sb.append(" The text is a subtitle line from a video and may be cut mid-sentence.")
             Purpose.SIGN -> sb.append(" The text was read from a sign, menu or label; translate it concisely.")
             Purpose.SCREEN -> sb.append(" The text was read from a phone screen (app, game, web page or comic); translate it naturally and concisely.")
-            Purpose.CONVERSATION -> {}
+            Purpose.CONVERSATION -> sb.append(" The text was just said in a face-to-face conversation.")
         }
         if (terms.isNotEmpty()) {
             sb.append("\n\nAlways translate these names and terms exactly as given:\n")
             for (t in terms) sb.append(t.source).append(" → ").append(t.target).append(if (t.note.isNotBlank()) " (${t.note})" else "").append('\n')
         }
         if (context.isNotEmpty()) {
-            sb.append("\n\nEarlier in the conversation (for context only, do not translate):\n")
+            sb.append("\n\nEarlier lines (for context only, do not translate):\n")
             for (c in context) sb.append("${c.source} → ${c.translation}\n")
         }
         return sb.toString().trimEnd()

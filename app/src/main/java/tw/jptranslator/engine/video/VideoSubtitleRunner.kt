@@ -17,6 +17,8 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.AppGraph
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.llm.NpuPlan
+import tw.jptranslator.engine.translate.LlmChoice
 import tw.jptranslator.engine.translate.Purpose
 import tw.jptranslator.engine.audio.FireRedVad
 import tw.jptranslator.engine.translate.Translation
@@ -174,15 +176,18 @@ class VideoSubtitleRunner(
             store.update(id) { it.copy(displayName = name) }
         }
 
-        val model = resolveModel(initial.options)
         var checkpoint = withContext(Dispatchers.IO) { store.loadRecognition(id) }
-        val translator = JobTranslator(id)
+        val choice = initial.options.llmModelId?.let { LlmChoice(it, initial.options.llmDevice) }
+        if (lang != Lang.ZH) makeRoom(choice)
+        val translator = JobTranslator(id, choice)
         val lane = TranslateLane(
             id, store, withContext(Dispatchers.IO) { store.loadTranslations(id) }, translator, alive,
             pace = { pace(id, Work.TRANSLATE, it) },
         )
         lane.show(CueBuilder.build(checkpoint.segments))
         if (!checkpoint.complete) {
+            // 已經辨識完的（換模型重翻）用不到語音模型，刪掉了也沒關係
+            val model = resolveModel(initial.options)
             // 辨識要花很久，先確認翻譯能用，免得辨識完才發現沒有翻譯模型
             val together = lang != Lang.ZH && checkTranslator(translator)
             if (lang != Lang.ZH) store.update(id) { it.copy(translatingTogether = together) }
@@ -232,27 +237,37 @@ class VideoSubtitleRunner(
     }
 
     /**
+     * 開始前先確認指定的翻譯模型還在（沒有就丟出說明，不要等連續失敗十句）；
+     * 很大的模型要整個放進記憶體，把剛才用的其他模型先卸掉。
+     */
+    private suspend fun makeRoom(choice: LlmChoice?) {
+        val spec = if (choice != null) graph.translator.chosen(choice, Lang.JA) else graph.translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
+        val file = spec?.let(graph.models::primaryFile) ?: return
+        if (NpuPlan.isBig(file.length())) graph.llm.keepOnly(file)
+    }
+
+    /**
      * 先翻一句試試（順便把模型載好）。
      * @return 翻譯是不是不佔 CPU（在 NPU 或雲端），可以和辨識同時進行
      */
     private suspend fun checkTranslator(translator: JobTranslator): Boolean =
         try {
-            val t = graph.translator.translate("こんにちは", Lang.JA, Lang.ZH, emptyList(), Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false)
-            translator.offCpu(t)
+            translator.offCpu(translator.one("こんにちは", Lang.JA, emptyList()))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             throw VideoJobException("翻譯還不能用：${e.message ?: "翻譯失敗"}")
         }
 
-    private inner class JobTranslator(private val id: String) : CueTranslator {
+    /** [choice]：這個工作指定的翻譯模型；null 是照設定。 */
+    private inner class JobTranslator(private val id: String, private val choice: LlmChoice?) : CueTranslator {
         private var shown: String? = null
 
         override suspend fun lines(texts: List<String>, context: List<ContextLine>) =
-            graph.translator.translateLines(texts, context, UseCase.VIDEO_SUBTITLE)
+            graph.translator.translateLines(texts, context, UseCase.VIDEO_SUBTITLE, choice)
 
         override suspend fun one(text: String, from: Lang, context: List<ContextLine>) =
-            graph.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false)
+            graph.translator.translate(text, from, Lang.ZH, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false, choice = choice)
 
         override fun offCpu(t: Translation): Boolean {
             val off = !t.local || graph.translator.lastOnNpu

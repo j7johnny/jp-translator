@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 import tw.jptranslator.App
 import tw.jptranslator.R
 import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.video.SavedSubtitle
 import tw.jptranslator.engine.video.SrtMode
 import tw.jptranslator.engine.video.SubtitleExporter
@@ -679,6 +680,43 @@ class VideoSubtitleService : LifecycleService() {
             if (wasPaused) requeuePaused()
             start(context.applicationContext)
             return true
+        }
+
+        /**
+         * 換一個翻譯模型重翻，語音不用重新辨識（見 [VideoJobStore.retranslate]）。工作要先停下來。
+         * 全部重翻時，做好之前原本的字幕檔照樣可以用。要在 App 畫面開著時呼叫。
+         */
+        fun retranslate(context: Context, jobId: String, llmModelId: String?, llmDevice: LlmDevice?, all: Boolean) {
+            val app = context.applicationContext
+            val work = VideoSubtitleBus.activeWork[jobId]
+            App.graph.scope.launch(Dispatchers.IO) {
+                // 剛按暫停：等它真的停下來，免得還在寫舊的譯文
+                work?.join()
+                val ok = runCatching { store.retranslate(jobId, llmModelId, llmDevice, all) }
+                    .onFailure { Log.w(TAG, "不能重翻", it) }.getOrNull() != null
+                withContext(Dispatchers.Main) {
+                    if (ok) start(app) else Toast.makeText(app, "現在不能換模型，請先暫停再試", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        /** 換回以前翻的那一份；整部翻完的馬上重新存成字幕檔，沒翻完的停在「已暫停」。 */
+        fun useVersion(context: Context, jobId: String, versionId: Int) {
+            val app = context.applicationContext
+            val work = VideoSubtitleBus.activeWork[jobId]
+            App.graph.scope.launch(Dispatchers.IO) {
+                work?.join()
+                val job = runCatching { store.useVersion(jobId, versionId) }.onFailure { Log.w(TAG, "不能換回", it) }.getOrNull()
+                if (job?.phase == VideoJobPhase.DONE) runCatching { reexport(app, jobId) }.onFailure { Log.w(TAG, "重新匯出失敗", it) }
+                withContext(Dispatchers.Main) {
+                    val message = when (job?.phase) {
+                        null -> "現在不能換，請先暫停再試"
+                        VideoJobPhase.DONE -> "已換回「${job.translatorName}」，字幕檔也更新了"
+                        else -> "已換回「${job.translatorName}」，還沒翻完，按「繼續」接著翻"
+                    }
+                    Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         /**

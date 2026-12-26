@@ -294,6 +294,8 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
     }
 
     val hasContent = job.recognizedCount > 0
+    var retranslate by remember { mutableStateOf(false) }
+    if (retranslate) RetranslateSheet(job) { retranslate = false }
     Column(
         Modifier.fillMaxWidth().paper()
             .clickable(enabled = hasContent, onClickLabel = "看全部內容", role = Role.Button, onClick = onOpen)
@@ -335,7 +337,8 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
         } else if (job.phase == VideoJobPhase.PAUSED) {
             ProgressLine(job.overallProgress)
             Text(
-                "已辨識 ${job.recognizedCount} 句、翻好 ${job.translatedCues} 句，按「繼續」從這裡接著做" + heatSummary(job),
+                "已辨識 ${job.recognizedCount} 句、翻好 ${job.translatedCues} 句，按「繼續」從這裡接著做" +
+                    (translatorText(job)?.let { "\n$it" } ?: "") + heatSummary(job),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -345,6 +348,7 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
             Text(
                 buildString {
                     append("${job.totalCues} 句・花了 ${duration(job.elapsedMs)}")
+                    job.translatorName?.let { append("・$it") }
                     if (job.failedCues > 0) append("・${job.failedCues} 句沒翻成功（保留原文）")
                     append(heatSummary(job))
                     if (where.isNotEmpty()) append("\n存在：${where.joinToString("、")}")
@@ -402,6 +406,7 @@ private fun JobCard(job: VideoJob, onOpen: () -> Unit) {
                         OutlinedButton(onClick = { VideoSubtitleService.resume(context, job.id) }) { Text(resumeLabel(job)) }
                     }
                     if (hasContent) OutlinedButton(onClick = onOpen) { Text("看全部內容") }
+                    if (job.canRetranslate) OutlinedButton(onClick = { retranslate = true }) { Text("換模型重翻") }
                     TextButton(onClick = { VideoSubtitleService.remove(context, job.id) }) { Text("移除") }
                 }
             }

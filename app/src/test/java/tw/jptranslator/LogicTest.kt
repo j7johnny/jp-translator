@@ -43,6 +43,23 @@ class LogicTest {
         assertEquals("謝謝，我想要這個。", openCC.s2twp("謝謝，我想要這個。"))
     }
 
+    /** 字典是給電腦文件用的：日常用語不能被換成電腦用語，也不能把兩個詞的頭尾湊成一個詞。 */
+    @Test
+    fun everydayWordsAreNotTurnedIntoComputerTerms() {
+        val same = """你喜歡這種類型吧 他是我的結婚對象 有個好消息 我支持你 電車正常運行 請冷藏保存 無添加 其實時間不多了 引導入座
+            請勿觸摸 售票窗口在哪裡 請給我菜單 高級餐廳 低級笑話 掛斷電話 請站在線內 座位圖 室內置物櫃 安全角度 觀光標誌 地圖標示
+            我的士兵 避免提到 明顯存在 刷新紀錄 你默認了 把門打開 呼出一口氣 眼淚溢出來 血液循環 這個社區很安靜 請填寫文件 貼壁紙
+            檢查項目 世界面臨危機 多數組織 歐拉歐拉歐拉 包羅萬象 對比特別強 文字段落 收集成冊 國內存款 貴重裝備 推進制度 直接口頭說
+            相信道理 數字節目 在草原上奔馳 發表聲明 消防設備 手續程序 去查看一下 局部麻醉 拋出去 增加載客 漫畫腳本""".split(Regex("\\s+"))
+        for (s in same) assertEquals(s, TaiwanTerms.toTaiwan(openCC.s2twp(s)))
+        // 該換的照樣換
+        val change = mapOf(
+            "软件" to "軟體", "视频" to "影片", "面向对象" to "物件導向", "比特币" to "比特幣", "集成电路" to "積體電路",
+            "应用程序" to "應用程式", "短信" to "簡訊", "打印机" to "印表機", "屏幕" to "螢幕", "奔驰车" to "賓士車", "艾滋病" to "愛滋病",
+        )
+        for ((a, b) in change) assertEquals(b, TaiwanTerms.toTaiwan(openCC.s2twp(a)))
+    }
+
     @Test
     fun cleanStripsThinkingLabelsAndQuotes() {
         assertEquals("你好", Prompts.clean("<think>\n\n</think>\n\n譯文：你好"))

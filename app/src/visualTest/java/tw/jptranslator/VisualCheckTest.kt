@@ -442,7 +442,17 @@ class VisualCheckTest(private val dark: Boolean) {
 
     /** 看全部內容：翻好的和等著翻的。 */
     @Test
-    fun videoTranscript() {
+    fun videoTranscript() = transcript(0)
+
+    /** 換模型重翻：選模型的面板。 */
+    @Test
+    fun videoRetranslate() = transcript(1)
+
+    /** 重翻之後和舊的對照。 */
+    @Test
+    fun videoCompare() = transcript(2)
+
+    private fun transcript(step: Int) {
         val store = VideoSubtitleBus.store
         val job = oneVideo(VideoJobPhase.RECOGNIZING)
         store.add(job)
@@ -456,9 +466,27 @@ class VisualCheckTest(private val dark: Boolean) {
             if (i < 27) store.appendTranslation("v", tw.jptranslator.engine.video.TranslatedLine(i + 1, ja, zh))
         }
         try {
-            shot("3-video-transcript", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
+            if (step == 0) {
+                shot("3-video-transcript", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
+                    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+                        VideoTranscriptPage(job) {}
+                    }
+                }
+                return
+            }
+            fakeModels("hy-mt3-1.8b", "hy-mt3-7b", "galtransl-v4-4b", "sakura-14b-v2", "sensevoice", "haas-ja-v1.5")
+            store.add(job)
+            store.update("v") { it.copy(phase = VideoJobPhase.PAUSED, recognizedCount = 30, totalCues = 30, translatedCues = 27, translatorName = "Hy-MT3 7B・CPU") }
+            if (step == 1) return shot("3-video-retranslate") { tw.jptranslator.ui.subtitles.RetranslateContent(store.get("v")!!) {} }
+            val again = store.retranslate("v", "galtransl-v4-4b", null, all = true)!!
+            repeat(20) { i ->
+                val (ja, zh) = lines[i % lines.size]
+                store.appendTranslation("v", tw.jptranslator.engine.video.TranslatedLine(i + 1, ja, if (i % 3 == 0) zh else "$zh（新）"))
+            }
+            store.update("v") { it.copy(phase = VideoJobPhase.PAUSED, translatedCues = 20, translatorName = "GalTransl v4 4B・NPU") }
+            shot("3-video-compare", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
                 androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
-                    VideoTranscriptPage(job) {}
+                    VideoTranscriptPage(store.get("v")!!, compareWith = again.versions.single().id) {}
                 }
             }
         } finally {

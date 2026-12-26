@@ -424,6 +424,12 @@ class LocalLlm(
         while (sessions.isNotEmpty()) freeSession(sessions.keys.first())
     }
 
+    /** 除了 [file] 以外的都卸載（要載很大的模型之前，先把記憶體讓出來）。 */
+    suspend fun keepOnly(file: File) = control {
+        cancelledPending += pending.keys.filterNot { it.startsWith("${file.path}|") }
+        sessions.keys.filterNot { it.startsWith("${file.path}|") }.forEach(::freeSession)
+    }
+
     /** 卸載某個模型檔（刪除模型時）；正在背景載入的，載好了也不要。 */
     suspend fun unload(file: File) = control {
         cancelledPending += pending.keys.filter { it.startsWith("${file.path}|") }

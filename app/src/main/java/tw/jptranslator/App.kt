@@ -253,9 +253,9 @@ class AppGraph(val app: Application) {
     val translationStore = TranslationStore(File(app.filesDir, "translations.jsonl"))
     val translator = TranslationService(
         app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() },
-        deviceFor = { u, spec, file ->
+        deviceFor = { u, spec, file, choice ->
             // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
-            llmDevice(u, spec).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
+            llmDevice(u, spec, if (choice != null) settings.current.withDevice(u, choice.device) else settings.current).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
         },
         store = translationStore,
         busyWithVideo = VideoSubtitleBus::busyMessage,

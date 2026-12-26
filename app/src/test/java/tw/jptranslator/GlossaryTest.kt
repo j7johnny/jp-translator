@@ -125,4 +125,18 @@ class GlossaryTest {
         assertFalse(Prompts.takesGlossary(PromptStyle.PLAMO))
         assertTrue(Prompts.takesGlossary(PromptStyle.HY_MT))
     }
+
+    /** 影片、漫畫、遊戲都會翻：提示裡不能假設使用者在旅行，禮貌的口氣只有面對面對話才要求。 */
+    @Test
+    fun promptsDoNotAssumeTravel() {
+        val all = Purpose.entries.flatMap { p ->
+            Lang.entries.flatMap { to ->
+                listOf(Prompts.localChatSystem(to.other, to, emptyList(), p), Prompts.cloudUser("あ", to.other, to, emptyList(), p))
+            }
+        } + Prompts.CLOUD_SYSTEM
+        for (s in all) assertFalse(s, Regex("travel|tourist|shop clerk", RegexOption.IGNORE_CASE).containsMatchIn(s))
+        fun toJa(p: Purpose) = Prompts.localChatSystem(Lang.ZH, Lang.JA, emptyList(), p)
+        assertTrue("です/ます" in toJa(Purpose.CONVERSATION))
+        assertFalse("です/ます" in toJa(Purpose.SCREEN))
+    }
 }

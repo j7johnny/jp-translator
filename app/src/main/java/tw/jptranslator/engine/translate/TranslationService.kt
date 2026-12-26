@@ -46,6 +46,9 @@ data class Translation(
     val local: Boolean,
 )
 
+/** 這一次指定要用的本地翻譯模型（例如影片換一個模型重翻），不管設定裡選的。[device]：在哪裡算，null 是照建議。 */
+data class LlmChoice(val modelId: String, val device: LlmDevice? = null)
+
 /**
  * 決定這次要用本地模型還是雲端，並統一處理輸出：
  * 清掉多餘的說明、中文一律轉成台灣正體字與用語。
@@ -61,7 +64,7 @@ class TranslationService(
     /** 名詞表：開著的名詞表裡的詞（角色名、地名的固定翻法）。 */
     private val glossary: () -> List<Term> = { emptyList() },
     /** 各種用法的翻譯模型（檔案）在哪裡算（CPU／NPU，見 AppGraph.llmDevice）。 */
-    private val deviceFor: (UseCase, ModelSpec, File) -> LlmDevice = { _, _, _ -> LlmDevice.CPU },
+    private val deviceFor: (UseCase, ModelSpec, File, LlmChoice?) -> LlmDevice = { _, _, _, _ -> LlmDevice.CPU },
     /** 實驗：翻過的句子存在手機裡（[Settings.rememberTranslations] 開著才用）。 */
     val store: TranslationStore? = null,
     /** 影片轉字幕處理中時的說明（這段時間只翻影片的字幕，見 VideoSubtitleBus.running）；平常是 null。 */
@@ -88,9 +91,21 @@ class TranslationService(
         chooser.choose(useCase, ModelSlot.LLM) { from == null || canTranslateFrom(it, from) }.spec
 
     /** [spec] 用在 [useCase] 時的模型（同一個模型在不同用法可能一個跑 NPU、一個跑 CPU，各自算一份）。 */
-    fun llmModel(spec: ModelSpec, useCase: UseCase): LlmModel {
+    fun llmModel(spec: ModelSpec, useCase: UseCase, choice: LlmChoice? = null): LlmModel {
         val file = models.primaryFile(spec)
-        return LlmModel(file, spec.name, deviceFor(useCase, spec, file))
+        return LlmModel(file, spec.name, deviceFor(useCase, spec, file, choice))
+    }
+
+    /** 可以把 [from] 翻成另一種語言的已下載模型。 */
+    fun localModels(from: Lang): List<ModelSpec> = models.installedModels(ModelKind.LLM).filter { !it.retired && canTranslateFrom(it, from) }
+
+    /** [choice] 指定的模型；還沒下載、不會這個方向時丟出說明。 */
+    fun chosen(choice: LlmChoice, from: Lang): ModelSpec {
+        val spec = models.spec(choice.modelId)?.takeIf { it.kind == ModelKind.LLM }
+            ?: throw TranslateException("找不到指定的翻譯模型（${choice.modelId}），請換一個模型")
+        if (!models.isInstalled(spec)) throw TranslateException("指定的翻譯模型「${spec.shortName}」還沒下載或已經刪除，請先下載，或換一個模型")
+        if (!canTranslateFrom(spec, from)) throw TranslateException("「${spec.shortName}」不會翻${from.label}，請換一個模型")
+        return spec
     }
 
     /**
@@ -109,15 +124,18 @@ class TranslationService(
      * 這一句實際要用哪個本地模型。最適合的模型（[localModel]）還沒載入時：
      * 1. 載入它就得卸掉別的用法正在用的模型（例如背景的影片轉字幕、螢幕翻譯，記憶體放不下兩個）：
      *    不載入，先借用已經載入、也會這個方向的模型，免得兩邊輪流把對方卸掉、每一句都重新載入。
-     *    影片轉字幕也一樣（不然它和前景的翻譯會一直互相換模型）。
      * 2. 有另一個已經載入、也會這個方向的模型，而且兩個放得下：先用它翻（不用等），同時在背景載入最適合的，
-     *    載好之後的句子就換過去。影片轉字幕不趕時間，這種情況就等最適合的。
+     *    載好之後的句子就換過去。
      * 3. 都沒有：等最適合的載入（第一句會比較慢）。
+     *
+     * 影片轉字幕一律等自己的模型：處理時其他翻譯功能都停用，不會有人和它搶；
+     * 借用剛才那個模型的話，換了模型卻還是舊的在翻。
      */
-    private fun pickLocal(useCase: UseCase, from: Lang): Pick? {
+    private fun pickLocal(useCase: UseCase, from: Lang, choice: LlmChoice? = null): Pick? {
+        if (choice != null) return Pick(chosen(choice, from), standIn = false)
         val best = localModel(useCase, from) ?: return null
         val bestModel = llmModel(best, useCase)
-        if (llm.isReady(bestModel)) return Pick(best, false)
+        if (useCase == UseCase.VIDEO_SUBTITLE || llm.isReady(bestModel)) return Pick(best, false)
         // 同一個模型已經在另一個硬體上（例如對話的在 NPU、相機要 CPU 的）：先用那一份翻，同時在背景載入這個用法的
         if (settings.current.llmBackgroundLoad && llm.backgroundLoadSupported()) {
             val twin = LlmDevice.entries.map { bestModel.copy(device = it) }.firstOrNull { it != bestModel && llm.isReady(it) }
@@ -138,7 +156,7 @@ class TranslationService(
             ready = ready,
             busy = busy,
             fitsWithBusy = busy.isEmpty() || llm.fits(bestModel, busy.map { llmModel(it, useCase) }),
-            waitForBest = useCase == UseCase.VIDEO_SUBTITLE || !settings.current.llmBackgroundLoad || !llm.backgroundLoadSupported(),
+            waitForBest = !settings.current.llmBackgroundLoad || !llm.backgroundLoadSupported(),
             canKeepTogether = { llm.canKeepTogether(llmModel(it, useCase), bestModel) },
         )
         // 每一句都會走到這裡：已經在載入就不要再叫一次
@@ -210,6 +228,8 @@ class TranslationService(
         useCache: Boolean = purpose == Purpose.SIGN || purpose == Purpose.SCREEN,
         /** 提前翻譯（見 [canTranslateEarly]）：只用本地模型，失敗就算了，不重試也不改用雲端。 */
         early: EarlyTicket? = null,
+        /** 指定的本地模型：只用它，不看翻譯模式、也不改用雲端。 */
+        choice: LlmChoice? = null,
         onPartial: (String) -> Unit = {},
     ): Translation {
         val input = text.trim()
@@ -231,11 +251,11 @@ class TranslationService(
                 return Translation(e.text, "${e.engine}（記住的）", local = true).also { cache.put(key(input, from, to, useCase, terms), it) }
             }
         }
-        val pick = if (s.engineMode == EngineMode.CLOUD_ONLY) null else pickLocal(useCase, from)
+        val pick = if (choice == null && s.engineMode == EngineMode.CLOUD_ONLY) null else pickLocal(useCase, from, choice)
         val local = pick?.spec
         val canCloud = cloudAvailable()
         val localCan = local != null
-        val order: List<Boolean> = when (s.engineMode) {
+        val order: List<Boolean> = when (if (choice != null) EngineMode.LOCAL_ONLY else s.engineMode) {
             EngineMode.LOCAL_ONLY -> listOf(true)
             EngineMode.LOCAL_FIRST -> listOf(true, false)
             EngineMode.CLOUD_FIRST -> if (isOnline()) listOf(false, true) else listOf(true, false)
@@ -265,7 +285,7 @@ class TranslationService(
         for (useLocal in order) {
             try {
                 val result = if (useLocal) {
-                    translateLocal(local!!, pick?.on ?: llmModel(local, useCase), useCase, input, from, to, contextLines, purpose, terms, early, onPartial)
+                    translateLocal(local!!, pick?.on ?: llmModel(local, useCase, choice), useCase, input, from, to, contextLines, purpose, terms, early, choice, onPartial)
                 } else {
                     translateCloud(input, from, to, contextLines, purpose, terms, onPartial)
                 }
@@ -290,11 +310,11 @@ class TranslationService(
      * 好幾句日文字幕一起翻成中文，每句各有自己的譯文（時間才對得上）。
      * 回傳 null：現在用的模型沒有實測過這種寫法、會先用雲端，或這次的句數對不上——請改成一句一句翻。
      */
-    suspend fun translateLines(texts: List<String>, contextLines: List<ContextLine>, useCase: UseCase): List<Translation>? {
+    suspend fun translateLines(texts: List<String>, contextLines: List<ContextLine>, useCase: UseCase, choice: LlmChoice? = null): List<Translation>? {
         val s = settings.current
-        if (!s.engineMode.localFirst && (s.engineMode == EngineMode.CLOUD_ONLY || cloudAvailable())) return null
+        if (choice == null && !s.engineMode.localFirst && (s.engineMode == EngineMode.CLOUD_ONLY || cloudAvailable())) return null
         if (texts.size < 2 || texts.any { it.isBlank() }) return null
-        val pick = pickLocal(useCase, Lang.JA) ?: return null
+        val pick = pickLocal(useCase, Lang.JA, choice) ?: return null
         val spec = pick.spec
         // Hy-MT3 要編號才對得準；GalTransl、Sakura 本來就是一次好幾行、一行對一行訓練的
         val plain = spec.promptStyle == PromptStyle.GALTRANSL || spec.promptStyle == PromptStyle.SAKURA
@@ -304,7 +324,7 @@ class TranslationService(
         val ctx = contextLines.takeLast(3)
         val raw = try {
             llm.generate(
-                model = pick.on ?: llmModel(spec, useCase),
+                model = pick.on ?: llmModel(spec, useCase, choice),
                 sampling = spec.sampling,
                 maxTokens = (texts.sumOf { it.length } * 3 + texts.size * 12 + 48).coerceIn(64, 960),
                 stop = { if (plain) SubtitleBatch.overrunPlain(it, texts.size) else SubtitleBatch.overrun(it, texts.size) },
@@ -351,6 +371,7 @@ class TranslationService(
         purpose: Purpose,
         terms: List<Term>,
         early: EarlyTicket?,
+        choice: LlmChoice?,
         onPartial: (String) -> Unit,
     ): Translation {
         val ctx = contextLines.takeLast(3)
@@ -380,7 +401,7 @@ class TranslationService(
         } catch (e: Throwable) {
             // 在 NPU 上失敗、而這個用法是照建議的（自動），或 NPU 整個沒有回應：這一句馬上用 CPU 重翻，之後也都用 CPU
             // （提前翻的不重試：真的說完時會照平常的方式再翻一次）
-            val retry = llmModel(spec, useCase)
+            val retry = llmModel(spec, useCase, choice)
             if (early != null || model.device?.wantsNpu != true || retry.device != LlmDevice.CPU) throw e
             run(retry)
         }
@@ -455,7 +476,7 @@ class TranslationService(
         /**
          * [pickLocal] 的決定（純邏輯，方便測試）。[best] 是這個用法最適合、還沒載入的模型；
          * [ready]：已經載入、會這個方向的其他模型（照偏好排好）；[busy]：最近有人在用的已載入模型；
-         * [fitsWithBusy]：載入 [best] 時 [busy] 能不能全部留著；[waitForBest]：這個用法寧可等（影片轉字幕、關掉了背景載入、用 GPU）。
+         * [fitsWithBusy]：載入 [best] 時 [busy] 能不能全部留著；[waitForBest]：這個用法寧可等（關掉了背景載入、用 GPU）。
          */
         fun decideLocal(
             best: ModelSpec,
@@ -467,7 +488,6 @@ class TranslationService(
         ): Pick {
             if (!fitsWithBusy) {
                 // 載入最適合的就得卸掉別人正在用的：借用已經載入的（優先借正在用的那個），不載入也不卸載。
-                // 影片轉字幕也一樣，不然它和前景的翻譯會一直互相換模型
                 val borrow = ready.firstOrNull { it in busy } ?: ready.firstOrNull()
                 return if (borrow != null) Pick(borrow, standIn = true) else Pick(best, standIn = false)
             }

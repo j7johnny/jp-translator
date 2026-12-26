@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.translate.Translation
 import tw.jptranslator.engine.video.CueBuilder
 import tw.jptranslator.engine.video.CueTranslator
@@ -21,6 +22,7 @@ import tw.jptranslator.engine.video.HeatLevel
 import tw.jptranslator.engine.video.HeatReading
 import tw.jptranslator.engine.video.HeatRule
 import tw.jptranslator.engine.video.HeatState
+import tw.jptranslator.engine.video.RecognitionState
 import tw.jptranslator.engine.video.RecognizedSegment
 import tw.jptranslator.engine.video.SubtitleBatch
 import tw.jptranslator.engine.video.SubtitleCue
@@ -172,6 +174,106 @@ class VideoFlowTest {
         resumed.show(CueBuilder.build(segs))
         resumed.run(complete = true)
         assertTrue(again.groups.isEmpty() && again.singles.isEmpty())
+    }
+
+    // ── 換模型重翻 ───────────────────────────────────────────────
+
+    /** 一部辨識完、翻完（第 3 句失敗）的影片。 */
+    private fun finished(): Pair<File, VideoJobStore> {
+        val (dir, store) = tempStore()
+        (0..2).forEach { store.appendSegment("j", seg(it)) }
+        store.saveRecognitionState("j", RecognitionState(6000, complete = true))
+        val src = CueBuilder.build(store.loadRecognition("j").segments)
+        assertEquals(3, src.size)
+        src.forEachIndexed { i, c -> store.appendTranslation("j", TranslatedLine(c.index, c.source, if (i == 2) "" else "舊$i", ok = i != 2)) }
+        store.update("j") {
+            it.copy(
+                phase = VideoJobPhase.DONE, recognizedCount = 3, totalCues = 3, translatedCues = 3, failedCues = 1,
+                recognitionProgress = 1f, translationProgress = 1f, elapsedMs = 9000, translatorName = "舊模型・CPU",
+            )
+        }
+        return dir to store
+    }
+
+    @Test
+    fun retranslateKeepsRecognitionAndTheOldTranslation() = runBlocking {
+        val (dir, store) = finished()
+        val job = store.retranslate("j", "galtransl-v4-4b", null, all = true)!!
+        assertEquals(VideoJobPhase.QUEUED, job.phase)
+        assertEquals("galtransl-v4-4b", job.options.llmModelId)
+        assertEquals(0, job.translatedCues)
+        assertEquals(0L, job.elapsedMs)
+        assertTrue("辨識不用重來", store.loadRecognition("j").let { it.complete && it.segments.size == 3 })
+        assertTrue(store.loadTranslations("j").isEmpty())
+        val old = job.versions.single()
+        assertEquals("舊模型・CPU", old.name)
+        assertEquals(listOf(3, 1), listOf(old.lines, old.failed))
+        assertEquals("舊0", store.loadTranslations("j", old.id).values.first().translation)
+        assertNull("排隊中的不能再換", store.retranslate("j", "x", null, all = true))
+
+        // 用新的翻完，再換回舊的：兩份都還在，舊的整部翻完所以直接是完成
+        val fake = Fake()
+        val lane = TranslateLane("j", store, store.loadTranslations("j"), fake)
+        lane.show(CueBuilder.build(store.loadRecognition("j").segments))
+        lane.run(complete = true)
+        store.update("j") { it.copy(phase = VideoJobPhase.DONE, translatorName = "新模型・NPU", elapsedMs = 500) }
+        val back = store.useVersion("j", old.id)!!
+        assertEquals(VideoJobPhase.DONE, back.phase)
+        assertEquals("舊模型・CPU", back.translatorName)
+        assertNull(back.options.llmModelId)
+        assertEquals(listOf(3, 1), listOf(back.translatedCues, back.failedCues))
+        assertEquals(9000L, back.elapsedMs)
+        assertEquals("舊0", store.loadCues("j")!!.first().translation)
+        assertEquals(listOf("新模型・NPU"), back.versions.map { it.name })
+        assertEquals("galtransl-v4-4b", back.versions.single().llmModelId)
+        assertEquals(3, store.loadTranslations("j", back.versions.single().id).size)
+        // 重開 App 還在
+        store.flush()
+        assertEquals(back.versions, VideoJobStore(dir).get("j")!!.versions)
+    }
+
+    @Test
+    fun retranslateOnlyTheRestKeepsWhatIsDone() {
+        val (_, store) = finished()
+        store.update("j") { it.copy(phase = VideoJobPhase.PAUSED) }
+        val job = store.retranslate("j", "galtransl-v4-4b", LlmDevice.CPU, all = false)!!
+        assertTrue(job.versions.isEmpty())
+        assertEquals(LlmDevice.CPU, job.options.llmDevice)
+        assertEquals(9000L, job.elapsedMs)
+        assertEquals("舊1", store.loadTranslations("j").getValue(2).translation)
+    }
+
+    @Test
+    fun switchingBackToAnUnfinishedVersionStaysPaused() {
+        val (_, store) = finished()
+        val src = CueBuilder.build(store.loadRecognition("j").segments)
+        val old = store.retranslate("j", "a", null, all = true)!!.versions.single()
+        store.appendTranslation("j", TranslatedLine(1, src[0].source, "新0"))
+        store.update("j") { it.copy(phase = VideoJobPhase.PAUSED, translatorName = "新模型・CPU") }
+        val partial = store.useVersion("j", old.id)!!.versions.single()
+        val job = store.useVersion("j", partial.id)!!
+        assertEquals(VideoJobPhase.PAUSED, job.phase)
+        assertEquals(1, job.translatedCues)
+        assertTrue(job.canResume)
+    }
+
+    @Test
+    fun onlyAFewOldVersionsAreKept() {
+        val (dir, store) = finished()
+        val src = CueBuilder.build(store.loadRecognition("j").segments)
+        repeat(8) { n ->
+            store.retranslate("j", "m$n", null, all = true)!!
+            store.appendTranslation("j", TranslatedLine(1, src[0].source, "第$n"))
+            store.update("j") { it.copy(phase = VideoJobPhase.PAUSED) }
+        }
+        val kept = store.get("j")!!.versions
+        assertEquals(VideoJobStore.MAX_VERSIONS, kept.size)
+        assertEquals(kept.map { "translations-${it.id}.jsonl" }.toSet(), File(dir, "j").list()!!.filter { it.startsWith("translations-") }.toSet())
+        // 一句都沒翻就又換：不留空的
+        store.retranslate("j", "x", null, all = true)
+        store.update("j") { it.copy(phase = VideoJobPhase.PAUSED) }
+        val before = store.get("j")!!.versions
+        assertEquals(before, store.retranslate("j", "y", null, all = true)!!.versions)
     }
 
     /** 剛開始湊到 3 句就先翻，讓人早點看到譯文；之後照樣湊滿一組。 */

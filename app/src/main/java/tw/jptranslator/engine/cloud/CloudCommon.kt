@@ -63,20 +63,20 @@ object SignPhoto {
             "- box: the unit's bounding box in absolute pixel coordinates of this ${width}×${height} image (x1,y1 = top-left, x2,y2 = bottom-right)."
         }
         return """
-            A traveler from Taiwan took this photo in Japan (a menu, sign, ticket machine, product label, notice, timetable…). The image is ${width}×${height} pixels.
+            A reader from Taiwan took this photo and wants to know what the Japanese text says. It can be anything: a sign, menu, product label, manual, document, book, comic, screen… The image is ${width}×${height} pixels.
 
-            Find every piece of readable text that matters to the traveler and group it into natural units — one menu item with its price, one sign, one button label, one instruction sentence. Translate each unit into Traditional Chinese using Taiwan vocabulary.
+            Find every piece of readable text that matters to the reader and group it into natural units — one menu item with its price, one sign, one button label, one sentence or speech bubble. Translate each unit into Traditional Chinese using Taiwan vocabulary.
 
             For each unit give:
             - original: the text exactly as written.
-            - reading: hiragana reading when the original has kanji a Chinese reader may not know how to say in Japanese (useful for ordering); otherwise "".
+            - reading: hiragana reading when the original has kanji a Chinese reader may not know how to say in Japanese ; otherwise "".
             - translation: the Traditional Chinese (Taiwan) translation. If the text is already Chinese or a number only, copy it.
-            - note: a short helpful note in Traditional Chinese when useful — what a dish is (main ingredients, flavour), whether a price includes tax, what a button or sign means the traveler should do; otherwise "".
+            - note: a short helpful note in Traditional Chinese when useful — what a dish is (main ingredients, flavour), whether a price includes tax, what a button or sign asks for, what a term or cultural reference means; otherwise "".
             $boxRule
 
             Also give:
             - scene: one short Traditional Chinese line describing what the photo shows (e.g. 拉麵店的點餐機).
-            - summary: one or two Traditional Chinese sentences with the most useful takeaway for the traveler (e.g. 先在點餐機買餐券再入座；左上角的豚骨拉麵最受歡迎), or "".
+            - summary: one or two Traditional Chinese sentences with the most useful takeaway (e.g. 先在點餐機買餐券再入座；左上角的豚骨拉麵最受歡迎), or "".
 
             List units in natural reading order. Skip decorative or unreadable text. Return at most 60 units. If there is no readable text, return an empty list and say so in summary.
         """.trimIndent()

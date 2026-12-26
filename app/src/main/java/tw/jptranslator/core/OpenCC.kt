@@ -44,12 +44,12 @@ class OpenCC(private val open: (String) -> InputStream) {
             // 第 1 階段：簡 → 繁（詞組優先，其次單字）
             val s2t = loadDicts("STPhrases.txt", "STCharacters.txt")
             // 第 2 階段：台灣用語與台灣異體字
-            val tw = loadDicts("TWPhrases.txt", "TWVariantsPhrases.txt", "TWVariants.txt")
+            val tw = loadDicts("TWPhrases.txt", "TWVariantsPhrases.txt", "TWVariants.txt", skip = EVERYDAY)
             Chain(listOf(s2t, tw)).also { chain.set(it) }
         }.getOrNull()
     }
 
-    private fun loadDicts(vararg files: String): Dict {
+    private fun loadDicts(vararg files: String, skip: Set<String> = emptySet()): Dict {
         val map = HashMap<String, String>(65536)
         var maxLen = 1
         // 前面的檔案優先（詞組字典放在單字字典前面）
@@ -60,7 +60,7 @@ class OpenCC(private val open: (String) -> InputStream) {
                     val tab = line.indexOf('\t')
                     if (tab <= 0) continue
                     val key = line.substring(0, tab)
-                    if (map.containsKey(key)) continue
+                    if (key in skip || map.containsKey(key)) continue
                     // 一個字可能有多個候選，取第一個（最常用）
                     val values = line.substring(tab + 1)
                     val space = values.indexOf(' ')
@@ -96,5 +96,21 @@ class OpenCC(private val open: (String) -> InputStream) {
             }
         }
         return sb.toString()
+    }
+
+    companion object {
+        /**
+         * 不照字典換的詞。TWPhrases 是給電腦文件用的，拿來轉日常對話會改錯意思；它也不斷詞，會把兩個詞的頭尾湊成一個詞。
+         * 更長的詞（例如「面向對象」「比特幣」「集成電路」）字典裡另外有，照樣會換。
+         */
+        private val EVERYDAY: Set<String> = (
+            // 台灣平常就這樣說，換成電腦用語反而錯：類型→型別、結婚對象→物件、菜單→選單、售票窗口→視窗
+            "類型 對象 菜單 窗口 消息 支持 運行 保存 添加 社區 文件 項目 設備 高級 低級 高端 打開 查看 觸摸 掛斷 刷新 默認 " +
+                "循環 局部 全局 連接 程序 進程 聲明 發佈 壁紙 拋出 呼出 溢出 隊列 綁定 擴展 權限 實例 參數 指針 腳本 性能 分區 " +
+                "交互 萬象 歐拉 奔馳 用戶 視圖 函數 組件 " +
+                // 會切錯詞的：其「實時」間、室「內置」物櫃、座「位圖」、地「圖標」示、明「顯存」在、我「的士」兵、體「內存」在
+                "實時 在線 內置 外置 內存 位圖 圖標 光標 顯存 顯卡 聲卡 的士 全角 半角 免提 導入 導出 界面 接口 集成 字段 字符 字節 " +
+                "信道 比特 數組 重裝 進制 加載 數據報 重載"
+            ).split(' ').toSet()
     }
 }
