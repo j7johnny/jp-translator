@@ -272,7 +272,7 @@ object ModelCatalog {
             released = "2026 年 12 月",
             speed = "很快・10 秒語音約 0.2 秒",
             description = "只辨識日文，會加標點。對話、即時字幕、影片都建議用它。" +
-                "實測動畫、戲劇、歌曲、配樂和噪音下都是這裡錯字最少的，歌曲也贏過 Whisper，而且和 SenseVoice 一樣快。" +
+                "實測動畫、戲劇、歌曲、配樂和噪音下都是這裡錯字最少的，歌曲也贏過 Whisper；ROG Phone 9 上 10 秒語音約 0.5 秒，比 SenseVoice 慢一倍，但即時字幕綽綽有餘。" +
                 "只有噪音時很少亂出字；太短的回話偶爾會漏掉。",
             languages = setOf(Lang.JA),
             asrArch = AsrArch.HAAS_V15,

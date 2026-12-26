@@ -29,7 +29,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.App
+import tw.jptranslator.BuildConfig
 import tw.jptranslator.engine.experiment.Experiment
+import tw.jptranslator.engine.experiment.Experiments
 import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.ui.common.OutlinedButton
 import tw.jptranslator.ui.common.TextButton
@@ -53,6 +55,13 @@ internal fun ExperimentSection() {
 
     @Composable
     fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall.plain(), color = scheme.onSurfaceVariant)
+
+    fun copy(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("實驗結果", text))
+        Toast.makeText(context, "已複製，可以貼給開發者看", Toast.LENGTH_SHORT).show()
+    }
+    fun timesReport() = "旅日翻譯 ${BuildConfig.VERSION_NAME} 語音辨識的運作時間（平常使用）\n${g.asr.times.report(asrName)}"
 
     Section("實驗：加速") {
         SwitchRow(
@@ -126,28 +135,36 @@ internal fun ExperimentSection() {
                 }
             }
             Note(e.blurb)
-            // 前兩行是版本和時間，畫面上不用
-            ex.results[e]?.lines()?.drop(1)?.joinToString("\n")?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall.plain())
+            ex.results[e]?.let { result ->
+                val version = Experiments.versionOf(result)
+                if (version != null && version != BuildConfig.VERSION_NAME) Note("這是舊版 $version 測的結果")
+                // 第一行是版本和名稱，畫面上不用
+                Text(result.lines().drop(1).joinToString("\n"), style = MaterialTheme.typography.bodySmall.plain())
+                if (ex.running != e) TextButton(onClick = { copy(result) }) { Text("複製這一項") }
             }
         }
         if (times.isNotEmpty()) {
             InkRule()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("語音辨識的運作時間（平常使用）", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = { copy(timesReport()) }) { Text("複製") }
                 TextButton(onClick = { g.asr.times.clear() }) { Text("清除") }
             }
             Note("對話、即時字幕、影片轉字幕時自動記下來的，只有時間和次數，沒有聲音和文字。")
             Text(g.asr.times.report(asrName), style = MaterialTheme.typography.bodySmall.plain())
         }
-        if ((ex.results.isNotEmpty() || times.isNotEmpty()) && ex.running == null) {
+        val current = g.experiments.report()
+        if ((current.isNotEmpty() || times.isNotEmpty()) && ex.running == null) {
             InkRule()
             TextButton(onClick = {
-                val text = listOf(g.experiments.report(), "停頓時先翻：${score.report()}", "語音辨識的運作時間（平常使用）\n${g.asr.times.report(asrName)}").filter { it.isNotBlank() }.joinToString("\n\n──────────\n\n")
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("實驗結果", text))
-                Toast.makeText(context, "已複製，可以貼給開發者看", Toast.LENGTH_SHORT).show()
-            }) { Text("複製全部結果") }
+                copy(
+                    listOfNotNull(
+                        current.ifEmpty { null },
+                        "停頓時先翻：${score.report()}".takeIf { score.sentences > 0 || score.begun > 0 },
+                        timesReport().takeIf { times.isNotEmpty() },
+                    ).joinToString(Experiments.SEPARATOR),
+                )
+            }) { Text("複製這一版的全部結果") }
         }
     }
 }

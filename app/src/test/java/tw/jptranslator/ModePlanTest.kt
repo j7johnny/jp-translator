@@ -178,6 +178,8 @@ class ModePlanTest {
             val spec = ModelCatalog.llm.first { it.id == tw.jptranslator.models.Recommended.model(u, ModelSlot.LLM) }
             assertTrue(tw.jptranslator.models.ModelFacts.npuTested(spec))
         }
+        // GalTransl 4B 在 1.9.0-beta7 用實驗頁確認過
+        assertTrue(tw.jptranslator.models.ModelFacts.npuTested(ModelCatalog.llm.first { it.id == "galtransl-v4-4b" }))
         assertFalse(tw.jptranslator.models.ModelFacts.npuTested(ModelCatalog.llm.first { it.id == "gemma-4-e4b" }))
     }
 

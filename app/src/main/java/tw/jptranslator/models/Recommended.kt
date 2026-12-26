@@ -23,7 +23,8 @@ enum class Hardware(val label: String) {
  *   但實際用的時候 CPU 同時還要播影片、跑遊戲、辨識文字，所以差不多快時以 NPU 為主。
  *   各種用法共用同一份 NPU 上的 Hy-MT3，記憶體也少佔約 1.3 GB。
  * - 語音放 CPU：NPU 版的 SenseVoice 和 NPU 翻譯會互搶，已停用。
- * - 日文語音用 Haas v1.5：動畫、影片、歌曲、噪音下錯字都最少，又和 SenseVoice 一樣快（docs/抗噪與模型評估.md，電腦上測的）。
+ * - 日文語音用 Haas v1.5：動畫、影片、歌曲、噪音下錯字都最少（電腦上測的），
+ *   手機上 10 秒語音約 0.5 秒，忙的時候也只慢兩成（docs/抗噪與模型評估.md）。
  *   中文、要自動判斷語言時用 SenseVoice；影片用 Whisper turbo。
  * - 即時字幕：最快的 PLaMo 0.8B。
  *
@@ -116,7 +117,11 @@ object ModelFacts {
         "plamo-3-translate-0.8b" to mapOf(Hardware.CPU to 0.14, Hardware.NPU to 0.11),
         "plamo-3-translate-2b" to mapOf(Hardware.CPU to 0.47, Hardware.NPU to 0.35),
         "index-translate-2b" to mapOf(Hardware.CPU to 0.55, Hardware.NPU to 0.30),
-        "sensevoice" to mapOf(Hardware.CPU to 0.28),
+        // 整頁 8 句 6.5 秒、第一句 1.4 秒（CPU 一句一句翻沒有量；同時翻 4 句時整頁 7.6 秒，手機在忙時 23.8 秒）
+        "galtransl-v4-4b" to mapOf(Hardware.NPU to 0.8),
+        "sensevoice" to mapOf(Hardware.CPU to 0.22),
+        "haas-ja-v1.5" to mapOf(Hardware.CPU to 0.47),
+        "whisper-large-v3-turbo" to mapOf(Hardware.CPU to 5.2),
         ModelCatalog.ASR_SENSE_VOICE_NPU to mapOf(Hardware.NPU to 0.13, Hardware.GPU to 0.26, Hardware.CPU to 0.96),
         // 1080×2400 的畫面、15 行字
         ModelCatalog.OCR_MANGA to mapOf(Hardware.CPU to 1.32, Hardware.NPU to 0.50),
@@ -136,7 +141,7 @@ object ModelFacts {
 
     fun tagline(spec: ModelSpec): String = taglines[spec.id] ?: if (spec.custom) "自己匯入的模型" else ""
 
-    /** 在手機的 NPU 上實測過能正常翻譯的模型。沒測過的（4B 以上、自己匯入的）照建議時用 CPU，和 1.7.0 一樣。 */
+    /** 在手機的 NPU 上實測過能正常翻譯的模型。沒測過的（Gemma 4、7B 以上、自己匯入的…）照建議時用 CPU。 */
     fun npuTested(spec: ModelSpec): Boolean = spec.kind == ModelKind.LLM && phoneSec(spec, Hardware.NPU) != null
 
     fun phoneSec(spec: ModelSpec, hw: Hardware): Double? = phone[spec.id]?.get(hw)

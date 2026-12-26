@@ -127,7 +127,7 @@ class Experiments(
         job = scope.launch(Dispatchers.Default) {
             val out = Report(e)
             try {
-                out.line("旅日翻譯 ${BuildConfig.VERSION_NAME} 實驗：${e.title}")
+                out.line("$TITLE${BuildConfig.VERSION_NAME} 實驗：${e.title}")
                 out.line("${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())}，開始時 ${heat()}")
                 when (e) {
                     Experiment.ASR_SPEED -> asrSpeed(out)
@@ -156,7 +156,8 @@ class Experiments(
         job?.cancel()
     }
 
-    fun report(): String = Experiment.entries.mapNotNull { _state.value.results[it] }.joinToString("\n\n──────────\n\n")
+    /** 這一版測的全部結果（以前版本留下來的不算，免得新舊混在一起）。 */
+    fun report(): String = currentOnly(_state.value.results.values, BuildConfig.VERSION_NAME).joinToString(SEPARATOR)
 
     private inner class Report(private val e: Experiment) {
         private val sb = StringBuilder()
@@ -538,7 +539,7 @@ class Experiments(
 
     private suspend fun currentJob(): Job? = kotlin.coroutines.coroutineContext[Job]
 
-    private companion object {
+    companion object {
         private const val WAV_HEADER = 44
 
         /**
@@ -548,6 +549,14 @@ class Experiments(
         private const val LIVE_OK = 0.15
         const val END = "（完成）"
         const val STOPPED = "（中途停止）"
+        const val SEPARATOR = "\n\n──────────\n\n"
+        private const val TITLE = "旅日翻譯 "
+
+        /** 這份結果是哪一版測的（第一行「旅日翻譯 1.9.0-beta7 實驗：…」）；看不出來是 null。 */
+        fun versionOf(result: String): String? =
+            result.lineSequence().first().takeIf { it.startsWith(TITLE) }?.removePrefix(TITLE)?.substringBefore(' ')?.ifEmpty { null }
+
+        fun currentOnly(results: Collection<String>, version: String): List<String> = results.filter { versionOf(it) == version }
         const val CYCLES = 4
         const val ROUNDS = 3
         const val RUNS = 5

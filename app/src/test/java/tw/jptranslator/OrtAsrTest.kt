@@ -10,6 +10,7 @@ import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.AsrTimes
 import tw.jptranslator.engine.asr.AsrVocab
 import tw.jptranslator.engine.asr.OrtAsr
+import tw.jptranslator.engine.experiment.Experiments
 import tw.jptranslator.engine.ocr.OrtNative
 import tw.jptranslator.models.AsrArch
 import tw.jptranslator.models.ModelCatalog
@@ -85,6 +86,15 @@ class OrtAsrTest {
         } finally {
             file.delete()
         }
+    }
+
+    @Test
+    fun oldVersionsAreLeftOutOfTheCopiedReport() {
+        val new = "旅日翻譯 1.9.0-beta8 實驗：語音辨識速度\n12-26"
+        val old = "旅日翻譯 1.9.0-beta2 實驗：效能提示有沒有用\n12-25"
+        assertEquals("1.9.0-beta2", Experiments.versionOf(old))
+        assertEquals(null, Experiments.versionOf("壞掉的檔案"))
+        assertEquals(listOf(new), Experiments.currentOnly(listOf(old, new, ""), "1.9.0-beta8"))
     }
 
     private fun speech(name: String): FloatArray {
