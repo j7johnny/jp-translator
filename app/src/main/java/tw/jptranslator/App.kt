@@ -190,7 +190,7 @@ class AppGraph(val app: Application) {
      */
     val npuCrashedLastTime: Boolean = NativeGuard.interrupted.any { LocalLlm.NPU_MARK in it }
 
-    /** [npuCrashedLastTime] 時 [spec] 要不要避開 NPU：大模型出的事不影響其他模型。 */
+    /** [npuCrashedLastTime] 時 [spec] 要不要避開 NPU：大模型出的事不影響其他模型，順利用了很久才出事的也不避開。 */
     fun avoidNpu(spec: ModelSpec): Boolean = npuCrashedLastTime &&
         NpuPlan.avoid(NativeGuard.interrupted, LocalLlm.NPU_MARK, spec.name, ModelCatalog.llm.filter { NpuPlan.isBig(it.totalBytes) }.map { it.name })
 

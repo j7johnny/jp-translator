@@ -215,6 +215,9 @@ class LocalLlm(
 
         /** 最近一次用它翻譯的時間（[clock]）。 */
         var lastUsed = 0L
+
+        /** 載入之後翻到第幾次。 */
+        var runs = 0
     }
 
     /**
@@ -817,7 +820,7 @@ class LocalLlm(
         }
 
         lastDevice = backend.placement(h)
-        val label = "用 ${session.model.name} 翻譯${mark(session)}"
+        val label = "用 ${session.model.name} 翻譯${mark(session)}${NpuPlan.runLabel(++session.runs)}"
         val rc = NativeGuard.step("llm", label) { backend.run(h, slots, params, stats, callback) }
         // 正常情況下每一格都已經回報結束；保險起見，還留著的一律以錯誤結束，呼叫端才不會一直等
         for (r in running) r?.job?.fail(LlmException("本地模型產生失敗（錯誤碼 $rc）"))

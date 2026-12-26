@@ -119,7 +119,7 @@ fun SettingsScreen() {
                 )
                 if (g.npuCrashedLastTime) {
                     Text(
-                        "上次在 NPU 上翻譯時 App 被關閉，這次照建議的先用 CPU（7B 以上的模型出的事只影響它自己）。重新開 App 會再試 NPU。",
+                        "上次在 NPU 上翻譯時 App 被關閉。剛載入不久就出事的，這次照建議的先用 CPU（7B 以上的模型出的事只影響它自己）；已經順利翻了很多次才發生的，照樣用 NPU。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

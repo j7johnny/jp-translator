@@ -50,8 +50,12 @@ class NpuPlanTest {
         assertTrue(avoid("用 $small 翻譯$mark（17:06:31 開始）", sakura))
         // 不是在 NPU 上的不算
         assertFalse(avoid("用 $sakura 翻譯（17:06:31 開始）", sakura))
-        // 分區時一次讀入的量要小
-        assertEquals(128, NpuPlan.microBatch(spec(ModelCatalog.SAKURA_14B_NPU).totalBytes))
+        // 順利翻了很多次才出事的是偶發：接著翻長片時照樣用 NPU
+        assertFalse(avoid("用 $sakura 翻譯$mark${NpuPlan.runLabel(140)}（17:06:31 開始）", sakura))
+        assertFalse(avoid("用 $small 翻譯$mark${NpuPlan.runLabel(140)}（17:06:31 開始）", small))
+        assertTrue(avoid("用 $sakura 翻譯$mark${NpuPlan.runLabel(3)}（17:06:31 開始）", sakura))
+        assertTrue(avoid("載入翻譯模型 $sakura$mark（17:06:31 開始）", sakura))
+        assertEquals(256, NpuPlan.microBatch(spec(ModelCatalog.SAKURA_14B_NPU).totalBytes))
     }
 
     @Test

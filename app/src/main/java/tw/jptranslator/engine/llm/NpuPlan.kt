@@ -47,18 +47,27 @@ object NpuPlan {
     fun firstMs(bytes: Long): Long = if (isBig(bytes)) 60_000 else 15_000
     fun nextMs(bytes: Long): Long = if (isBig(bytes)) 20_000 else 8_000
 
-    /**
-     * 一次讀入幾個 token：暫存跟著它變大。分區時每一區還要放別區的暫存，放不下時 NPU 那端會整個中斷
-     * （beta8 用 256，14B 翻影片時當掉；短句用不到那麼多，所以實驗沒有發現）。
-     */
-    fun microBatch(bytes: Long): Int = if (isBig(bytes)) 128 else 512
+    /** 一次讀入幾個 token：越大讀得越快，但暫存也越大；大模型省一點。 */
+    fun microBatch(bytes: Long): Int = if (isBig(bytes)) 256 else 512
+
+    /** 記在當機紀錄裡：模型載入之後翻到第幾次。 */
+    fun runLabel(count: Int): String = "・載入後第 $count 次"
+
+    private val RUNS = Regex("載入後第 (\\d+) 次")
+
+    /** 載入後順利翻過這麼多次才出事的，算是偶發。 */
+    const val STEADY_RUNS = 30
 
     /**
      * 上次用 NPU 時 App 被關掉（[steps] 是當時正在做的事，[mark] 是 NPU 的記號），這次 [name] 要不要先用 CPU。
      * 是大模型（[bigNames]）出的事就只避開它，不用連累其他模型。
+     * 避開是為了不要一打開就又閃退；已經順利翻了很多次（[STEADY_RUNS]）才出事的不會這樣，照樣用 NPU，
+     * 不然翻到一半的長片會變成用 CPU 接著翻，又慢又燙。
      */
     fun avoid(steps: List<String>, mark: String, name: String, bigNames: List<String>): Boolean =
-        steps.filter { mark in it }.any { step -> name in step || bigNames.none { it in step } }
+        steps.filter { mark in it }
+            .filter { step -> (RUNS.find(step)?.groupValues?.get(1)?.toIntOrNull() ?: 0) <= STEADY_RUNS }
+            .any { step -> name in step || bigNames.none { it in step } }
 
     /**
      * 大模型放上 NPU 之後，記憶體不能像 CPU 那樣被系統先丟掉再讀回來，不夠時整個 App 會被關掉。
