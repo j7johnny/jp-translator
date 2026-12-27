@@ -128,7 +128,7 @@ android {
         manifestPlaceholders["appLabel"] = if (betaApp) "旅日翻譯 測試版" else "@string/app_name"
         manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher"
         manifestPlaceholders["tileScreenLabel"] = if (betaApp) "螢幕翻譯（測試版）" else "@string/tile_screen"
-        manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "影音字幕（測試版）" else "@string/tile_subtitles"
+        manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "即時字幕（測試版）" else "@string/tile_subtitles"
         buildConfigField("boolean", "BETA_APP", betaApp.toString())
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33

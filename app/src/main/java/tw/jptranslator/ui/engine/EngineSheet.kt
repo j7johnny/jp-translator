@@ -17,7 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AltRoute
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
@@ -154,7 +154,7 @@ private fun Home(useCase: UseCase, slots: List<ModelSlot>, onDismiss: () -> Unit
     val needsCloud = settings.engineMode != EngineMode.LOCAL_ONLY && !settings.cloudReady
     SettingsItem(
         "翻譯來源",
-        icon = Icons.Outlined.AltRoute,
+        icon = Icons.AutoMirrored.Outlined.AltRoute,
         body = when {
             settings.engineMode == EngineMode.LOCAL_ONLY -> "只用手機上的模型"
             needsCloud -> "還沒設定雲端服務"

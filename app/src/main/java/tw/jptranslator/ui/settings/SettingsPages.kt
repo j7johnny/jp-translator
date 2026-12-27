@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.AltRoute
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
@@ -82,7 +82,7 @@ fun SettingsHome() {
                 onClick = { open(Page.MODELS) },
             )
             SettingsItem(
-                "翻譯引擎", icon = Icons.Outlined.AltRoute,
+                "翻譯引擎", icon = Icons.AutoMirrored.Outlined.AltRoute,
                 body = s.engineMode.label + if (s.cloudReady) "・雲端：${s.cloudLabel}" else "・未設定雲端",
                 onClick = { open(Page.ENGINE) },
             )
