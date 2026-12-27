@@ -84,9 +84,9 @@ data class Settings(
     val llmBackgroundLoad: Boolean = true,
     val llmThreads: Int = 6,
     val llmContext: Int = 4096,
-    /** 本地模型同時翻幾句（連續批次）。一次只算一句時大部分時間花在讀記憶體，幾句一起算總速度快很多。 */
+    /** 本機模型同時翻幾句（連續批次）。一次只算一句時大部分時間花在讀記憶體，幾句一起算總速度快很多。 */
     val llmParallel: Int = 4,
-    /** 實驗性：把本地翻譯模型放到 GPU（Adreno，OpenCL）上跑。 */
+    /** 實驗性：把本機翻譯模型放到 GPU（Adreno，OpenCL）上跑。 */
     val llmGpu: Boolean = false,
     /**
      * 各種用法的翻譯模型在哪裡算（用法名稱 → NPU／CPU）。沒有寫在這裡的就照建議組合（[tw.jptranslator.models.Recommended.llmDevice]），
@@ -112,14 +112,14 @@ data class Settings(
 
     /** 雲端備援用哪一家服務 */
     val cloudProvider: CloudProvider = CloudProvider.ANTHROPIC,
-    /** 各家服務的 API Key（切換服務時不會弄丟） */
+    /** 各家服務的 API 金鑰（切換服務時不會弄丟） */
     val cloudKeys: Map<CloudProvider, String> = emptyMap(),
     /** 各家服務選用的模型（沒選就用推薦清單的第一個） */
     val cloudModels: Map<CloudProvider, String> = emptyMap(),
     /** 「自訂」服務的 API 網址 */
     val cloudCustomBaseUrl: String = "",
 
-    /** 雲端語音辨識（OpenAI 相容的 /audio/transcriptions），只在本地辨識模型不能用時使用 */
+    /** 雲端語音辨識（OpenAI 相容的 /audio/transcriptions），只在本機辨識模型不能用時使用 */
     val cloudAsrEnabled: Boolean = false,
     val cloudAsrBaseUrl: String = "https://api.openai.com/v1",
     val cloudAsrApiKey: String = "",

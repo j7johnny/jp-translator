@@ -11,7 +11,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -44,8 +43,6 @@ import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobPhase
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.subtitles.VideoTranscriptPage
-import tw.jptranslator.ui.theme.pageGround
-import tw.jptranslator.core.AppStyle
 import tw.jptranslator.ui.settings.SpeedTestSection
 import tw.jptranslator.ui.screen.SpeedPanel
 import tw.jptranslator.engine.asr.AsrStatus
@@ -60,22 +57,23 @@ import tw.jptranslator.service.SubtitleLine
 import tw.jptranslator.ui.AppRoot
 import tw.jptranslator.ui.camera.CameraUi
 import tw.jptranslator.ui.camera.CameraViewModel
-import tw.jptranslator.ui.common.EngineSheetContent
+import tw.jptranslator.ui.engine.EngineSheetContent
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.ui.conversation.ConversationViewModel
 import tw.jptranslator.ui.conversation.ListenMode
 import tw.jptranslator.ui.conversation.ListenState
 import tw.jptranslator.ui.conversation.Message
-import tw.jptranslator.ui.settings.SettingsPage
-import tw.jptranslator.ui.settings.SettingsTab
-import tw.jptranslator.ui.theme.JpTranslatorTheme
-import tw.jptranslator.ui.theme.LocalPageIndex
+import tw.jptranslator.ui.models.ModelDetailScreen
+import tw.jptranslator.ui.models.ModelLibraryScreen
+import tw.jptranslator.ui.text.TextResult
+import tw.jptranslator.ui.text.TextViewModel
+import tw.jptranslator.ui.theme.AppTheme
 import java.io.File
 import java.io.RandomAccessFile
 
 /**
- * 把各個畫面畫成 PNG（淺色、深色各一份；風格用 -PvisualStyle 指定），開發介面時用眼睛檢查。
+ * 把各個畫面畫成 PNG（淺色、深色各一份，放在 app/build/visual），開發介面時用眼睛檢查。
  * 不是自動化測試：沒有比對，只負責產生圖片。
  *
  *   ./gradlew :app:testDebugUnitTest -PvisualCheck --tests '*VisualCheck*'
@@ -88,9 +86,7 @@ class VisualCheckTest(private val dark: Boolean) {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    /** 要畫哪一種風格：-PvisualStyle=STATION（沒指定就是和風）。每種風格的圖放在自己的資料夾。 */
-    private val style = AppStyle.valueOf(System.getProperty("visualStyle") ?: "WAFU")
-    private val out = File(if (style == AppStyle.WAFU) "build/visual" else "build/visual-${style.name.lowercase()}").apply { mkdirs() }
+    private val out = File("build/visual").apply { mkdirs() }
     private val g get() = App.graph
 
     @After
@@ -143,15 +139,15 @@ class VisualCheckTest(private val dark: Boolean) {
         (field.get(target) as MutableStateFlow<T>).value = value
     }
 
-    private fun shot(name: String, before: () -> Unit = {}, content: @Composable () -> Unit) {
+    /**
+     * 畫一個畫面。[onboarded]：已經走完第一次使用的導引（預設）；[whatsNew]：要不要跳「2.0 改了什麼」。
+     */
+    private fun shot(name: String, before: () -> Unit = {}, onboarded: Boolean = true, whatsNew: Boolean = false, content: @Composable () -> Unit) {
         val mode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
-        g.settings.update { it.copy(themeMode = mode, style = style) }
+        g.settings.update { it.copy(themeMode = mode, onboardingDone = onboarded, whatsNewSeen = !whatsNew) }
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            JpTranslatorTheme(mode, style) {
-                // 單獨畫的頁面（不是整個 App）大多是設定分頁裡的，分頁的編號給設定那一頁的
-                CompositionLocalProvider(LocalPageIndex provides 4) { Surface(Modifier.fillMaxSize()) { content() } }
-            }
+            AppTheme(mode) { Surface(Modifier.fillMaxSize()) { content() } }
         }
         rule.mainClock.advanceTimeBy(600)
         before()
@@ -159,12 +155,12 @@ class VisualCheckTest(private val dark: Boolean) {
         rule.onRoot().captureRoboImage(File(out, "$name-${if (dark) "dark" else "light"}.png").path)
     }
 
-    /** 整個 App（含下方分頁列），停在指定的分頁。 */
-    private fun app(name: String, tab: String, before: () -> Unit = {}) {
-        // 「video」不是分頁，是字幕分頁裡的子頁：要像通知那樣用「指定分頁」打開
-        val requested = if (tab == "video") "video" else null
-        g.settings.update { it.copy(lastTab = if (tab == "video") "subtitles" else tab) }
-        shot(name, before) { AppRoot(MutableStateFlow(null), MutableStateFlow(requested), MutableStateFlow(null)) }
+    /** 整個 App（含下方導覽列），停在指定的分頁；「settings」「models」是推進去的頁面。 */
+    private fun app(name: String, tab: String, before: () -> Unit = {}, onboarded: Boolean = true, whatsNew: Boolean = false) {
+        // 「video」不是分頁，是字幕分頁裡的子頁：要像通知那樣用「指定分頁」打開；設定、模型也一樣
+        val requested = tab.takeIf { it == "video" || it == "settings" || it == "models" }
+        if (requested == null) g.settings.update { it.copy(lastTab = tab) }
+        shot(name, before, onboarded, whatsNew) { AppRoot(MutableStateFlow(null), MutableStateFlow(requested), MutableStateFlow(null)) }
     }
 
     private fun signPhoto(): Bitmap {
@@ -187,6 +183,217 @@ class VisualCheckTest(private val dark: Boolean) {
     }
 
     // ── 各個畫面 ─────────────────────────────────────────────────
+
+    // ── 第一次使用 ───────────────────────────────────────────────
+
+    @Test
+    fun onboardingWelcome() {
+        app("7-onboarding-1-welcome", "text", onboarded = false)
+    }
+
+    @Test
+    fun onboardingFeatures() {
+        app("7-onboarding-2-features", "text", onboarded = false, before = {
+            rule.onNodeWithText("開始設定").performClick()
+            rule.mainClock.advanceTimeBy(600)
+        })
+    }
+
+    /** 從 1.x 升級上來：看一次「2.0 改了什麼」。 */
+    @Test
+    fun whatsNew() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        app("7-whats-new", "text", whatsNew = true)
+    }
+
+    // ── 文字 ─────────────────────────────────────────────────────
+
+    @Test
+    fun textEmpty() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        app("0-text", "text")
+    }
+
+    /** 還沒下載任何模型：準備卡。 */
+    @Test
+    fun textNoModel() {
+        app("0-text-nomodel", "text")
+    }
+
+    @Test
+    fun textResult() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val vm = ViewModelProvider(rule.activity)[TextViewModel::class.java]
+        vm.input = "本日は臨時休業とさせていただきます。\nご迷惑をおかけして申し訳ございません。"
+        setField<TextResult?>(
+            vm, "_current",
+            TextResult(3, Lang.JA, vm.input, "今天臨時公休。\n造成您的不便，非常抱歉。", "本機・Hy-MT3 1.8B・NPU", false),
+        )
+        setField(
+            vm, "_history",
+            listOf(
+                TextResult(2, Lang.ZH, "請問可以刷卡嗎？", "カードは使えますか？", "本機・Hy-MT3 1.8B", false),
+                TextResult(1, Lang.JA, "ラストオーダーは21時30分です。", "最後點餐時間是 21 點 30 分。", "本機・Hy-MT3 1.8B", false),
+            ),
+        )
+        try {
+            app("0-text-result", "text")
+        } finally {
+            vm.clear()
+            vm.clearHistory()
+        }
+    }
+
+    // ── 設定與模型 ───────────────────────────────────────────────
+
+    @Test
+    fun settingsHome() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        app("5-settings", "settings")
+    }
+
+    /** 設定 → 模型：有的功能已就緒、有的還缺；其中一個功能指定了模型。 */
+    @Test
+    fun settingsModels() {
+        fakeModels("hy-mt3-1.8b", "galtransl-v4-4b", "plamo-3-translate-0.8b", "sensevoice", "haas-ja-v1.5", "pp-ocrv6-manga")
+        g.settings.update { it.withPinned(UseCase.SCREEN, ModelSlot.LLM, "galtransl-v4-4b") }
+        setLoaded(nameOf("hy-mt3-1.8b"), nameOf("galtransl-v4-4b"))
+        try {
+            app("5-models", "models")
+        } finally {
+            g.settings.update { it.resetToRecommended() }
+        }
+    }
+
+    @Test
+    fun settingsModelsEmpty() {
+        app("5-models-empty", "models")
+    }
+
+    @Test
+    fun modelLibraryLlm() {
+        fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "galtransl-v4-4b", "sensevoice")
+        shot("5-models-library-llm") { ModelLibraryScreen(ModelKind.LLM) }
+    }
+
+    @Test
+    fun modelLibraryAsr() {
+        fakeModels("hy-mt3-1.8b", "sensevoice", "haas-ja-v1.5")
+        shot("5-models-library-asr") { ModelLibraryScreen(ModelKind.ASR) }
+    }
+
+    @Test
+    fun modelLibraryOcr() {
+        fakeModels("hy-mt3-1.8b", "sensevoice", "pp-ocrv6-manga")
+        shot("5-models-library-ocr") { ModelLibraryScreen(ModelKind.OCR) }
+    }
+
+    @Test
+    fun modelDetailInstalled() {
+        fakeModels("hy-mt3-1.8b", "galtransl-v4-4b", "sensevoice")
+        g.settings.update { it.withPinned(UseCase.SCREEN, ModelSlot.LLM, "galtransl-v4-4b") }
+        try {
+            shot("5-model-detail") { ModelDetailScreen("galtransl-v4-4b") }
+        } finally {
+            g.settings.update { it.resetToRecommended() }
+        }
+    }
+
+    @Test
+    fun modelDetailNotInstalled() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("5-model-detail-download") { ModelDetailScreen("gemma-4-e4b") }
+    }
+
+    @Test
+    fun settingsEngine() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("5-settings-engine") { tw.jptranslator.ui.settings.EngineSettingsScreen() }
+    }
+
+    @Test
+    fun settingsLanguage() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        val before = g.glossary.lists.value
+        g.glossary.update {
+            listOf(
+                tw.jptranslator.core.Glossary("a", "轉生史萊姆", true, "リムル=利姆路 #主角\nテンペスト=坦派斯特\nヴェルドラ=維爾德拉"),
+                tw.jptranslator.core.Glossary("b", "鬼滅之刃", false, "炭治郎=炭治郎\n禰豆子=禰豆子"),
+            )
+        }
+        try {
+            shot("5-settings-language") { tw.jptranslator.ui.settings.LanguageSettingsScreen() }
+        } finally {
+            g.glossary.update { before }
+        }
+    }
+
+    @Test
+    fun settingsTts() {
+        shot("5-settings-tts") { tw.jptranslator.ui.settings.SpeechSettingsScreen() }
+    }
+
+    @Test
+    fun settingsAppearance() {
+        shot("5-settings-appearance") { tw.jptranslator.ui.settings.AppearanceScreen() }
+    }
+
+    @Test
+    fun settingsPerformance() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("5-settings-performance") { tw.jptranslator.ui.settings.PerformanceScreen() }
+    }
+
+    @Test
+    fun settingsDiagnostics() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("5-settings-diagnostics") { tw.jptranslator.ui.settings.DiagnosticsScreen() }
+    }
+
+    @Test
+    fun settingsAbout() {
+        shot("5-settings-about") { tw.jptranslator.ui.settings.AboutScreen() }
+    }
+
+    // ── 引擎面板 ─────────────────────────────────────────────────
+
+    /** 即時字幕的引擎：摘要。 */
+    @Test
+    fun engineSheetLive() {
+        fakeModels("hy-mt3-1.8b", "plamo-3-translate-0.8b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
+        shot("6-engine-sheet-live") { EngineSheetContent(UseCase.LIVE_SUBTITLE, onDismiss = {}) }
+    }
+
+    /** 選翻譯模型：自動、已下載的、可以下載的、運算位置。 */
+    @Test
+    fun engineSheetPicker() {
+        fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
+        check(g.models.installedModels(ModelKind.LLM).size == 2)
+        shot("6-engine-sheet-picker") { EngineSheetContent(UseCase.CONVERSATION, onDismiss = {}, initialLevel = ModelSlot.LLM.name) }
+    }
+
+    @Test
+    fun engineSheetPickerAsr() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("6-engine-sheet-picker-asr") { EngineSheetContent(UseCase.CONVERSATION, onDismiss = {}, initialLevel = ModelSlot.ASR_JA.name) }
+    }
+
+    @Test
+    fun engineSheetMode() {
+        fakeModels("hy-mt3-1.8b", "sensevoice")
+        shot("6-engine-sheet-mode") { EngineSheetContent(UseCase.CONVERSATION, onDismiss = {}, initialLevel = "MODE") }
+    }
+
+    /** 螢幕翻譯：最適合的 GalTransl 在背景載入，這段時間先用已經載入的 Hy-MT3 翻。 */
+    @Test
+    fun engineSheetBackgroundLoad() {
+        fakeModels("hy-mt3-1.8b", "galtransl-v4-4b", "sensevoice", "pp-ocrv6-manga")
+        setLoaded(nameOf("hy-mt3-1.8b"))
+        setField(g.llm, "_status", LlmStatus.Loading(nameOf("galtransl-v4-4b"), nameOf("hy-mt3-1.8b"), System.currentTimeMillis() - 2300, background = true))
+        shot("6-engine-sheet-screen") { EngineSheetContent(UseCase.SCREEN, onDismiss = {}) }
+    }
+
+    // ── 功能頁 ───────────────────────────────────────────────────
 
     @Test
     fun camera() {
@@ -241,11 +448,7 @@ class VisualCheckTest(private val dark: Boolean) {
         ScreenTranslateBus._timing.value = ScreenTranslateBus.Timing(lookMs = 38, ocrMs = 212, blocks = 14, translated = 14, firstMs = 640, totalMs = 3900)
         setField<LlmPerf?>(g.llm, "_perf", LlmPerf(230, 310, 3700, 3900, 70, 4, 14))
         try {
-            shot("2-screen-speed") {
-                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().pageGround().padding(16.dp)) {
-                    SpeedPanel(open = true, onToggle = {}, running = true)
-                }
-            }
+            shot("2-screen-speed") { SpeedPanel(running = true) }
         } finally {
             ScreenTranslateBus._timing.value = ScreenTranslateBus.Timing()
             setField<LlmPerf?>(g.llm, "_perf", null)
@@ -256,11 +459,12 @@ class VisualCheckTest(private val dark: Boolean) {
     @Test
     fun screenBubbleLook() {
         fakeModels("hy-mt3-1.8b", "sensevoice")
-        shot("2-screen-bubble") {
-            androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().pageGround().padding(16.dp)) {
-                tw.jptranslator.ui.screen.BubbleLookPanel()
-            }
-        }
+        shot("2-screen-bubble") { tw.jptranslator.ui.screen.BubbleLookPanel() }
+    }
+
+    @Test
+    fun screenHelp() {
+        shot("2-screen-help") { tw.jptranslator.ui.screen.ScreenHelpContent() }
     }
 
     /** 設定裡新加的兩塊：名詞表、自我測試（假的結果）。 */
@@ -285,7 +489,7 @@ class VisualCheckTest(private val dark: Boolean) {
             listOf(tw.jptranslator.engine.selftest.SelfTestLine("本日休業", "本日公休", 520)), tr, 520,
         )
         val latest = tw.jptranslator.engine.selftest.SelfTestRun(
-            1_765_400_000_000, "1.7.0", "PP-OCRv6 漫畫版", "本地・Hy-MT3 1.8B", 2100,
+            1_765_400_000_000, "1.7.0", "PP-OCRv6 漫畫版", "本機・Hy-MT3 1.8B", 2100,
             listOf(case("app", 1f, 402, 3900, 10), case("manga", 1f, 280, 2600, 4), case("signs", 1f, 173, 2100, 5), case("subtitle", 1f, 126, 900, 2)),
         )
         val prev = latest.copy(at = 1_765_300_000_000, version = "1.6.2", cases = latest.cases.map { it.copy(ocrMs = it.ocrMs + 60, accuracy = 0.94f) })
@@ -293,8 +497,8 @@ class VisualCheckTest(private val dark: Boolean) {
         try {
             shot("5-settings-glossary-selftest") {
                 androidx.compose.foundation.layout.Column(
-                    Modifier.fillMaxSize().pageGround().verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
                 ) {
                     tw.jptranslator.ui.settings.GlossarySection()
                     tw.jptranslator.ui.settings.SelfTestSection()
@@ -324,7 +528,7 @@ class VisualCheckTest(private val dark: Boolean) {
         val busy = tw.jptranslator.engine.experiment.Experiment.BUSY
         flow.value = tw.jptranslator.engine.experiment.ExperimentState(
             tw.jptranslator.engine.experiment.Experiment.PERF_HINT, "第 3／16 組：開",
-            mapOf(busy to "旅日翻譯 1.9.0-beta1 實驗：${busy.title}\n12-25 12:00，開始時 電池 33.0°C\n── 手機同時在忙（3 條執行緒）──\nCPU：整頁 4.4 秒，第一句 1.5 秒，別的事慢了 38%\nNPU（睡著等，預設）：整頁 3.7 秒，第一句 1.0 秒，別的事慢了 2%\n（完成）"),
+            mapOf(busy to "2.0.0 實驗：${busy.title}\n12-25 12:00，開始時 電池 33.0°C\n── 手機同時在忙（3 條執行緒）──\nCPU：整頁 4.4 秒，第一句 1.5 秒，別的事慢了 38%\nNPU（睡著等，預設）：整頁 3.7 秒，第一句 1.0 秒，別的事慢了 2%\n（完成）"),
         )
         fakeModels("hy-mt3-1.8b", "sensevoice", "haas-ja-v1.5")
         g.asr.times.loaded("haas-ja-v1.5", tw.jptranslator.models.UseCase.LIVE_SUBTITLE, 1200)
@@ -332,7 +536,8 @@ class VisualCheckTest(private val dark: Boolean) {
         try {
             shot(name) {
                 androidx.compose.foundation.layout.Column(
-                    Modifier.fillMaxSize().pageGround().verticalScroll(rememberScrollState(scroll)).padding(16.dp),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState(scroll)).padding(vertical = 16.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
                 ) { tw.jptranslator.ui.settings.ExperimentSection() }
             }
         } finally {
@@ -428,24 +633,7 @@ class VisualCheckTest(private val dark: Boolean) {
         }
     }
 
-    /** 中文影片翻成日文的選項。 */
-    @Test
-    fun videoChinese() {
-        fakeModels("hy-mt3-1.8b", "sensevoice")
-        VideoSubtitleBus.store.jobs.value.forEach { VideoSubtitleBus.store.remove(it.id) }
-        app("3-video-chinese", "video") {
-            rule.waitForIdle()
-            rule.onNodeWithText("字幕設定").performClick()
-            rule.waitForIdle()
-            rule.mainClock.advanceTimeBy(1000)
-            rule.waitForIdle()
-            rule.onNodeWithText("中文").performClick()
-            rule.waitForIdle()
-            rule.mainClock.advanceTimeBy(1000)
-        }
-    }
-
-    /** 設定頁也鎖住。 */
+    /** 模型頁也鎖住（換模型會打斷正在處理的影片）。 */
     @Test
     fun videoBusySettings() {
         fakeModels("hy-mt3-1.8b", "sensevoice")
@@ -453,7 +641,7 @@ class VisualCheckTest(private val dark: Boolean) {
         store.add(oneVideo(VideoJobPhase.TRANSLATING))
         VideoSubtitleBus._running.value = true
         try {
-            app("3-video-busy-settings", "settings")
+            app("3-video-busy-models", "models")
         } finally {
             VideoSubtitleBus._running.value = false
             store.jobs.value.forEach { store.remove(it.id) }
@@ -504,9 +692,7 @@ class VisualCheckTest(private val dark: Boolean) {
         try {
             if (step == 0) {
                 shot("3-video-transcript", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
-                    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
-                        VideoTranscriptPage(job) {}
-                    }
+                    VideoTranscriptPage(job) {}
                 }
                 return
             }
@@ -536,9 +722,7 @@ class VisualCheckTest(private val dark: Boolean) {
                 }
             }
             shot("3-video-compare", before = { Thread.sleep(500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }) {
-                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
-                    VideoTranscriptPage(store.get("v")!!, compareWith = again.versions.single().id) {}
-                }
+                VideoTranscriptPage(store.get("v")!!, compareWith = again.versions.single().id) {}
             }
         } finally {
             store.jobs.value.forEach { store.remove(it.id) }
@@ -558,7 +742,8 @@ class VisualCheckTest(private val dark: Boolean) {
         try {
             shot("5-speed-test") {
                 androidx.compose.foundation.layout.Column(
-                    Modifier.pageGround().padding(16.dp).verticalScroll(rememberScrollState()),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
                 ) { SpeedTestSection() }
             }
         } finally {
@@ -591,8 +776,8 @@ class VisualCheckTest(private val dark: Boolean) {
         setField(
             vm, "_messages",
             listOf(
-                Message(1, Lang.ZH, "請問這附近有推薦的拉麵店嗎？", "この近くにおすすめのラーメン屋はありますか？", "本地・Hy-MT3 1.8B", false),
-                Message(2, Lang.JA, "駅の向かいにある店が人気ですよ。", "車站對面那家店很受歡迎喔。", "本地・Hy-MT3 1.8B", false),
+                Message(1, Lang.ZH, "請問這附近有推薦的拉麵店嗎？", "この近くにおすすめのラーメン屋はありますか？", "本機・Hy-MT3 1.8B", false),
+                Message(2, Lang.JA, "駅の向かいにある店が人気ですよ。", "車站對面那家店很受歡迎喔。", "本機・Hy-MT3 1.8B", false),
                 Message(3, Lang.ZH, "謝謝，走路大概要多久？", "", "", true),
             ),
         )
@@ -600,74 +785,10 @@ class VisualCheckTest(private val dark: Boolean) {
         app("4-conversation-talking", "conversation")
     }
 
-    /** 設定 → 用途：每種用法自動挑到的模型，有的已經在記憶體裡、有的建議下載。 */
+    /** 還沒下載任何模型時的相機頁：準備卡。 */
     @Test
-    fun settingsUses() {
-        fakeModels("hy-mt3-1.8b", "galtransl-v4-4b", "plamo-3-translate-0.8b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
-        g.settings.update { it.withPinned(UseCase.CAMERA, ModelSlot.LLM, "plamo-3-translate-0.8b") }
-        setLoaded(nameOf("hy-mt3-1.8b"), nameOf("galtransl-v4-4b"))
-        app("5-settings-uses", "settings")
-    }
-
-    @Test
-    fun settingsModels() {
-        fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "galtransl-v4-4b", "sensevoice")
-        shot("5-settings-models") { SettingsTab(SettingsPage.TRANSLATE_MODELS) {} }
-    }
-
-    @Test
-    fun settingsSpeech() {
-        fakeModels("hy-mt3-1.8b", "sensevoice")
-        shot("5-settings-speech") { SettingsTab(SettingsPage.SPEECH_MODELS) {} }
-    }
-
-    @Test
-    fun settingsGeneral() {
-        fakeModels("hy-mt3-1.8b", "sensevoice")
-        shot("5-settings-general") { SettingsTab(SettingsPage.GENERAL) {} }
-    }
-
-    /** 文字辨識引擎：PP-OCRv6 已下載並選用。 */
-    @Test
-    fun settingsOcr() {
-        fakeModels("hy-mt3-1.8b", "sensevoice", "pp-ocrv6-manga")
-        shot("5-settings-ocr") { SettingsTab(SettingsPage.OCR_MODELS) {} }
-    }
-
-    /** 文字辨識引擎：還沒下載 PP-OCRv6，用內建的。 */
-    @Test
-    fun settingsOcrBuiltIn() {
-        fakeModels("hy-mt3-1.8b", "sensevoice")
-        shot("5-settings-ocr-builtin") { SettingsTab(SettingsPage.OCR_MODELS) {} }
-    }
-
-    /** 用途頁：最上面的建議組合（一鍵下載），每張卡片寫模型・推論・硬體。 */
-    /** 即時字幕的引擎：建議的、其他選項和建議的差別、翻譯在哪裡算。 */
-    @Test
-    fun engineSheetLive() {
-        fakeModels("hy-mt3-1.8b", "plamo-3-translate-0.8b", "sensevoice-npu", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
-        shot("6-engine-sheet-live") { EngineSheetContent(UseCase.LIVE_SUBTITLE) {} }
-    }
-
-    @Test
-    fun engineSheet() {
-        fakeModels("hy-mt3-1.8b", "plamo-3-translate-2b", "sensevoice", "parakeet-tdt-ctc-0.6b-ja")
-        check(g.models.installedModels(ModelKind.LLM).size == 2)
-        shot("6-engine-sheet") { EngineSheetContent(UseCase.CONVERSATION) {} }
-    }
-
-    /** 螢幕翻譯：最適合的 GalTransl 在背景載入，這段時間先用已經載入的 Hy-MT3 翻。 */
-    @Test
-    fun engineSheetBackgroundLoad() {
-        fakeModels("hy-mt3-1.8b", "galtransl-v4-4b", "sensevoice", "pp-ocrv6-manga")
-        setLoaded(nameOf("hy-mt3-1.8b"))
-        setField(g.llm, "_status", LlmStatus.Loading(nameOf("galtransl-v4-4b"), nameOf("hy-mt3-1.8b"), System.currentTimeMillis() - 2300, background = true))
-        shot("6-engine-sheet-screen") { EngineSheetContent(UseCase.SCREEN) {} }
-    }
-
-    @Test
-    fun noModels() {
-        app("7-first-run", "camera")
+    fun cameraNoModel() {
+        app("1-camera-nomodel", "camera")
     }
 
     /** 畫一顆浮動按鈕：[cx]、[cy] 是圓心；靠邊時（[docked]）圓心離螢幕邊 dockDp，有一塊在畫面外面被切掉。 */

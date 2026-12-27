@@ -86,7 +86,7 @@ class OpenAiCompatCloud(
         if (cfg.option?.vision == false) {
             throw CloudException(
                 CloudException.Kind.UNSUPPORTED,
-                "「${cfg.label}」不能看照片，請到「設定」換成支援照片的模型",
+                "「${cfg.label}」不能看照片，請到「設定 → 翻譯引擎」換成支援照片的模型",
             )
         }
         fun body(schema: Boolean) = buildJsonObject {
@@ -202,7 +202,7 @@ class OpenAiCompatCloud(
         }
 
     private fun request(cfg: CloudConfig, path: String, body: JsonObject?): Request {
-        if (cfg.baseUrl.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "請先在「設定」填寫 API 網址")
+        if (cfg.baseUrl.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "請先到「設定 → 翻譯引擎」填寫 API 網址")
         val url = cfg.baseUrl.trim().trimEnd('/') + "/" + path
         val builder = try {
             Request.Builder().url(url)
@@ -229,11 +229,11 @@ class OpenAiCompatCloud(
         return when {
             code == 401 || ("api key" in lower || "api_key" in lower || "apikey" in lower) &&
                 ("invalid" in lower || "not valid" in lower || "incorrect" in lower) ->
-                CloudException(CloudException.Kind.AUTH, "$name 的 API Key 無效，請到「設定」重新輸入", code)
+                CloudException(CloudException.Kind.AUTH, "$name 的 API 金鑰無效，請到「設定 → 翻譯引擎」重新輸入", code)
             code == 402 || Regex("insufficient|balance|credit|billing|quota", RegexOption.IGNORE_CASE).containsMatchIn(msg) && code != 429 ->
                 CloudException(CloudException.Kind.AUTH, "$name 帳戶額度不足，請先儲值或確認方案", code)
-            code == 403 -> CloudException(CloudException.Kind.AUTH, "這把 $name API Key 沒有使用「${cfg.model}」的權限", code)
-            code == 404 -> CloudException(CloudException.Kind.OTHER, "$name 找不到模型「${cfg.model}」，請到「設定」換一個模型", code)
+            code == 403 -> CloudException(CloudException.Kind.AUTH, "這把 $name API 金鑰沒有使用「${cfg.model}」的權限", code)
+            code == 404 -> CloudException(CloudException.Kind.OTHER, "$name 找不到模型「${cfg.model}」，請到「設定 → 翻譯引擎」換一個模型", code)
             code == 429 -> CloudException(CloudException.Kind.RATE, "$name 請求太頻繁或已用完免費額度，請稍等再試", code)
             code >= 500 -> CloudException(CloudException.Kind.RATE, "$name 服務暫時忙碌，請再試一次", code)
             else -> CloudException(

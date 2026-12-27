@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,7 +45,6 @@ import tw.jptranslator.ui.components.Tone
 import tw.jptranslator.ui.engine.DownloadButton
 import tw.jptranslator.ui.engine.optionLabel
 import tw.jptranslator.ui.nav.LocalAppNav
-import tw.jptranslator.ui.theme.extended
 
 /** 「用在：相機、螢幕」；沒有在用是空字串。 */
 internal fun usageLabel(uses: List<Pair<UseCase, ModelSlot>>): String =
@@ -168,7 +166,7 @@ private fun sec(ms: Long): String = "${ms / 1000}.${(ms % 1000) / 100} 秒"
 private fun ModelRow(spec: ModelSpec, state: InstallState?, usage: String, onClick: () -> Unit) {
     val st = state ?: InstallState.NotInstalled
     val facts = listOfNotNull(
-        if (spec.bundled) "不用下載" else ModelManager.formatBytes(spec.totalBytes),
+        if (spec.bundled) "內建" else ModelManager.formatBytes(spec.totalBytes),
         usage.takeIf { it.isNotEmpty() },
         "已停用".takeIf { spec.retired },
     ).joinToString("・")
@@ -181,7 +179,7 @@ private fun ModelRow(spec: ModelSpec, state: InstallState?, usage: String, onCli
         ).filter { it.isNotEmpty() }.joinToString("\n"),
         onClick = onClick,
         trailing = when (st) {
-            InstallState.Installed -> if (usage.isNotEmpty()) ({ Icon(Icons.Outlined.CheckCircle, "使用中", tint = MaterialTheme.extended.success) }) else null
+            InstallState.Installed -> null
             else -> ({ DownloadButton(spec, st) })
         },
     )

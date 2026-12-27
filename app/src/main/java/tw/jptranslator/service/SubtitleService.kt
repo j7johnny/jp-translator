@@ -78,7 +78,7 @@ object SubtitleBus {
 }
 
 /**
- * 影音字幕：擷取手機播放的聲音（或麥克風）→ 語音辨識 → 翻譯 → 浮動字幕視窗。
+ * 即時字幕：擷取手機播放的聲音（或麥克風）→ 語音辨識 → 翻譯 → 浮動字幕視窗。
  */
 class SubtitleService : LifecycleService() {
 
@@ -150,7 +150,7 @@ class SubtitleService : LifecycleService() {
     /** 開始失敗：原因留在字幕頁上；使用者這時可能已經回到別的 App，所以也跳一則短訊息。 */
     private fun fail(message: String): Int {
         SubtitleBus._status.value = message
-        Toast.makeText(this, "影音字幕：$message", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "即時字幕：$message", Toast.LENGTH_LONG).show()
         stopSelf()
         return START_NOT_STICKY
     }
@@ -290,6 +290,7 @@ class SubtitleService : LifecycleService() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(OverlayPalette.PRIMARY)
             .setContentTitle("字幕翻譯中")
             .setContentText("來源：${source.label}")
             .setOngoing(true)
@@ -326,7 +327,7 @@ class SubtitleService : LifecycleService() {
             val nm = context.getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "影音字幕", NotificationManager.IMPORTANCE_LOW),
+                    NotificationChannel(CHANNEL_ID, "即時字幕", NotificationManager.IMPORTANCE_LOW),
                 )
             }
         }

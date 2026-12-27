@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -159,6 +160,15 @@ fun ContextBar(modifier: Modifier = Modifier, content: @Composable RowScope.() -
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
+}
+
+/**
+ * 情境列右邊的那一項（通常是引擎晶片）：拿走左邊剩下的寬度、靠右對齊，放不下時由裡面的元件自己截字。
+ * 不要用「Spacer(weight) + 晶片(weight)」：兩個會平分剩下的寬度，晶片只剩一半、名稱被擠掉。
+ */
+@Composable
+fun RowScope.ContextEnd(content: @Composable () -> Unit) {
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { content() }
 }
 
 /**

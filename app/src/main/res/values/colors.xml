@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 這裡的顏色和 ui/theme/Color.kt 對齊：那邊整組重算時要跟著改 -->
 <resources>
-    <color name="ic_launcher_background">#C8102E</color>
+    <!-- App 啟動的瞬間（Compose 還沒畫出來）視窗的底色：淺色的 surface；深色的在 values-night -->
+    <color name="window_background">#F9F9FF</color>
+
+    <!-- 品牌的種子色：啟動圖示的背景、捷徑圖示的底 -->
+    <color name="brand_seed">#2F5DA8</color>
+
+    <!-- 測試版啟動圖示的背景：success 的綠色 -->
+    <color name="brand_beta">#006D43</color>
 </resources>

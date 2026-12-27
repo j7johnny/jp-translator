@@ -204,11 +204,11 @@ class Experiments(
     private fun List<Long>.avg(): Long = if (isEmpty()) 0 else sum() / size
     private fun List<Double>.mean(): Double = if (isEmpty()) 0.0 else average()
 
-    private fun model(): ModelSpec = translator.localModel(UseCase.SCREEN, Lang.JA) ?: error("還沒有下載本地翻譯模型")
+    private fun model(): ModelSpec = translator.localModel(UseCase.SCREEN, Lang.JA) ?: error("還沒有下載本機翻譯模型")
 
     /** 在 NPU 上翻一次整頁；其實沒在 NPU 上跑時丟例外。 */
     private suspend fun onNpu(): LlmPerf = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.AUTO).also {
-        check(it.device == LlmDevice.NPU) { "NPU 不能用（詳細原因在設定的「本地翻譯的執行位置」）" }
+        check(it.device == LlmDevice.NPU) { "NPU 不能用（詳細原因在「設定 → 翻譯引擎」）" }
     }
 
     // ── 語音辨識速度 ─────────────────────────────────────────────

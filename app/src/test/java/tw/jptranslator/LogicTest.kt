@@ -360,7 +360,7 @@ class LogicTest {
 
     @Test
     fun taiwanTermsConvertBothWays() {
-        // 中翻日前：台灣用語換成本地模型看得懂的說法
+        // 中翻日前：台灣用語換成本機模型看得懂的說法
         assertEquals("請問這附近有便利店嗎？", TaiwanTerms.toMainland("請問這附近有便利商店嗎？"))
         assertEquals("搭地鐵再換乘出租車", TaiwanTerms.toMainland("搭捷運再轉乘計程車"))
         // 日翻中後（OpenCC 之後）：大陸用語換回台灣說法

@@ -41,7 +41,7 @@ object AudioFormat {
 
 class AsrException(message: String) : Exception(message)
 
-/** 本地語音辨識模型的狀態，給 UI 顯示用（時間都是毫秒）。 */
+/** 本機語音辨識模型的狀態，給 UI 顯示用（時間都是毫秒）。 */
 sealed interface AsrStatus {
     data object Idle : AsrStatus
     data class Loading(val name: String, val since: Long = 0) : AsrStatus
@@ -55,13 +55,13 @@ data class AsrResult(
     val lang: Lang,
     val engineLabel: String,
     val decodeMs: Long,
-    /** 用哪個本地模型（[ModelSpec.id]）；雲端是空的。 */
+    /** 用哪個本機模型（[ModelSpec.id]）；雲端是空的。 */
     val modelId: String = "",
 )
 
 /**
- * 語音辨識：本地 sherpa-onnx 模型為主，可選擇用雲端（相容 OpenAI 的 API）備援。
- * 所有本地辨識都在同一條執行緒上依序執行。
+ * 語音辨識：本機 sherpa-onnx 模型為主，可選擇用雲端（相容 OpenAI 的 API）備援。
+ * 所有本機辨識都在同一條執行緒上依序執行。
  */
 class AsrEngine(
     private val models: ModelManager,
@@ -147,7 +147,7 @@ class AsrEngine(
     }
 
     /**
-     * 辨識一段語音。[partial] 為 true 時是說話途中的即時預覽，只用本地模型、不做雲端備援。
+     * 辨識一段語音。[partial] 為 true 時是說話途中的即時預覽，只用本機模型、不做雲端備援。
      */
     suspend fun transcribe(
         samples: FloatArray,
@@ -170,13 +170,13 @@ class AsrEngine(
                 throw e
             } catch (e: Exception) {
                 if (local == null || s.engineMode == EngineMode.CLOUD_ONLY) throw AsrException(e.message ?: "雲端語音辨識失敗")
-                Log.w(TAG, "雲端辨識失敗，改用本地：${e.message}")
+                Log.w(TAG, "雲端辨識失敗，改用本機：${e.message}")
             }
         }
         if (local == null) {
             throw AsrException(
-                if (lang == null) "請先到「設定 → 語音模型」下載可同時辨識中日文的語音模型（例如 SenseVoice）"
-                else "請先到「設定 → 語音模型」下載${lang.label}語音辨識模型",
+                if (lang == null) "請先到「設定 → 模型」下載可同時辨識中日文的語音模型（例如 SenseVoice）"
+                else "請先到「設定 → 模型」下載${lang.label}語音辨識模型",
             )
         }
         return try {
@@ -199,7 +199,7 @@ class AsrEngine(
     }
 
     /**
-     * 可不可以提前辨識（還不確定說完了沒，見 EarlyEndpoint）：辨識到一半停不下來，所以只用夠快的本地模型
+     * 可不可以提前辨識（還不確定說完了沒，見 EarlyEndpoint）：辨識到一半停不下來，所以只用夠快的本機模型
      * （SenseVoice 十秒語音約 0.3 秒），雲端、慢的模型、手機內建的都不做。
      */
     fun canTranscribeEarly(lang: Lang?, useCase: UseCase): Boolean = earlyBlocker(lang, useCase) == null
@@ -207,7 +207,7 @@ class AsrEngine(
     /** 不能提前辨識的原因；可以的話是 null。 */
     fun earlyBlocker(lang: Lang?, useCase: UseCase): String? {
         if (!settings.current.earlyTranslate) return "開關是關著的"
-        val local = modelFor(lang, useCase) ?: return "沒有本地語音模型"
+        val local = modelFor(lang, useCase) ?: return "沒有本機語音模型"
         return when {
             cloudFirst(local) -> "語音辨識用雲端"
             !local.livePreview || local.asrArch.external || local.asrArch == AsrArch.SENSE_VOICE_ACCEL -> "${local.shortName} 不適合（要用 SenseVoice 這類夠快的）"
@@ -215,12 +215,12 @@ class AsrEngine(
         }
     }
 
-    /** 提前辨識：和 [transcribe] 用同一個本地模型，失敗就算了（正式的會照平常的方式再辨識）。 */
+    /** 提前辨識：和 [transcribe] 用同一個本機模型，失敗就算了（正式的會照平常的方式再辨識）。 */
     suspend fun transcribeEarly(samples: FloatArray, lang: Lang?, useCase: UseCase): AsrResult? =
         modelFor(lang, useCase)?.let { transcribeLocal(it, samples, lang, useCase) }
 
     /**
-     * 用指定的本地模型辨識：不看設定裡選的是哪個模型，也不會改用雲端。
+     * 用指定的本機模型辨識：不看設定裡選的是哪個模型，也不會改用雲端。
      * 影片轉字幕用，可以替單一工作指定比較準（比較慢）的模型而不影響平常的設定。
      * [useCase]：記運作時間用；null 是不要記（測速）。
      */
@@ -255,7 +255,7 @@ class AsrEngine(
             AsrArch.MLKIT -> (mlKitAsr ?: throw AsrException("這個版本沒有 ML Kit 語音辨識")).transcribe(samples, l)
             else -> throw AsrException("${spec.name} 不是這種辨識方式")
         }
-        return AsrResult(finish(raw, l), l, "本地・${spec.shortName}", System.currentTimeMillis() - t0)
+        return AsrResult(finish(raw, l), l, "本機・${spec.shortName}", System.currentTimeMillis() - t0)
     }
 
     /** SenseVoice NPU 版實際用的執行位置（還沒載入是 null）。 */
@@ -314,10 +314,10 @@ class AsrEngine(
             }
             val (raw, found) = out
             val detected = lang ?: found ?: Lang.detect(raw)
-            AsrResult(finish(raw, detected), detected, "本地・SenseVoice（${accelUsed?.label ?: "NPU 版"}）", System.currentTimeMillis() - t0)
+            AsrResult(finish(raw, detected), detected, "本機・SenseVoice（${accelUsed?.label ?: "NPU 版"}）", System.currentTimeMillis() - t0)
         }
 
-    /** 用本地模型辨識，並記下花多久（[useCase] 是 null 時不記）。 */
+    /** 用本機模型辨識，並記下花多久（[useCase] 是 null 時不記）。 */
     private suspend fun transcribeLocal(spec: ModelSpec, samples: FloatArray, lang: Lang?, useCase: UseCase?, partial: Boolean = false): AsrResult {
         val r = decodeLocal(spec, samples, lang, useCase).copy(modelId = spec.id)
         if (useCase != null) {
@@ -380,7 +380,7 @@ class AsrEngine(
                     lang != null -> lang
                     else -> Lang.detect(r.text)
                 }
-                AsrResult(finish(r.text, detected), detected, "本地・${spec.name}", System.currentTimeMillis() - t0)
+                AsrResult(finish(r.text, detected), detected, "本機・${spec.name}", System.currentTimeMillis() - t0)
             } finally {
                 stream.release()
             }
@@ -391,7 +391,7 @@ class AsrEngine(
         val want = lang?.takeIf { it in spec.languages } ?: spec.languages.first()
         val t0 = System.currentTimeMillis()
         val raw = NativeGuard.step("asr", "用 ${spec.name} 辨識語音") { engine.transcribe(samples, want) }
-        return AsrResult(finish(raw, want), want, "本地・${spec.name}", System.currentTimeMillis() - t0)
+        return AsrResult(finish(raw, want), want, "本機・${spec.name}", System.currentTimeMillis() - t0)
     }
 
     /** 清掉雜訊產生的單獨標點、多餘空白；中文轉成台灣正體。 */

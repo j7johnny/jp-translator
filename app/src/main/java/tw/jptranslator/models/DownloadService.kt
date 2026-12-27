@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.R
+import tw.jptranslator.service.OverlayPalette
 import tw.jptranslator.ui.MainActivity
 
 /**
@@ -80,6 +81,7 @@ class DownloadService : LifecycleService() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(OverlayPalette.PRIMARY)
             .setContentTitle("下載翻譯模型")
             .setContentText(text)
             .setOnlyAlertOnce(true)

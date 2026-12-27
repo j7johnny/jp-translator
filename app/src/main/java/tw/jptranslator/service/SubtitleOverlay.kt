@@ -16,6 +16,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import tw.jptranslator.core.Settings
 import kotlin.math.abs
 
@@ -36,7 +37,7 @@ class SubtitleOverlay(
     private var attached = false
 
     private val sourceView = TextView(context).apply {
-        setTextColor(Color.argb(210, 255, 255, 255))
+        setTextColor(OverlayPalette.ON_SCRIM_DIM)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, settings.subtitleFontSp * 0.68f)
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.START
@@ -44,7 +45,7 @@ class SubtitleOverlay(
     }
 
     private val textView = TextView(context).apply {
-        setTextColor(Color.WHITE)
+        setTextColor(OverlayPalette.ON_SCRIM)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, settings.subtitleFontSp.toFloat())
         typeface = Typeface.DEFAULT_BOLD
         maxLines = 4
@@ -55,7 +56,7 @@ class SubtitleOverlay(
 
     private val closeView = TextView(context).apply {
         text = "✕"
-        setTextColor(Color.argb(200, 255, 255, 255))
+        setTextColor(OverlayPalette.ON_SCRIM_DIM)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         setPadding(dp(10), dp(4), dp(10), dp(4))
         setOnClickListener { onClose() }
@@ -70,8 +71,9 @@ class SubtitleOverlay(
 
     private val root = FrameLayout(context).apply {
         background = GradientDrawable().apply {
-            cornerRadius = dp(6).toFloat()
-            setColor(Color.argb((settings.subtitleOpacity * 255).toInt().coerceIn(0, 255), 0, 0, 0))
+            cornerRadius = dp(12).toFloat()
+            // 底色固定用深色（不透明度是使用者調的）：底下的影片是深是淺，白色的字都看得清楚
+            setColor(ColorUtils.setAlphaComponent(OverlayPalette.SCRIM, (settings.subtitleOpacity * 255).toInt().coerceIn(0, 255)))
         }
         addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(

@@ -98,7 +98,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // PP-OCR 出了問題、改用內建的：在畫面上說一聲（不然只有設定頁看得到）
         viewModelScope.launch {
             g.ocr.paddleError.collect { reason ->
-                if (reason != null) _ui.update { it.copy(message = "PP-OCR 這次不能用，改用內建的 ML Kit（$reason）。可以到「設定 → 文字辨識」再試一次") }
+                if (reason != null) _ui.update { it.copy(message = "PP-OCR 這次不能用，改用內建的 ML Kit（$reason）。可以到「設定 → 模型」再試一次") }
             }
         }
         // 手機變熱：即時翻譯放慢（看 liveIntervalMs）、很熱就先暫停（看 wantsLiveFrame），並提醒一次
@@ -162,9 +162,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         heatNoticeLevel = h
         heatNoticeAt = now
         val text = if (h == Heat.HOT) {
-            "手機很熱：即時翻譯先暫停了，降溫後會自動繼續；按快門、按住翻譯照樣可以用。不用的時候可以先離開相機，讓手機降溫"
+            "手機很熱，即時翻譯先暫停，降溫後會自動繼續。拍照、按住翻譯照樣可以用"
         } else {
-            "手機有點熱：即時翻譯放慢了一點。不用的時候可以先離開相機，讓手機降溫"
+            "手機有點熱，即時翻譯放慢了一點。不用時先離開相機可以降溫"
         }
         _ui.update { it.copy(message = text) }
     }
@@ -288,7 +288,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val bitmap = _ui.value.frozen ?: return
         val s = g.settings.current
         if (!s.cloudReady) {
-            _ui.update { it.copy(message = "請先到「設定」選擇雲端服務並輸入 API Key，才能使用雲端精翻") }
+            _ui.update { it.copy(message = "請先到「設定 → 翻譯引擎」設定雲端服務，才能使用雲端精翻") }
             return
         }
         val cfg = s.cloudConfig()

@@ -106,7 +106,7 @@ object CrashReporter {
         if (abort.exists()) {
             reports += Report(
                 abort.lastModified(),
-                "本地翻譯模型中止",
+                "本機翻譯模型中止",
                 header(context, abort.lastModified()) + runCatching { abort.readText() }.getOrDefault(""),
             )
         }

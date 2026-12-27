@@ -24,7 +24,10 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.service.VideoSubtitleService
 
-/** 影片服務整個跑一遍（不需要模型：已經辨識好的中文影片，只剩整理和存檔）。 */
+/**
+ * 影片服務整個跑一遍（不需要模型：自動判斷語言、已經辨識好而且整部都是中文的影片，句子本來就是要翻成的語言，
+ * 只剩整理和存檔。指定「中文」的影片從 1.9.1 起會翻成日文，那就需要模型了）。
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class VideoServiceTest {
@@ -32,7 +35,7 @@ class VideoServiceTest {
     private val store get() = VideoSubtitleBus.store
 
     private fun add(id: String, phase: VideoJobPhase) {
-        store.add(VideoJob(id = id, uri = "content://x/$id", displayName = "$id.mp4", phase = phase, options = VideoJobOptions(sourceLang = Lang.ZH)))
+        store.add(VideoJob(id = id, uri = "content://x/$id", displayName = "$id.mp4", phase = phase, options = VideoJobOptions(sourceLang = null)))
         repeat(20) { store.appendSegment(id, RecognizedSegment(it * 2000L, it * 2000L + 1500, "第${it}句", "zh")) }
         store.saveRecognitionState(id, RecognitionState(40_000, complete = true))
     }

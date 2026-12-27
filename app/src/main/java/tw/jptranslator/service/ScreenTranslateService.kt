@@ -1154,6 +1154,7 @@ class ScreenTranslateService : LifecycleService() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(OverlayPalette.PRIMARY)
             .setContentTitle("螢幕翻譯已開啟")
             .setContentText("用畫面上的浮動按鈕「譯」操作；把它往內拉出來（或長按）叫出選單可以結束，或按這裡的「停止」")
             .setOngoing(true)

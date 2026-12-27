@@ -46,10 +46,12 @@ fun LanguagePair(
     enabled: Boolean = true,
     swappable: Boolean = true,
     autoLabel: String = "自動偵測",
+    autoShort: String = "自動",
 ) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         LangButton(
-            label = source?.label ?: autoLabel,
+            // 按鈕上用短的（情境列還要放引擎晶片），選單裡才寫完整的
+            label = source?.label ?: autoShort,
             description = "來源語言：${source?.label ?: autoLabel}",
             enabled = enabled,
             options = buildList<Pair<Lang?, String>> {
@@ -60,13 +62,13 @@ fun LanguagePair(
             onSelect = onSource,
         )
         if (source != null && swappable) {
-            IconButton(onClick = { onSource(source.other) }, enabled = enabled) {
+            IconButton(onClick = { onSource(source.other) }, Modifier.size(40.dp), enabled = enabled) {
                 Icon(Icons.Outlined.SwapHoriz, "對調：改成${source.other.label}翻${source.label}")
             }
         } else {
             Icon(
                 Icons.AutoMirrored.Outlined.ArrowForward, null,
-                Modifier.padding(horizontal = 12.dp).size(20.dp),
+                Modifier.padding(horizontal = 10.dp).size(20.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

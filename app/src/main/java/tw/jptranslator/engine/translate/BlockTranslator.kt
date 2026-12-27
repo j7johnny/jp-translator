@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 畫面上一塊一塊的文字（相機、螢幕）排隊翻譯：同時翻 [parallel] 塊，哪一塊翻完就補下一塊。
- * 本地模型幾句一起算，總速度比一句一句算快得多；字多的畫面（漫畫、文章）差別最明顯。
+ * 本機模型幾句一起算，總速度比一句一句算快得多；字多的畫面（漫畫、文章）差別最明顯。
  *
  * 呼叫端只要一直用 [want] 告訴它「現在畫面上想翻的文字」（依重要程度排序），
  * 再從 [translations] 拿已經翻好的結果。
@@ -245,7 +245,7 @@ class BlockTranslator(
     companion object {
         const val MAX_ENTRIES = 400
 
-        /** 最多同時翻幾塊（和本地模型的上限一致）。 */
+        /** 最多同時翻幾塊（和本機模型的上限一致）。 */
         const val MAX_PARALLEL = 8
     }
 }

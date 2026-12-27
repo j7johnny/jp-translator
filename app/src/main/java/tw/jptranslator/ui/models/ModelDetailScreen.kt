@@ -77,7 +77,6 @@ fun ModelDetailScreen(id: String) {
 
     SubPage(spec.shortName, onBack = nav.back) {
         Column(Modifier.padding(horizontal = PagePadding + 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(spec.name, style = MaterialTheme.typography.headlineSmall)
             ModelFacts.tagline(spec).takeIf { it.isNotEmpty() }?.let {
                 Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

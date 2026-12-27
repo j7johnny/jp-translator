@@ -217,7 +217,7 @@ class VideoSubtitleRunner(
     }
 
     /**
-     * 這個工作要用的本地語音模型。回傳 null 代表沒有合適的本地模型，交給 [tw.jptranslator.engine.asr.AsrEngine.transcribe]
+     * 這個工作要用的本機語音模型。回傳 null 代表沒有合適的本機模型，交給 [tw.jptranslator.engine.asr.AsrEngine.transcribe]
      * 決定（有開雲端語音辨識就用雲端，否則會丟出「請先下載模型」的說明）。
      */
     private fun resolveModel(options: VideoJobOptions): ModelSpec? {
@@ -226,7 +226,7 @@ class VideoSubtitleRunner(
         val spec = graph.models.spec(wanted)?.takeIf { it.kind == ModelKind.ASR }
             ?: throw VideoJobException("找不到指定的語音模型（$wanted）")
         if (!graph.models.isInstalled(spec)) {
-            throw VideoJobException("指定的語音模型「${spec.name}」還沒下載，請先到「設定 → 語音模型」下載")
+            throw VideoJobException("指定的語音模型「${spec.name}」還沒下載，請先到「設定 → 模型」下載")
         }
         if (!supportsLanguage(spec, lang)) {
             throw VideoJobException(
@@ -285,7 +285,7 @@ class VideoSubtitleRunner(
         override fun offCpu(t: Translation): Boolean {
             val off = !t.local || graph.translator.lastOnNpu
             // 實際用什麼翻的寫在卡片上（自動挑到的、NPU 失敗改用 CPU 的都看得到）
-            val name = t.engineLabel.removePrefix("本地・").replace("（NPU）", "") + if (!t.local) "" else if (off) "・NPU" else "・CPU"
+            val name = t.engineLabel.removePrefix("本機・").replace("（NPU）", "") + if (!t.local) "" else if (off) "・NPU" else "・CPU"
             if (name != shown) {
                 shown = name
                 store.update(id) { it.copy(translatorName = name, translatingTogether = if (off) it.translatingTogether else false) }

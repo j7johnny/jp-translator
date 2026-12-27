@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.core.Lang
@@ -62,6 +63,7 @@ import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.BigTextDialog
 import tw.jptranslator.ui.components.ContextBar
+import tw.jptranslator.ui.components.ContextEnd
 import tw.jptranslator.ui.components.EmptyState
 import tw.jptranslator.ui.components.FeaturePage
 import tw.jptranslator.ui.components.LanguagePair
@@ -108,8 +110,7 @@ fun TextScreen(vm: TextViewModel, incomingText: String?, onIncomingConsumed: () 
         context = {
             ContextBar {
                 LanguagePair(vm.source, { vm.source = it }, allowAuto = true)
-                Spacer(Modifier.weight(1f))
-                EngineChip(Modifier.weight(1f, fill = false), slots = TEXT_SLOTS)
+                ContextEnd { EngineChip(slots = TEXT_SLOTS) }
             }
         },
     ) { padding ->
@@ -257,7 +258,19 @@ private fun ResultCard(
         Column(Modifier.fillMaxWidth()) {
             if (r.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${r.from.label} → ${r.to.label}", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${r.from.label} → ${r.to.label}", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    // 是誰翻的（本機的哪個模型，或雲端）：靠右，太長就截掉
+                    Text(
+                        r.engine,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 when {
                     r.translation.isNotEmpty() -> SelectionContainer {
                         Text(r.translation, style = MaterialTheme.typography.titleMedium.forLang(r.to), color = scheme.onSurface)
@@ -274,17 +287,6 @@ private fun ResultCard(
                 IconButton(onClick = onSpeak, enabled = ready) { Icon(Icons.AutoMirrored.Outlined.VolumeUp, "朗讀譯文") }
                 IconButton(onClick = onBig, enabled = ready) { Icon(Icons.Outlined.Fullscreen, "放大給對方看") }
                 IconButton(onClick = onShare, enabled = ready) { Icon(Icons.Outlined.Share, "分享譯文") }
-                Spacer(Modifier.weight(1f))
-                if (r.engine.isNotEmpty()) {
-                    Text(
-                        r.engine,
-                        Modifier.padding(end = 12.dp).weight(2f, fill = false),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }

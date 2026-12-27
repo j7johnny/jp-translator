@@ -111,9 +111,9 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!g.asr.hasLocalModel(lang) && !g.settings.current.cloudAsrEnabled) {
             _toast.value = if (lang == null) {
-                "自動模式需要能同時辨識中日文的語音模型，請先到「設定 → 語音模型」下載 SenseVoice 或 Qwen3-ASR"
+                "自動對話需要能同時辨識兩種語言的語音模型，請先到「設定 → 模型」下載 SenseVoice 或 Qwen3-ASR"
             } else {
-                "請先到「設定 → 語音模型」下載${lang.label}語音辨識模型"
+                "請先到「設定 → 模型」下載${lang.label}的語音辨識模型"
             }
             return
         }
@@ -142,7 +142,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                         is SpeechEvent.Final -> {
                             _listen.update { it.copy(partial = "", speaking = false, status = statusText(mode)) }
                             // 譯文下方的小字也寫是哪一種語音辨識（例如「SenseVoice（NPU）0.06 秒」）
-                            val asr = ev.result.engineLabel.removePrefix("本地・").takeIf { it.isNotBlank() }
+                            val asr = ev.result.engineLabel.removePrefix("本機・").takeIf { it.isNotBlank() }
                                 ?.let { "$it ${"%.2f".format(ev.result.decodeMs / 1000.0)} 秒" }
                             submit(ev.result.text, ev.result.lang, speak = true, asrLabel = asr, ahead = early.take(ev.earlyId), heard = ev)
                             if (mode != ListenMode.AUTO) stopRequested = true
@@ -167,9 +167,9 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun statusText(mode: ListenMode) = when (mode) {
-        ListenMode.ZH -> "請說中文…（說完會自動翻譯，也可以再按一次）"
-        ListenMode.JA -> "日本語でどうぞ…（話し終わると自動で翻訳します）"
-        ListenMode.AUTO -> "自動對話中：雙方輪流說話即可"
+        ListenMode.ZH -> "請說中文，說完會自動翻譯"
+        ListenMode.JA -> "日本語でどうぞ。話し終わると自動で翻訳します"
+        ListenMode.AUTO -> "雙方輪流說話，會自動判斷語言"
         ListenMode.NONE -> null
     }
 
@@ -257,7 +257,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // 只有真的沒有語音資料時才提示；念到一半被打斷不算
             if (!g.speaker.isAvailable(lang)) {
-                _toast.value = "手機沒有${lang.label}語音，請到系統設定 → 文字轉語音 下載語音資料"
+                _toast.value = "手機沒有${lang.label}的語音，請到系統設定的「文字轉語音」下載語音資料"
                 return@launch
             }
             g.speaker.speak(text, lang)

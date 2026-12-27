@@ -85,7 +85,7 @@ class ModePlanTest {
         val pinned = pick(UseCase.SCREEN, ModelSlot.LLM, many, pinned = "galtransl-v4-4b", accept = canZh)
         assertEquals("hy-mt3-1.8b", pinned.spec?.id)
         assertFalse(pinned.pinned)
-        // 只有只會日翻中的模型：中翻日沒有本地模型可用
+        // 只有只會日翻中的模型：中翻日沒有本機模型可用
         assertNull(pick(UseCase.SCREEN, ModelSlot.LLM, setOf("galtransl-v4-4b"), accept = canZh).spec)
     }
 

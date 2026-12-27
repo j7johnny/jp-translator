@@ -82,7 +82,7 @@ data class BenchState(
 
     /** 可以複製給開發者看的文字報告。 */
     fun report(): String = buildString {
-        appendLine("旅日翻譯 本地模型測速")
+        appendLine("旅日翻譯 本機模型測速")
         appendLine("模型：$model")
         for (r in rows) {
             val p = r.perf
@@ -113,7 +113,7 @@ data class BenchState(
 }
 
 /**
- * 在這支手機上實測本地翻譯模型：試幾種「執行緒數 × 同時翻幾句」的組合，找出最快的。
+ * 在這支手機上實測本機翻譯模型：試幾種「執行緒數 × 同時翻幾句」的組合，找出最快的。
  * 每支手機的核心配置不同，最快的組合要實際跑過才知道。
  * 執行緒數、同時翻幾句只對 CPU 有用，所以這些組合一律在 CPU 上測；最後再用最快的 CPU 組合和 NPU 比翻整頁（[PageCompare]）。
  */
@@ -138,7 +138,7 @@ class Benchmark(
         if (job?.isActive == true) return
         val model = translator.localModel(UseCase.SCREEN, Lang.JA)
         if (model == null) {
-            _state.value = BenchState(error = "還沒有下載本地翻譯模型")
+            _state.value = BenchState(error = "還沒有下載本機翻譯模型")
             return
         }
         val combos = combos(Runtime.getRuntime().availableProcessors())

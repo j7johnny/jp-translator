@@ -1,12 +1,436 @@
 package tw.jptranslator.ui.settings
 
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import tw.jptranslator.App
+import tw.jptranslator.core.ASR_PRESETS
+import tw.jptranslator.core.CloudProvider
 import tw.jptranslator.core.Settings
+import tw.jptranslator.engine.cloud.cloudConfig
+import tw.jptranslator.ui.components.Banner
+import tw.jptranslator.ui.components.ChipChoice
+import tw.jptranslator.ui.components.HelpText
+import tw.jptranslator.ui.components.LocalMessenger
+import tw.jptranslator.ui.components.PagePadding
+import tw.jptranslator.ui.components.RadioItem
+import tw.jptranslator.ui.components.SettingsGroup
+import tw.jptranslator.ui.components.SettingsItem
+import tw.jptranslator.ui.components.SwitchItem
+import tw.jptranslator.ui.components.Tone
 
+/** 「測試連線」「載入模型清單」的結果，顯示成一張橫幅。 */
+private data class CloudCheck(val tone: Tone, val title: String, val text: String)
 
+/** 模型清單超過這麼多個才顯示搜尋（OpenRouter 有幾百個；多數服務只有十幾個）。 */
+private const val SEARCH_FROM = 12
+
+/**
+ * 設定 → 翻譯引擎的「雲端服務」：選服務、填 API 金鑰、選模型、測試連線。
+ * 由上到下：一張「雲端服務」（服務、網址、金鑰）、一張「雲端模型」（推薦的、自己輸入、向服務查清單）、「測試連線」和結果。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun CloudSection(s: Settings) { Text("雲端服務（重做中）") }
+internal fun CloudSection(s: Settings) {
+    val g = App.graph
+    val context = LocalContext.current
+    val messenger = LocalMessenger.current
+    val scope = rememberCoroutineScope()
+    val p = s.cloudProvider
+    // 測試、查清單要等網路；等的時候換了服務，回來的結果就不是現在這一家的，不要顯示
+    val shownProvider by rememberUpdatedState(p)
+    var pickingProvider by rememberSaveable { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var check by remember { mutableStateOf<CloudCheck?>(null) }
+    var loadingModels by remember { mutableStateOf(false) }
+    var modelList by remember { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(p) {
+        check = null
+        modelList = null
+    }
 
+    // 「其他模型」輸入框裡的字。不能每次都從設定推回來：打到一半剛好和推薦的某個模型同名
+    // （想打 xxx-flash-preview，打到 xxx-flash 時），輸入框會被清空。
+    var customModel by remember(p) { mutableStateOf(s.cloudModelId(p).takeIf { p.option(it) == null }.orEmpty()) }
+
+    fun setModel(id: String) = g.settings.update {
+        val m = if (id.isBlank()) it.cloudModels - p else it.cloudModels + (p to id.trim())
+        it.copy(cloudModels = m)
+    }
+
+    fun loadModels() {
+        loadingModels = true
+        check = null
+        scope.launch {
+            try {
+                val list = g.cloud.listModels(s.cloudConfig(p))
+                if (shownProvider == p) {
+                    if (list.isEmpty()) check = CloudCheck(Tone.WARNING, "沒有找到可用的模型", "${p.shortName} 沒有回傳任何模型。") else modelList = list
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (shownProvider == p) check = CloudCheck(Tone.ERROR, "載入模型清單失敗", e.message ?: e.toString())
+            }
+            loadingModels = false
+        }
+    }
+
+    fun test() {
+        testing = true
+        check = null
+        scope.launch {
+            val result = try {
+                val out = g.cloud.test(s.cloudConfig(p))
+                CloudCheck(Tone.SUCCESS, "連線成功", "ありがとうございます → ${g.openCC.s2twp(out)}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                CloudCheck(Tone.ERROR, "連線失敗", e.message ?: e.toString())
+            }
+            if (shownProvider == p) check = result
+            testing = false
+        }
+    }
+
+    val keyReady = s.cloudKey(p).isNotBlank() || p.keyOptional
+
+    SettingsGroup(
+        "雲端服務",
+        footer = "本機模型翻不出來、或選「雲端優先」時使用；相機的「雲端精翻」也會用它。" +
+            "各家的 API 金鑰分開保存，只存在這支手機的 App 私有空間。",
+    ) {
+        SettingsItem("服務", body = p.description, value = p.shortName, onClick = { pickingProvider = true })
+        // 每一家有自己的網址和金鑰：換了服務，輸入框整個換新的（順便把「顯示金鑰」收回去）
+        key(p) {
+            if (p == CloudProvider.CUSTOM) {
+                SettingField(
+                    s.cloudCustomBaseUrl,
+                    { v -> g.settings.update { it.copy(cloudCustomBaseUrl = v) } },
+                    label = "API 網址",
+                    supportingText = "例如 http://192.168.1.10:11434/v1",
+                    keyboardType = KeyboardType.Uri,
+                )
+            }
+            SecretField(
+                if (p.keyOptional) "API 金鑰（沒有可以留空）" else "${p.shortName} API 金鑰",
+                s.cloudKey(p),
+                { v -> g.settings.update { it.copy(cloudKeys = it.cloudKeys + (p to v)) } },
+            )
+        }
+        if (p.keyUrl.isNotBlank()) {
+            TextButton(
+                onClick = {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.keyUrl))) }
+                        .onFailure { messenger.show("找不到可以開網頁的 App") }
+                },
+                // 按鈕自己左右有 12dp，往外推一點，字才會和上面的輸入框對齊
+                Modifier.padding(horizontal = PagePadding - 12.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("到 ${p.shortName} 網站建立 API 金鑰")
+            }
+        }
+    }
+
+    SettingsGroup("雲端模型") {
+        val current = s.cloudModelId(p)
+        p.models.forEach { m ->
+            RadioItem(
+                m.label,
+                current == m.id,
+                {
+                    customModel = ""
+                    setModel(m.id)
+                },
+                body = m.note + if (!m.vision) "・不支援照片" else "",
+            )
+        }
+        key(p) {
+            SettingField(
+                customModel,
+                { v ->
+                    customModel = v
+                    setModel(v)
+                },
+                label = if (p.models.isEmpty()) "模型名稱" else "其他模型（輸入名稱）",
+            )
+        }
+        SettingsItem(
+            "載入模型清單",
+            body = if (keyReady) "向 ${p.shortName} 查詢現在可以用的模型" else "先填 API 金鑰",
+            enabled = !loadingModels && keyReady,
+            onClick = ::loadModels,
+            trailing = if (loadingModels) ({ CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }) else null,
+        )
+    }
+
+    Column(Modifier.padding(horizontal = PagePadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilledTonalButton(onClick = ::test, enabled = s.cloudReady && !testing) {
+                if (testing) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(if (testing) "測試中…" else "測試連線")
+            }
+            missingForCloud(s)?.let { HelpText(it) }
+        }
+        check?.let { Banner(it.text, tone = it.tone, title = it.title) }
+    }
+
+    if (pickingProvider) {
+        ModalBottomSheet(onDismissRequest = { pickingProvider = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            CloudProviderList(p, hasKey = { s.cloudKey(it).isNotBlank() }) { chosen ->
+                g.settings.update { it.copy(cloudProvider = chosen) }
+                pickingProvider = false
+            }
+        }
+    }
+    modelList?.takeIf { it.isNotEmpty() }?.let { list ->
+        ModalBottomSheet(onDismissRequest = { modelList = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            CloudModelList(p, list, s.cloudModelId(p)) { id ->
+                // 從清單選的不在推薦的幾個裡面，就寫進「其他模型」那一格
+                customModel = if (p.option(id) == null) id else ""
+                setModel(id)
+                modelList = null
+            }
+        }
+    }
+}
+
+/** 還缺什麼才能測試連線（和 [Settings.cloudReady] 的條件一樣）；都齊了是 null。 */
+private fun missingForCloud(s: Settings): String? = when {
+    s.cloudBaseUrl().isBlank() -> "先填 API 網址"
+    s.cloudKey().isBlank() && !s.cloudProvider.keyOptional -> "先填 API 金鑰"
+    s.cloudModelId().isBlank() -> "先填模型名稱"
+    else -> null
+}
+
+/** 選雲端服務（放在面板裡）。已經填過金鑰的那幾家右邊有鑰匙：每家的金鑰各自保存，換來換去不會不見。 */
 @Composable
-internal fun CloudAsrSection(s: Settings) { Text("雲端語音辨識（重做中）") }
+internal fun CloudProviderList(selected: CloudProvider, hasKey: (CloudProvider) -> Boolean, onSelect: (CloudProvider) -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 24.dp),
+    ) {
+        Text(
+            "選雲端服務",
+            Modifier.padding(horizontal = PagePadding).padding(bottom = 8.dp),
+            style = MaterialTheme.typography.titleLarge,
+        )
+        CloudProvider.entries.forEach { p ->
+            RadioItem(
+                p.label,
+                p == selected,
+                { onSelect(p) },
+                body = p.description,
+                trailing = if (hasKey(p)) ({ Icon(Icons.Outlined.Key, "已填 API 金鑰", tint = MaterialTheme.colorScheme.onSurfaceVariant) }) else null,
+            )
+        }
+    }
+}
+
+/** 向服務查到的模型清單（放在面板裡），點一個就用它。很多個的時候上面有搜尋。 */
+@Composable
+internal fun CloudModelList(provider: CloudProvider, models: List<String>, current: String, onPick: (String) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val shown = remember(models, query) {
+        val q = query.trim()
+        if (q.isEmpty()) models else models.filter { it.contains(q, ignoreCase = true) }
+    }
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item {
+            Text(
+                "${provider.shortName} 可用的模型",
+                Modifier.padding(horizontal = PagePadding).padding(bottom = 8.dp),
+                style = MaterialTheme.typography.titleLarge,
+            )
+        }
+        if (models.size > SEARCH_FROM) {
+            item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜尋 ${models.size} 個模型") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding, vertical = 8.dp),
+                )
+            }
+        }
+        if (shown.isEmpty()) {
+            item { HelpText("沒有名稱裡有「${query.trim()}」的模型", Modifier.padding(PagePadding)) }
+        }
+        items(shown, key = { it }) { id ->
+            RadioItem(id, id == current, { onPick(id) })
+        }
+    }
+}
+
+/**
+ * 設定 → 翻譯引擎的「雲端語音辨識」（選用）：打開才顯示常用服務、網址、金鑰、模型。
+ */
+@Composable
+internal fun CloudAsrSection(s: Settings) {
+    val g = App.graph
+    SettingsGroup(
+        "雲端語音辨識",
+        footer = "選用。本機語音模型無法使用、或選「雲端優先」時，改用相容 OpenAI 的語音辨識 API。",
+    ) {
+        SwitchItem("使用雲端語音辨識", s.cloudAsrEnabled, { v -> g.settings.update { it.copy(cloudAsrEnabled = v) } })
+        AnimatedVisibility(s.cloudAsrEnabled) {
+            Column {
+                val url = s.cloudAsrBaseUrl.trimEnd('/')
+                Column(Modifier.fillMaxWidth().then(GroupContent), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("常用服務", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // 點一個就把網址和模型填好；網址改成別的，就沒有一個是選取的
+                    ChipChoice(
+                        ASR_PRESETS.map { it.baseUrl to it.label },
+                        url,
+                        { chosen ->
+                            ASR_PRESETS.firstOrNull { it.baseUrl == chosen }?.let { preset ->
+                                g.settings.update { it.copy(cloudAsrBaseUrl = preset.baseUrl, cloudAsrModel = preset.model) }
+                            }
+                        },
+                    )
+                    ASR_PRESETS.firstOrNull { it.baseUrl == url }?.let { HelpText("${it.label}：${it.note}") }
+                }
+                SettingField(
+                    s.cloudAsrBaseUrl,
+                    { v -> g.settings.update { it.copy(cloudAsrBaseUrl = v) } },
+                    label = "API 網址",
+                    keyboardType = KeyboardType.Uri,
+                )
+                SecretField(
+                    "API 金鑰",
+                    s.cloudAsrApiKey,
+                    { v -> g.settings.update { it.copy(cloudAsrApiKey = v) } },
+                    supportingText = "留空就用上面同一家服務的 API 金鑰",
+                )
+                SettingField(
+                    s.cloudAsrModel,
+                    { v -> g.settings.update { it.copy(cloudAsrModel = v) } },
+                    label = "模型名稱",
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 直接存進設定的單行輸入框（放在 SettingsGroup 裡，自己帶邊距）。[onChange] 拿到的是去掉頭尾空白的內容。
+ *
+ * 打字時以輸入框自己的內容為準：設定是存好之後才繞一圈回來的，直接拿它當輸入框的內容，打快一點會跳字、掉字。
+ * 設定從別的地方改了（選了常用服務、從清單選了模型）才跟著換。
+ */
+@Composable
+private fun SettingField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    supportingText: String? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    secret: Boolean = false,
+) {
+    val context = LocalContext.current
+    val messenger = LocalMessenger.current
+    var text by remember { mutableStateOf(value) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(value) { if (text.trim() != value) text = value }
+
+    fun set(v: String) {
+        text = v
+        onChange(v.trim())
+    }
+
+    OutlinedTextField(
+        value = text,
+        onValueChange = ::set,
+        label = { Text(label) },
+        supportingText = supportingText?.let { { Text(it) } },
+        singleLine = true,
+        visualTransformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboardType, autoCorrectEnabled = false),
+        trailingIcon = if (!secret) {
+            null
+        } else {
+            {
+                // 金鑰很長，幾乎都是從網頁複製過來的：空的時候給「貼上」，有內容之後換成「顯示／隱藏」
+                if (text.isEmpty()) {
+                    IconButton(onClick = {
+                        val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                        val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+                        if (pasted.isEmpty()) messenger.show("剪貼簿裡沒有文字") else set(pasted)
+                    }) { Icon(Icons.Outlined.ContentPaste, "貼上") }
+                } else {
+                    IconButton(onClick = { visible = !visible }) {
+                        Icon(if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (visible) "隱藏金鑰" else "顯示金鑰")
+                    }
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().then(GroupContent),
+    )
+}
+
+/** API 金鑰的輸入框：預設遮起來，可以顯示／隱藏；空的時候可以直接貼上。 */
+@Composable
+internal fun SecretField(label: String, value: String, onChange: (String) -> Unit, supportingText: String? = null) {
+    SettingField(value, onChange, label, supportingText = supportingText, secret = true)
+}

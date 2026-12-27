@@ -41,16 +41,16 @@ class TranslateException(message: String) : Exception(message)
 
 data class Translation(
     val text: String,
-    /** 顯示在譯文下方的小字，例如「本地・Hy-MT3 1.8B」 */
+    /** 顯示在譯文下方的小字，例如「本機・Hy-MT3 1.8B」 */
     val engineLabel: String,
     val local: Boolean,
 )
 
-/** 這一次指定要用的本地翻譯模型（例如影片換一個模型重翻），不管設定裡選的。[device]：在哪裡算，null 是照建議。 */
+/** 這一次指定要用的本機翻譯模型（例如影片換一個模型重翻），不管設定裡選的。[device]：在哪裡算，null 是照建議。 */
 data class LlmChoice(val modelId: String, val device: LlmDevice? = null)
 
 /**
- * 決定這次要用本地模型還是雲端，並統一處理輸出：
+ * 決定這次要用本機模型還是雲端，並統一處理輸出：
  * 清掉多餘的說明、中文一律轉成台灣正體字與用語。
  */
 class TranslationService(
@@ -84,7 +84,7 @@ class TranslationService(
         "${useCase.name}|${from.code}>${to.code}|${Glossaries.signature(terms)}:${text.trim()}"
 
     /**
-     * [useCase] 要用的本地翻譯模型（必須已下載）：指定的，或照那種用法的偏好自動挑的。
+     * [useCase] 要用的本機翻譯模型（必須已下載）：指定的，或照那種用法的偏好自動挑的。
      * [from] 給了的話只挑會翻這個方向的（有的模型只會日翻中）。
      */
     fun localModel(useCase: UseCase, from: Lang? = null): ModelSpec? =
@@ -109,7 +109,7 @@ class TranslationService(
     }
 
     /**
-     * 這一句實際要用的本地模型。[standIn]：不是這個用法最適合的，只是先借用已經載入的；
+     * 這一句實際要用的本機模型。[standIn]：不是這個用法最適合的，只是先借用已經載入的；
      * [prefetchBest]：同時在背景載入最適合的。
      */
     data class Pick(
@@ -121,7 +121,7 @@ class TranslationService(
     )
 
     /**
-     * 這一句實際要用哪個本地模型。最適合的模型（[localModel]）還沒載入時：
+     * 這一句實際要用哪個本機模型。最適合的模型（[localModel]）還沒載入時：
      * 1. 載入它就得卸掉別的用法正在用的模型（例如背景的影片轉字幕、螢幕翻譯，記憶體放不下兩個）：
      *    不載入，先借用已經載入、也會這個方向的模型，免得兩邊輪流把對方卸掉、每一句都重新載入。
      * 2. 有另一個已經載入、也會這個方向的模型，而且兩個放得下：先用它翻（不用等），同時在背景載入最適合的，
@@ -188,14 +188,14 @@ class TranslationService(
     }
 
     /**
-     * 畫面上很多塊文字一起翻時，同時送幾塊。本地模型照設定（幾句一起算比較快）；
+     * 畫面上很多塊文字一起翻時，同時送幾塊。本機模型照設定（幾句一起算比較快）；
      * 會先用雲端的時候最多 [CLOUD_PARALLEL] 塊，一次送太多容易被服務商限流。
      */
     fun blockParallel(useCase: UseCase, from: Lang): Int {
         val s = settings.current
         if (s.llmParallel <= CLOUD_PARALLEL) return s.llmParallel
         val localFirst = when (s.engineMode) {
-            // 沒有會翻這個方向的本地模型時，實際上是送雲端
+            // 沒有會翻這個方向的本機模型時，實際上是送雲端
             EngineMode.LOCAL_ONLY, EngineMode.LOCAL_FIRST -> localModel(useCase, from) != null
             EngineMode.CLOUD_FIRST -> !cloudAvailable()
             EngineMode.CLOUD_ONLY -> false
@@ -205,7 +205,7 @@ class TranslationService(
 
     /**
      * 現在可不可以提前翻一句（還不確定對方說完了沒）：不能影響真的要用的翻譯，所以只在
-     * 會先用本地模型、那個模型已經載好、而且沒有任何翻譯在跑或排隊的時候。
+     * 會先用本機模型、那個模型已經載好、而且沒有任何翻譯在跑或排隊的時候。
      */
     fun canTranslateEarly(useCase: UseCase, from: Lang): Boolean {
         val s = settings.current
@@ -223,12 +223,12 @@ class TranslationService(
         to: Lang,
         contextLines: List<ContextLine> = emptyList(),
         purpose: Purpose = Purpose.CONVERSATION,
-        /** 哪一種用法（決定用哪個本地模型）。 */
+        /** 哪一種用法（決定用哪個本機模型）。 */
         useCase: UseCase = UseCase.CONVERSATION,
         useCache: Boolean = purpose == Purpose.SIGN || purpose == Purpose.SCREEN,
-        /** 提前翻譯（見 [canTranslateEarly]）：只用本地模型，失敗就算了，不重試也不改用雲端。 */
+        /** 提前翻譯（見 [canTranslateEarly]）：只用本機模型，失敗就算了，不重試也不改用雲端。 */
         early: EarlyTicket? = null,
-        /** 指定的本地模型：只用它，不看翻譯模式、也不改用雲端。 */
+        /** 指定的本機模型：只用它，不看翻譯模式、也不改用雲端。 */
         choice: LlmChoice? = null,
         onPartial: (String) -> Unit = {},
     ): Translation {
@@ -240,7 +240,7 @@ class TranslationService(
         if (useCache) cache.get(key(input, from, to, useCase, terms))?.let { return it }
 
         val s = settings.current
-        // 會先用本地模型時，看看以前是不是用同一個模型翻過
+        // 會先用本機模型時，看看以前是不是用同一個模型翻過
         val storeKey = if (useCache && s.rememberTranslations && store != null && s.engineMode.localFirst) {
             localModel(useCase, from)?.let { "${BuildConfig.VERSION_CODE}|${it.id}|${s.forceTaiwanChinese}|${key(input, from, to, useCase, terms)}" }
         } else {
@@ -269,14 +269,14 @@ class TranslationService(
                 val only = oneWay.promptStyle.onlyFrom!!
                 throw TranslateException(
                     "「${oneWay.shortName}」只會把${only.label}翻成${only.other.label}。" +
-                        "要把${from.label}翻成${to.label}，請到「設定 → 翻譯模型」再下載一個兩個方向都會的模型，或在「一般設定」設定雲端備援",
+                        "要把${from.label}翻成${to.label}，請到「設定 → 模型」再下載一個兩個方向都會的模型，或到「設定 → 翻譯引擎」設定雲端服務",
                 )
             }
             throw TranslateException(
                 when (s.engineMode) {
-                    EngineMode.LOCAL_ONLY -> "請先到「設定 → 翻譯模型」下載翻譯模型"
-                    EngineMode.CLOUD_ONLY -> "請先到「設定」輸入雲端服務的 API Key"
-                    else -> "請先到「設定 → 翻譯模型」下載翻譯模型，或到「設定 → 一般設定」輸入雲端服務的 API Key"
+                    EngineMode.LOCAL_ONLY -> "請先到「設定 → 模型」下載翻譯模型"
+                    EngineMode.CLOUD_ONLY -> "請先到「設定 → 翻譯引擎」填雲端服務的 API 金鑰"
+                    else -> "請先到「設定 → 模型」下載翻譯模型，或到「設定 → 翻譯引擎」填雲端服務的 API 金鑰"
                 },
             )
         }
@@ -344,11 +344,11 @@ class TranslationService(
         val text = Prompts.stripThink(raw)
         val lines = (if (plain) SubtitleBatch.parsePlain(text, texts) else SubtitleBatch.parse(text, texts)) ?: return null
         val where = if (llm.lastDevice == LlmDevice.NPU) "（NPU）" else ""
-        return lines.map { Translation(Glossaries.enforce(finish(it, Lang.ZH), terms), "本地・${spec.name}$where", local = true) }
+        return lines.map { Translation(Glossaries.enforce(finish(it, Lang.ZH), terms), "本機・${spec.name}$where", local = true) }
             .takeIf { all -> all.none { it.text.isBlank() } }
     }
 
-    /** 最近一次本地翻譯是不是在 NPU 上算的（CPU 可以同時做別的事）。 */
+    /** 最近一次本機翻譯是不是在 NPU 上算的（CPU 可以同時做別的事）。 */
     val lastOnNpu: Boolean get() = llm.lastDevice == LlmDevice.NPU
 
     private fun finish(raw: String, to: Lang): String {
@@ -378,7 +378,7 @@ class TranslationService(
         // 名詞表：看得懂的模型放進提示；看不懂的先把原文裡的詞換成譯文（譯文多半會照抄）
         val withTerms = if (terms.isEmpty() || Prompts.takesGlossary(spec.promptStyle)) text else Glossaries.substitute(text, terms)
         val promptTerms = if (Prompts.takesGlossary(spec.promptStyle)) terms else emptyList()
-        // 本地模型多半看不懂台灣用語（實測「便利商店」會被翻成「便利な店舗」），先換成大陸說法
+        // 本機模型多半看不懂台灣用語（實測「便利商店」會被翻成「便利な店舗」），先換成大陸說法
         val input = if (from == Lang.ZH) TaiwanTerms.toMainland(withTerms) else withTerms
         // 譯文長度大約和原文相當；留足空間但避免小模型停不下來
         val maxTokens = (text.length * 3 + 48).coerceIn(64, 768)
@@ -407,13 +407,13 @@ class TranslationService(
         }
         // 小模型有時把人名照抄成原文：換成名詞表的譯文
         val out = Glossaries.enforce(finish(raw, to), terms)
-        if (out.isBlank()) throw TranslateException("本地模型沒有產生譯文")
+        if (out.isBlank()) throw TranslateException("本機模型沒有產生譯文")
         val where = if (llm.lastDevice == LlmDevice.NPU) "（NPU）" else ""
-        return Translation(out, "本地・${spec.name}$where", local = true)
+        return Translation(out, "本機・${spec.name}$where", local = true)
     }
 
     /**
-     * 用螢幕翻譯的本地模型測速：在 [device] 上用 [threads] 條執行緒、同時翻 [parallel] 句，把幾句固定的日文各翻一遍。
+     * 用螢幕翻譯的本機模型測速：在 [device] 上用 [threads] 條執行緒、同時翻 [parallel] 句，把幾句固定的日文各翻一遍。
      * 要指定 [device]：執行緒數、同時翻幾句只對 CPU 有用，NPU 一次只翻一句。
      */
     suspend fun benchmark(
@@ -422,7 +422,7 @@ class TranslationService(
         device: LlmDevice,
         /** 用不用效能提示；null 是照設定。 */
         perfHint: Boolean? = null,
-        spec: ModelSpec = localModel(UseCase.SCREEN, Lang.JA) ?: throw TranslateException("還沒有下載本地翻譯模型"),
+        spec: ModelSpec = localModel(UseCase.SCREEN, Lang.JA) ?: throw TranslateException("還沒有下載本機翻譯模型"),
         /** 改成像影片那樣一次翻好幾句、帶前文，而且重複幾次；0 是翻平常那 8 個短句。 */
         videoRounds: Int = 0,
     ): LlmPerf {

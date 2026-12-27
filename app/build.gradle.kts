@@ -10,7 +10,7 @@ plugins {
 }
 
 // 畫面截圖檢查（選用，開發介面時用）：
-//   ./gradlew :app:testDebugUnitTest -PvisualCheck [-PvisualStyle=STATION] --tests '*VisualCheck*'
+//   ./gradlew :app:testDebugUnitTest -PvisualCheck --tests '*VisualCheck*'
 // 會把各個畫面畫成 PNG 放在 app/build/visual/。平常建置與 CI 不會用到這些相依套件。
 val visualCheck = providers.gradleProperty("visualCheck").isPresent
 
@@ -133,8 +133,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 40
-        versionName = "1.9.2"
+        versionCode = 41
+        versionName = "2.0.0"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 
@@ -286,8 +286,8 @@ tasks.withType<Test>().configureEach {
     }
     if (visualCheck) {
         systemProperty("roborazzi.test.record", "true")
-        // 要畫哪一種介面風格（WAFU、STATION、HUD、MAGAZINE），沒指定就是和風
-        providers.gradleProperty("visualStyle").orNull?.let { systemProperty("visualStyle", it) }
+        // 一百多張整頁截圖在同一個 JVM 裡畫，預設的 512 MB 不夠
+        maxHeapSize = "3g"
     }
 }
 

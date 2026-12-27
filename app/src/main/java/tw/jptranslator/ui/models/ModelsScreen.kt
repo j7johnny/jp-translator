@@ -85,7 +85,7 @@ fun ModelsScreen() {
                     body = when {
                         missing.isEmpty() -> "已就緒"
                         downloading.isNotEmpty() -> "下載中：${downloading.joinToString("、") { it.shortName }}"
-                        else -> "還需要 ${missing.joinToString("、") { it.shortName }}"
+                        else -> "缺 ${missing.size} 個模型・${ModelManager.formatBytes(missing.sumOf { it.totalBytes })}"
                     },
                     trailing = {
                         when {
@@ -100,7 +100,7 @@ fun ModelsScreen() {
                                 }
                             }
                             else -> FilledTonalButton(onClick = { g.models.downloadAll(f.ids()) }) {
-                                Text(ModelManager.formatBytes(missing.sumOf { it.totalBytes }))
+                                Text("下載")
                             }
                         }
                     },

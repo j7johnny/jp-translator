@@ -39,7 +39,7 @@ class ClaudeCloud {
     private var clientKey: String? = null
 
     private fun client(apiKey: String): AnthropicClient {
-        if (apiKey.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "尚未設定 Claude API Key")
+        if (apiKey.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "尚未設定 Claude API 金鑰")
         val existing = client
         if (existing != null && clientKey == apiKey) return existing
         existing?.close()
@@ -190,9 +190,9 @@ class ClaudeCloud {
 
     private fun mapError(e: Exception): Exception = when (e) {
         is CloudException -> e
-        is UnauthorizedException -> CloudException(CloudException.Kind.AUTH, "Claude API Key 無效，請到「設定」重新輸入", 401)
-        is PermissionDeniedException -> CloudException(CloudException.Kind.AUTH, "這把 API Key 沒有使用此模型的權限", 403)
-        is NotFoundException -> CloudException(CloudException.Kind.OTHER, "找不到這個 Claude 模型，請到「設定」換一個", 404)
+        is UnauthorizedException -> CloudException(CloudException.Kind.AUTH, "Claude API 金鑰無效，請到「設定 → 翻譯引擎」重新輸入", 401)
+        is PermissionDeniedException -> CloudException(CloudException.Kind.AUTH, "這把 API 金鑰沒有使用此模型的權限", 403)
+        is NotFoundException -> CloudException(CloudException.Kind.OTHER, "找不到這個 Claude 模型，請到「設定 → 翻譯引擎」換一個", 404)
         is RateLimitException -> CloudException(CloudException.Kind.RATE, "請求太頻繁，請稍等幾秒再試", 429)
         is BadRequestException -> {
             val msg = e.message.orEmpty()

@@ -1,5 +1,13 @@
 package tw.jptranslator.ui.engine
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -122,14 +130,32 @@ fun SetupCard(
             actionLabel = "管理模型",
             onAction = { nav.openModels() },
         )
-        missing.isNotEmpty() && useCase.name !in settings.setupHintsOff -> Banner(
-            "$names（共 $size）用在這個功能最合適。",
-            modifier,
-            title = "下載建議的模型",
-            icon = Icons.Outlined.Download,
-            actionLabel = "下載",
-            onAction = { g.models.downloadAll(recIds) },
+        // 已經能用、只是還有更合適的模型：不擋路，縮成一行
+        missing.isNotEmpty() && useCase.name !in settings.setupHintsOff -> SetupHint(
+            text = "建議再下載 " + (if (missing.size == 1) names else "${missing.first().shortName} 等 ${missing.size} 個模型") + "（$size）",
+            modifier = modifier,
+            onDownload = { g.models.downloadAll(recIds) },
             onDismiss = { g.settings.update { it.copy(setupHintsOff = it.setupHintsOff + useCase.name) } },
         )
+    }
+}
+
+/** 一行的建議：文字＋〔下載〕＋關閉（關掉後這個功能不再提醒）。 */
+@Composable
+private fun SetupHint(text: String, modifier: Modifier, onDownload: () -> Unit, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = scheme.surfaceContainerHigh, contentColor = scheme.onSurfaceVariant) {
+        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
+            Text(
+                text,
+                Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = onDownload) { Text("下載") }
+            IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "不再提醒", Modifier.size(18.dp)) }
+        }
     }
 }

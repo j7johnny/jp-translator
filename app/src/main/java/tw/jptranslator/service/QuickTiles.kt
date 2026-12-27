@@ -156,7 +156,7 @@ class ScreenTileService : StartTileService() {
     override fun stopFeature() = ScreenTranslateService.stop(this)
 }
 
-/** 快速設定方塊：影音字幕。 */
+/** 快速設定方塊：即時字幕。 */
 class SubtitleTileService : StartTileService() {
     override val tabKey = "subtitles"
     override val running get() = SubtitleBus.running

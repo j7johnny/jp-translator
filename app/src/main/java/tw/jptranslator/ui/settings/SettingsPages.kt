@@ -243,7 +243,7 @@ fun PerformanceScreen() {
         ) {
             ChoiceItem(
                 "同時留在記憶體裡的翻譯模型",
-                listOf(0 to "自動（${auto.maxModels}）", 1 to "1 個", 2 to "2 個", 3 to "3 個"),
+                listOf(0 to "自動", 1 to "1 個", 2 to "2 個", 3 to "3 個"),
                 s.llmKeepLoaded.takeIf { it in 0..3 } ?: 0,
                 { n -> g.settings.update { it.copy(llmKeepLoaded = n) } },
                 body = "這支手機約 ${"%.0f".format(gb)} GB",
@@ -354,9 +354,9 @@ fun AboutScreen() {
 }
 
 private val LICENSES = """
-    • llama.cpp（MIT License）— 本地翻譯模型推論
+    • llama.cpp（MIT License）— 本機翻譯模型推論
     • Qualcomm GenieX（BSD-3-Clause＋Qualcomm 條款）— NPU 上的翻譯模型推論（內含 llama.cpp Hexagon 版）
-    • sherpa-onnx（Apache License 2.0）— 本地語音辨識與 VAD
+    • sherpa-onnx（Apache License 2.0）— 本機語音辨識與 VAD
     • ONNX Runtime（MIT License）— 含 QNN 執行方式（NPU／GPU 語音辨識）
     • Qualcomm AI Engine Direct（QNN）執行函式庫（Qualcomm 條款）— NPU／GPU 語音辨識
     • Silero VAD（MIT License）、FireRedVAD（Apache License 2.0，小紅書）— 判斷有沒有人在說話

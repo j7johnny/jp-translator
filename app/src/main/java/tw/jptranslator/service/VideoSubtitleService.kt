@@ -486,6 +486,7 @@ class VideoSubtitleService : LifecycleService() {
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(OverlayPalette.PRIMARY)
             .setContentTitle("影片字幕已暫停：${job.displayName}")
             .setContentText("做到 ${(job.overallProgress * 100).toInt()}%，會從這裡接著做" + if (waiting > 0) "・還有 $waiting 部" else "")
             .setProgress(100, (job.overallProgress * 100).toInt(), false)
@@ -506,6 +507,7 @@ class VideoSubtitleService : LifecycleService() {
         val waiting = store.jobs.value.count { it.phase == VideoJobPhase.QUEUED && it.id != job?.id }
         val builder = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(OverlayPalette.PRIMARY)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -556,6 +558,7 @@ class VideoSubtitleService : LifecycleService() {
         val requestCode = finishedNotificationId(job.id)
         val notification = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(OverlayPalette.PRIMARY)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

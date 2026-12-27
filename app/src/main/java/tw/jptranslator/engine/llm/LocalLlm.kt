@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
-/** 本地 LLM 的狀態，給 UI 顯示用。 */
+/** 本機 LLM 的狀態，給 UI 顯示用。 */
 sealed interface LlmStatus {
     data object Idle : LlmStatus
 
@@ -336,7 +336,7 @@ class LocalLlm(
                         pump()
                     } catch (t: Throwable) {
                         logE("翻譯執行緒發生錯誤", t)
-                        if (queue.remove(task)) task.fail(LlmException(t.message ?: "本地模型發生錯誤"))
+                        if (queue.remove(task)) task.fail(LlmException(t.message ?: "本機模型發生錯誤"))
                     }
                 }
             }
@@ -739,7 +739,7 @@ class LocalLlm(
         // 原生程式一個請求都沒拿就回來了（不該發生）：這個請求要以錯誤結束，不然會一直重試、空轉
         if (queue.peekFirst() === head) {
             queue.remove(head)
-            head.fail(LlmException("本地模型無法執行"))
+            head.fail(LlmException("本機模型無法執行"))
         }
     }
 
@@ -813,7 +813,7 @@ class LocalLlm(
                     status == LlamaNative.ERR_CANCELLED -> r.job.fail(LlmException("已取消"))
                     status == LlamaNative.ERR_PROMPT_TOO_LONG ->
                         r.job.fail(LlmException("內容太長，請分段翻譯"))
-                    status < 0 -> r.job.fail(LlmException("本地模型產生失敗（錯誤碼 $status）"))
+                    status < 0 -> r.job.fail(LlmException("本機模型產生失敗（錯誤碼 $status）"))
                     else -> r.job.result.complete(r.bytes.toByteArray().toString(Charsets.UTF_8))
                 }
             }
@@ -823,7 +823,7 @@ class LocalLlm(
         val label = "用 ${session.model.name} 翻譯${mark(session)}${NpuPlan.runLabel(++session.runs)}"
         val rc = NativeGuard.step("llm", label) { backend.run(h, slots, params, stats, callback) }
         // 正常情況下每一格都已經回報結束；保險起見，還留著的一律以錯誤結束，呼叫端才不會一直等
-        for (r in running) r?.job?.fail(LlmException("本地模型產生失敗（錯誤碼 $rc）"))
+        for (r in running) r?.job?.fail(LlmException("本機模型產生失敗（錯誤碼 $rc）"))
         if (lastDevice != LlmDevice.NPU) perfHintInfo = backend.perfHintInfo(h)
         session.lastUsed = clock()
         usedAt = sessions.mapValues { it.value.lastUsed }

@@ -32,9 +32,7 @@ import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
-import tw.jptranslator.R
 import tw.jptranslator.core.BubbleTuck
 import tw.jptranslator.core.ScreenMode
 import kotlin.math.abs
@@ -79,7 +77,7 @@ data class BubbleStyle(
         BubbleTuck.MORE -> radiusDp * 0.4f
     }
 
-    /** 中間朱色那一塊的半徑（外面一圈留給進度）。 */
+    /** 中間實心圓的半徑（外面一圈留給進度）。 */
     val discDp: Float get() = radiusDp - 6f
 
     companion object {
@@ -89,7 +87,7 @@ data class BubbleStyle(
 }
 
 /**
- * 螢幕翻譯的浮動按鈕（浮在其他 App 上面）：一顆朱印「譯」，平常靠在螢幕左邊或右邊、一小塊吃進螢幕邊裡。
+ * 螢幕翻譯的浮動按鈕（浮在其他 App 上面）：一顆主色的圓、中間白色的「譯」，平常靠在螢幕左邊或右邊、一小塊吃進螢幕邊裡。
  *
  * - 點一下 → [onTap]（即時翻譯：暫停／繼續；點一下翻譯：翻目前的畫面，再點一下收起來）。
  * - 按住（按住翻譯、點一下＋按住）→ [onHoldStart]，放開 → [onHoldEnd]。
@@ -601,7 +599,7 @@ class ScreenBubble(
             dismissMenu()
             if (choice == null) onClose() else if (choice != mode) onModeChosen(choice)
         }
-        val scrim = MenuScrim(context) { dismissMenu() }.apply { setBackgroundColor(Color.argb(70, 0, 0, 0)) }
+        val scrim = MenuScrim(context) { dismissMenu() }.apply { setBackgroundColor(OverlayPalette.DIM) }
         val w = card.measuredWidth
         val h = card.measuredHeight
         val sealR = size / 2
@@ -678,7 +676,7 @@ class ScreenBubble(
         refresh()
     }
 
-    /** 即時翻譯暫停中（按鈕變灰）。 */
+    /** 即時翻譯暫停中（按鈕退成深灰、字換成「暫停」）。 */
     fun setPaused(value: Boolean) {
         paused = value
         refresh()
@@ -725,8 +723,9 @@ class ScreenBubble(
     }
 
     /**
-     * 按鈕本體：一顆朱印「譯」，外面一圈進度。靠邊時有一小塊在螢幕外面（[setEdge]），
-     * 這時外圈的進度只用看得到的那一段：從上面的切口沿著朝畫面內側的那半圈，畫到下面的切口。
+     * 按鈕本體：實心的圓（待命是主色、按著深一階、暫停退成深灰）、中間白色的字，外面一圈進度。
+     * 靠邊時有一小塊在螢幕外面（[setEdge]），這時外圈的進度只用看得到的那一段：
+     * 從上面的切口沿著朝畫面內側的那半圈，畫到下面的切口。
      * 轉圈（來回掃）＝辨識文字中；慢慢填滿＝翻好幾句了（還在翻時有一小段亮光在跑，表示有在動）；
      * 小圓裡的數字＝還剩幾句。
      */
@@ -760,50 +759,53 @@ class ScreenBubble(
             }
         }
 
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            // 柔和的陰影：看得出按鈕是浮在別的 App 上面的一層（留在視窗裡：圓的外面還有進度那一圈的空間）
+            setShadowLayer(px(3f), 0f, px(1.5f), OverlayPalette.DIM)
+        }
+
+        // 深色的畫面上，圓和背景分不太開：邊上描一圈很淡的亮線（淺色的畫面上幾乎看不到）
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = px(1f)
+            color = OverlayPalette.ON_SCRIM
+            alpha = EDGE_ALPHA
+        }
         private val holder = Paint(Paint.ANTI_ALIAS_FLAG)
         private val holderRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = px(1.2f)
+            strokeWidth = px(1f)
         }
         private val holderPath = Path()
-        private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = px(2f)
-            color = COLOR_PAPER
-        }
+
+        // 進度畫在一圈深色半透明的底上：底下的畫面是深是淺，亮色的進度都看得清楚
         private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = px(RING_DP)
-            color = Color.argb(110, 0, 0, 0)
+            color = OverlayPalette.SCRIM
         }
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = px(RING_DP)
             strokeCap = Paint.Cap.ROUND
-            color = COLOR_GOLD
+            color = OverlayPalette.BUSY
         }
         private val comet = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = px(RING_DP)
             strokeCap = Paint.Cap.ROUND
-            color = Color.argb(170, 255, 248, 238)
+            color = OverlayPalette.ON_SCRIM_DIM
         }
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_PAPER
+            color = OverlayPalette.ON_PRIMARY
             textAlign = Paint.Align.CENTER
-            // 像一顆朱印：明體的字。字型載不到就用系統的粗體
-            typeface = runCatching { ResourcesCompat.getFont(context, R.font.noto_serif_tc_black) }.getOrNull()
-                ?: Typeface.DEFAULT_BOLD
+            typeface = Typeface.DEFAULT_BOLD
         }
-        private val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_INK }
-        private val badgeRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = px(1.2f)
-            color = COLOR_GOLD
-        }
+
+        // 剩幾句的小圓和進度同一個顏色，像串在外圈上的一顆珠子
+        private val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = OverlayPalette.BUSY }
         private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = OverlayPalette.ON_BUSY
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
             textSize = px(10.5f)
@@ -849,12 +851,12 @@ class ScreenBubble(
             }
 
             fill.color = when {
-                pressedNow -> COLOR_PRESSED
-                paused -> COLOR_PAUSED
-                else -> COLOR_IDLE
+                pressedNow -> OverlayPalette.PRIMARY_DARK
+                paused -> OverlayPalette.ON_SURFACE_VARIANT
+                else -> OverlayPalette.PRIMARY
             }
             canvas.drawCircle(cx, cy, r, fill)
-            canvas.drawCircle(cx, cy, r - px(1f), border)
+            canvas.drawCircle(cx, cy, r - edge.strokeWidth / 2f, edge)
 
             val label = if (paused) "暫停" else "譯"
             text.textSize = if (paused) px(13f * k) else px(21f * k)
@@ -900,7 +902,7 @@ class ScreenBubble(
             return if (edgeRight) Span(-hidden, -1f, sweep, false) else Span(180f + hidden, 1f, sweep, false)
         }
 
-        /** 底座：貼著螢幕邊、把按鈕包起來的半圓（像印章的座），朝畫面內側描一圈細細的金邊。 */
+        /** 底座：貼著螢幕邊、把按鈕包起來的半圓，深色半透明；朝畫面內側描一圈很淡的亮線（深色的畫面上才看得出底座）。 */
         private fun drawHolder(canvas: Canvas, cx: Float, cy: Float, a: Float) {
             val hr = px(style.radiusDp + BubbleStyle.HOLDER_EXTRA_DP)
             val edge = if (edgeRight) width.toFloat() else 0f
@@ -908,12 +910,12 @@ class ScreenBubble(
             holderPath.addCircle(cx, cy, hr, Path.Direction.CW)
             if (edgeRight) holderPath.addRect(cx, cy - hr, edge, cy + hr, Path.Direction.CW)
             else holderPath.addRect(edge, cy - hr, cx, cy + hr, Path.Direction.CW)
-            holder.color = COLOR_INK
-            holder.alpha = (225 * a).toInt()
+            holder.color = OverlayPalette.SCRIM
+            holder.alpha = (Color.alpha(OverlayPalette.SCRIM) * a).toInt()
             canvas.drawPath(holderPath, holder)
-            holderRim.color = COLOR_GOLD
-            holderRim.alpha = (150 * a).toInt()
-            val inset = px(0.6f)
+            holderRim.color = OverlayPalette.ON_SCRIM
+            holderRim.alpha = (EDGE_ALPHA * a).toInt()
+            val inset = holderRim.strokeWidth / 2f
             arc.set(cx - hr + inset, cy - hr + inset, cx + hr - inset, cy + hr - inset)
             canvas.drawArc(arc, if (edgeRight) 90f else -90f, 180f, false, holderRim)
             canvas.drawLine(cx, cy - hr + inset, edge, cy - hr + inset, holderRim)
@@ -928,7 +930,6 @@ class ScreenBubble(
             val bx = if (edgeRight) cx - d else cx + d
             val by = cy - d
             canvas.drawCircle(bx, by, br, badgeFill)
-            canvas.drawCircle(bx, by, br, badgeRim)
             val s = if (n > 99) "99" else n.toString()
             canvas.drawText(s, bx, by - (badgeText.descent() + badgeText.ascent()) / 2f, badgeText)
         }
@@ -937,9 +938,11 @@ class ScreenBubble(
 
     /**
      * 拖曳時的提示（整個螢幕，不接收觸控）：
-     * - 從邊上往內拉（[Tether]）：從邊上拉出一條水平的底座（像抽屜），拉夠遠變金邊，放開就打開選單；
+     * - 從邊上往內拉（[Tether]）：從邊上拉出一條水平的底座（像抽屜），拉夠遠邊框變亮，放開就打開選單；
      * - 一般的移動：要吸過去的那一邊、按鈕放開後會停的位置；
-     * - 下方中間的 ✕（拖到上面就結束；靠近時變大、變朱色）。
+     * - 下方中間的 ✕（拖到上面就結束；靠近時變大、變成錯誤色）。
+     *
+     * 都是直接疊在別的 App 上的東西，所以用深色半透明的底配亮色；文字提示是一顆一顆的膠囊。
      */
     internal class DragLayerView(context: Context, private val density: Float) : View(context) {
         private fun px(v: Float) = v * density
@@ -960,31 +963,32 @@ class ScreenBubble(
         private val loc = IntArray(2)
         private val path = Path()
         private val oval = RectF()
-        private val inkFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_INK }
+        private val scrimFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = OverlayPalette.SCRIM }
         private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }
-        private val slot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_GOLD }
+        private val slot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = OverlayPalette.LIVE }
         private val shade = Paint()
         private val closeFill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val closeRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = px(2f)
-            color = COLOR_PAPER
+            strokeWidth = px(1f)
+            color = OverlayPalette.ON_SCRIM
+            alpha = EDGE_ALPHA
         }
         private val cross = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = px(2.4f)
             strokeCap = Paint.Cap.ROUND
-            color = COLOR_PAPER
+            color = OverlayPalette.ON_SCRIM
         }
+        private val hintFill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = OverlayPalette.ON_SCRIM
             textAlign = Paint.Align.CENTER
             textSize = px(13f)
             typeface = Typeface.DEFAULT_BOLD
-            setShadowLayer(px(2f), 0f, px(1f), Color.BLACK)
         }
 
         /**
@@ -1016,24 +1020,38 @@ class ScreenBubble(
             // 下方漸層，讓 ✕ 在任何畫面上都看得清楚
             val top = closeY - px(110f)
             shade.shader = android.graphics.LinearGradient(
-                0f, top, 0f, closeY + px(90f), Color.TRANSPARENT, Color.argb(150, 0, 0, 0),
+                0f, top, 0f, closeY + px(90f), Color.TRANSPARENT, OverlayPalette.SCRIM,
                 android.graphics.Shader.TileMode.CLAMP,
             )
             canvas.drawRect(safe.left.toFloat(), top, safe.right.toFloat(), closeY + px(200f), shade)
             val r = px(if (hot) 34f else 27f)
-            closeFill.color = if (hot) COLOR_IDLE else Color.argb(210, 22, 35, 61)
+            val closeColor = if (hot) OverlayPalette.ERROR else OverlayPalette.SCRIM
+            closeFill.color = closeColor
             canvas.drawCircle(closeX, closeY, r, closeFill)
-            canvas.drawCircle(closeX, closeY, r, closeRim)
+            // 還沒拖到上面時，深色的圓在下方的漸層上不明顯，描一圈淡淡的亮線
+            if (!hot) canvas.drawCircle(closeX, closeY, r, closeRim)
             val s = r * 0.36f
             canvas.drawLine(closeX - s, closeY - s, closeX + s, closeY + s, cross)
             canvas.drawLine(closeX - s, closeY + s, closeX + s, closeY - s, cross)
-            if (style.hints) canvas.drawText("結束", closeX, closeY + r + px(18f), label)
+            if (style.hints) drawHint(canvas, "結束", closeX, closeY + r + px(24f), closeColor)
             canvas.restore()
+        }
+
+        /** 一顆膠囊形的文字提示：底色 [fill]，字的基線在 [baseline]、左右以 [x] 置中。 */
+        private fun drawHint(canvas: Canvas, text: String, x: Float, baseline: Float, fill: Int) {
+            val fm = label.fontMetrics
+            val mid = baseline + (fm.ascent + fm.descent) / 2f
+            val halfW = label.measureText(text) / 2f + px(HINT_PAD_DP)
+            val halfH = px(HINT_HEIGHT_DP) / 2f
+            oval.set(x - halfW, mid - halfH, x + halfW, mid + halfH)
+            hintFill.color = fill
+            canvas.drawRoundRect(oval, halfH, halfH, hintFill)
+            canvas.drawText(text, x, baseline, label)
         }
 
         /**
          * 從邊上拉出來的底座：一條水平、粗細固定的板子，從螢幕邊（延伸到螢幕外面）一直接到按鈕底下，
-         * 跟著按鈕上下移動，像從邊上拉出來的抽屜。拉夠遠了邊框變金色，放開就打開選單。
+         * 跟著按鈕上下移動，像從邊上拉出來的抽屜。拉夠遠了邊框變亮、提示換成主色，放開就打開選單。
          */
         private fun drawTether(canvas: Canvas, t: Tether) {
             val edge = if (t.fromRight) safe.right.toFloat() else safe.left.toFloat()
@@ -1043,9 +1061,9 @@ class ScreenBubble(
             val outer = if (t.fromRight) edge + half * 2f else edge - half * 2f
             val inner = if (t.fromRight) cx - half else cx + half
             oval.set(minOf(outer, inner), cy - half, maxOf(outer, inner), cy + half)
-            canvas.drawRoundRect(oval, half, half, inkFill)
-            // 邊框：拉夠遠了是金色（放開就打開選單），還不夠是淡淡的白色
-            rim.color = if (t.armed) COLOR_GOLD else COLOR_PAPER
+            canvas.drawRoundRect(oval, half, half, scrimFill)
+            // 邊框：拉夠遠了是亮色（放開就打開選單），還不夠是淡淡的白色
+            rim.color = if (t.armed) OverlayPalette.LIVE else OverlayPalette.ON_SCRIM
             rim.alpha = if (t.armed) 255 else 140
             rim.strokeWidth = px(if (t.armed) 2f else 1.2f)
             val inset = rim.strokeWidth / 2f
@@ -1053,15 +1071,13 @@ class ScreenBubble(
             canvas.drawRoundRect(oval, half - inset, half - inset, rim)
 
             if (!style.hints) return
-            label.alpha = if (t.armed) 255 else 190
             val text = if (t.armed) "放開打開選單" else "往內拉出來打開選單"
             val above = cy - half - px(18f)
             val ly = if (above - px(16f) > safe.top) above else cy + half + px(30f)
-            // 按鈕還靠近邊上時，字不要超出螢幕
-            val textHalf = label.measureText(text) / 2f + px(8f)
+            // 按鈕還靠近邊上時，提示（含膠囊的底）不要超出螢幕
+            val textHalf = label.measureText(text) / 2f + px(HINT_PAD_DP + 8f)
             val lx = if (safe.width() > textHalf * 2) cx.coerceIn(safe.left + textHalf, safe.right - textHalf) else cx
-            canvas.drawText(text, lx, ly, label)
-            label.alpha = 255
+            drawHint(canvas, text, lx, ly, if (t.armed) OverlayPalette.PRIMARY else OverlayPalette.SCRIM)
         }
 
         /** 一般的移動：放開後按鈕會停的位置（要吸過去的那一邊、按鈕現在的高度）。 */
@@ -1069,7 +1085,6 @@ class ScreenBubble(
             val edge = if (dockRight) safe.right.toFloat() else safe.left.toFloat()
             val gx = if (dockRight) edge - px(style.dockDp) else edge + px(style.dockDp)
             val r = px(style.discDp)
-            inkFill.alpha = 170
             if (style.holder) {
                 // 有底座：畫出底座的樣子
                 val hr = px(style.radiusDp + BubbleStyle.HOLDER_EXTRA_DP)
@@ -1077,16 +1092,15 @@ class ScreenBubble(
                 path.addCircle(gx, cy, hr, Path.Direction.CW)
                 if (dockRight) path.addRect(gx, cy - hr, edge, cy + hr, Path.Direction.CW)
                 else path.addRect(edge, cy - hr, gx, cy + hr, Path.Direction.CW)
-                canvas.drawPath(path, inkFill)
+                canvas.drawPath(path, scrimFill)
             } else {
-                canvas.drawCircle(gx, cy, r, inkFill)
+                canvas.drawCircle(gx, cy, r, scrimFill)
             }
-            inkFill.alpha = 255
-            rim.color = COLOR_GOLD
+            rim.color = OverlayPalette.LIVE
             rim.alpha = 230
             rim.strokeWidth = px(1.5f)
             canvas.drawCircle(gx, cy, r, rim)
-            // 螢幕邊上一小條金色的「槽」
+            // 螢幕邊上一小條亮色的「槽」
             val w = px(3f)
             val h = px(28f)
             oval.set(if (dockRight) edge - w else edge, cy - h, if (dockRight) edge else edge + w, cy + h)
@@ -1119,16 +1133,15 @@ class ScreenBubble(
         /** 提示收起來之後，等這麼久才相信擷取到的畫面上已經沒有它們。 */
         private const val QUIET_AFTER_MS = 300L
 
-        // 和 App 裡「進行中」的朱色一致
-        private val COLOR_IDLE = Color.rgb(194, 59, 34)
-        private val COLOR_PAPER = Color.rgb(255, 248, 238)
-        private val COLOR_PRESSED = Color.rgb(122, 31, 16)
-        private val COLOR_PAUSED = Color.rgb(104, 102, 98)
-        private val COLOR_GOLD = Color.rgb(233, 184, 91)
-        private val COLOR_INK = Color.rgb(22, 35, 61)
+        /** 深色的面邊上那一圈淡淡的亮線有多淡（0～255）。 */
+        private const val EDGE_ALPHA = 70
 
-        /** 選單上每一種方式的小印章。 */
-        private fun seal(mode: ScreenMode): String = when (mode) {
+        /** 拖曳時的文字提示（膠囊）：高度、字的左右留多少。 */
+        private const val HINT_HEIGHT_DP = 28f
+        private const val HINT_PAD_DP = 12f
+
+        /** 選單上每一種方式的標記（圓裡的一、兩個字）。 */
+        private fun mark(mode: ScreenMode): String = when (mode) {
             ScreenMode.LIVE -> "即"
             ScreenMode.TAP -> "點"
             ScreenMode.HOLD -> "按"
@@ -1147,21 +1160,19 @@ class ScreenBubble(
             onPick: (ScreenMode?) -> Unit,
         ): View {
             fun dp(v: Int) = (v * density).toInt()
-            val sealFont = runCatching { ResourcesCompat.getFont(context, R.font.noto_serif_tc_black) }.getOrNull()
-                ?: Typeface.DEFAULT_BOLD
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(6), dp(10), dp(6), dp(6))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
-                    setColor(Color.argb(246, 22, 35, 61))
-                    setStroke(dp(1), Color.argb(90, 233, 184, 91))
+                    cornerRadius = dp(16).toFloat()
+                    setColor(OverlayPalette.SURFACE)
+                    setStroke(dp(1), OverlayPalette.OUTLINE_VARIANT)
                 }
                 elevation = dp(8).toFloat()
             }
             card.addView(TextView(context).apply {
                 text = "翻譯方式"
-                setTextColor(Color.argb(170, 255, 248, 238))
+                setTextColor(OverlayPalette.ON_SURFACE_VARIANT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setPadding(dp(12), 0, dp(12), dp(6))
             })
@@ -1170,26 +1181,33 @@ class ScreenBubble(
                 val mark = TextView(context).apply {
                     text = badge
                     gravity = Gravity.CENTER
-                    setTextColor(COLOR_PAPER)
+                    // 使用中的是實心的主色、結束是錯誤色，其他的退成淡淡的主色底
+                    val filled = selected || danger
+                    setTextColor(if (filled) OverlayPalette.ON_PRIMARY else OverlayPalette.PRIMARY_DARK)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, if (badge.length > 1) 11f else 15f)
-                    typeface = if (danger) Typeface.DEFAULT_BOLD else sealFont
+                    typeface = Typeface.DEFAULT_BOLD
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        setColor(if (selected || danger) COLOR_IDLE else Color.argb(255, 44, 60, 92))
-                        setStroke(dp(1), Color.argb(if (selected) 255 else 120, 255, 248, 238))
+                        setColor(
+                            when {
+                                danger -> OverlayPalette.ERROR
+                                selected -> OverlayPalette.PRIMARY
+                                else -> OverlayPalette.PRIMARY_CONTAINER
+                            },
+                        )
                     }
                 }
                 val texts = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(TextView(context).apply {
                         text = title
-                        setTextColor(if (danger) Color.rgb(255, 190, 170) else COLOR_PAPER)
+                        setTextColor(if (danger) OverlayPalette.ERROR else OverlayPalette.ON_SURFACE)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                         typeface = Typeface.DEFAULT_BOLD
                     })
                     if (blurb != null) addView(TextView(context).apply {
                         text = blurb
-                        setTextColor(Color.argb(175, 255, 248, 238))
+                        setTextColor(OverlayPalette.ON_SURFACE_VARIANT)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
@@ -1202,7 +1220,7 @@ class ScreenBubble(
                     minimumHeight = dp(52)
                     if (selected) background = GradientDrawable().apply {
                         cornerRadius = dp(12).toFloat()
-                        setColor(Color.argb(40, 255, 248, 238))
+                        setColor(OverlayPalette.SECONDARY_CONTAINER)
                     }
                     isClickable = true
                     contentDescription = if (selected) "$title（使用中）" else title
@@ -1213,7 +1231,7 @@ class ScreenBubble(
                     })
                     if (selected) addView(TextView(context).apply {
                         text = "使用中"
-                        setTextColor(COLOR_GOLD)
+                        setTextColor(OverlayPalette.PRIMARY)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         leftMargin = dp(6)
@@ -1222,9 +1240,9 @@ class ScreenBubble(
             }
 
             for (m in ScreenMode.entries) {
-                card.addView(row(seal(m), m.label, m.blurb, m == current, danger = false) { onPick(m) })
+                card.addView(row(mark(m), m.label, m.blurb, m == current, danger = false) { onPick(m) })
             }
-            card.addView(View(context).apply { setBackgroundColor(Color.argb(50, 255, 248, 238)) },
+            card.addView(View(context).apply { setBackgroundColor(OverlayPalette.OUTLINE_VARIANT) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
                     topMargin = dp(4); bottomMargin = dp(4); leftMargin = dp(10); rightMargin = dp(10)
                 })
@@ -1256,34 +1274,35 @@ class ScreenBubble(
                 setPadding(dp(16), dp(14), dp(12), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
-                    setColor(Color.argb(246, 22, 35, 61))
-                    setStroke(dp(1), Color.argb(150, 233, 184, 91))
+                    setColor(OverlayPalette.SURFACE)
+                    setStroke(dp(1), OverlayPalette.OUTLINE_VARIANT)
                 }
                 elevation = dp(8).toFloat()
             }
             card.addView(TextView(context).apply {
                 text = title
-                setTextColor(COLOR_GOLD)
+                // 提醒的都是「要注意、但不是出錯」的事（手機變熱）
+                setTextColor(OverlayPalette.WARNING)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 typeface = Typeface.DEFAULT_BOLD
             })
             card.addView(TextView(context).apply {
                 text = body
-                setTextColor(Color.argb(225, 255, 248, 238))
+                setTextColor(OverlayPalette.ON_SURFACE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setPadding(0, dp(4), dp(4), dp(4))
             })
             fun button(label: String, strong: Boolean, onClick: () -> Unit) = TextView(context).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextColor(if (strong) COLOR_PAPER else Color.argb(200, 255, 248, 238))
+                setTextColor(if (strong) OverlayPalette.ON_PRIMARY else OverlayPalette.PRIMARY)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 typeface = if (strong) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 minHeight = dp(40)
                 if (strong) background = GradientDrawable().apply {
                     cornerRadius = dp(20).toFloat()
-                    setColor(COLOR_IDLE)
+                    setColor(OverlayPalette.PRIMARY)
                 }
                 isClickable = true
                 setOnClickListener { onClick() }
