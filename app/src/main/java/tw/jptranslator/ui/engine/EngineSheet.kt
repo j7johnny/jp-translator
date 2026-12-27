@@ -1,0 +1,371 @@
+package tw.jptranslator.ui.engine
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AltRoute
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import tw.jptranslator.App
+import tw.jptranslator.core.EngineMode
+import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.models.Hardware
+import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.ModePlan
+import tw.jptranslator.models.ModelFacts
+import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelManager
+import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.models.UseCase
+import tw.jptranslator.models.shortModelName
+import tw.jptranslator.ui.common.EngineInfo
+import tw.jptranslator.ui.common.NoticeKind
+import tw.jptranslator.ui.components.Banner
+import tw.jptranslator.ui.components.HelpText
+import tw.jptranslator.ui.components.PagePadding
+import tw.jptranslator.ui.components.RadioItem
+import tw.jptranslator.ui.components.SectionHeader
+import tw.jptranslator.ui.components.SegmentedChoice
+import tw.jptranslator.ui.components.SettingsItem
+import tw.jptranslator.ui.components.Tone
+import tw.jptranslator.ui.nav.LocalAppNav
+
+/**
+ * 引擎面板：點引擎晶片出現，只管「這個功能」用什麼翻。
+ * 第一層是摘要（翻譯來源、每一項用哪個模型）；點任何一列，在同一個面板裡換成選擇清單。
+ * 每個功能各自記住自己的選擇，預設都是「自動」。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EngineSheet(useCase: UseCase, slots: List<ModelSlot> = ModePlan.slots(useCase), onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        EngineSheetContent(useCase, slots, onDismiss)
+    }
+}
+
+/** 面板裡現在顯示哪一層：摘要、翻譯來源，或某一項的模型清單（[ModelSlot] 的名稱）。 */
+private const val LEVEL_HOME = ""
+private const val LEVEL_MODE = "MODE"
+
+@Composable
+internal fun EngineSheetContent(
+    useCase: UseCase,
+    slots: List<ModelSlot> = ModePlan.slots(useCase),
+    onDismiss: () -> Unit,
+    initialLevel: String = LEVEL_HOME,
+) {
+    var level by rememberSaveable { mutableStateOf(initialLevel) }
+    AnimatedContent(level, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "engine-sheet") { current ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+        ) {
+            when (current) {
+                LEVEL_HOME -> Home(useCase, slots, onDismiss) { level = it }
+                LEVEL_MODE -> ModePicker(onBack = { level = LEVEL_HOME }, onDismiss)
+                else -> {
+                    val slot = ModelSlot.entries.firstOrNull { it.name == current } ?: ModelSlot.LLM
+                    ModelPicker(useCase, slot, onBack = { level = LEVEL_HOME }, onDismiss)
+                }
+            }
+        }
+    }
+}
+
+private fun slotIcon(slot: ModelSlot): ImageVector = when (slot.kind) {
+    ModelKind.LLM -> Icons.Outlined.Translate
+    ModelKind.ASR -> Icons.Outlined.GraphicEq
+    ModelKind.OCR -> Icons.Outlined.DocumentScanner
+}
+
+@Composable
+private fun Home(useCase: UseCase, slots: List<ModelSlot>, onDismiss: () -> Unit, open: (String) -> Unit) {
+    val g = App.graph
+    val nav = LocalAppNav.current
+    val settings by g.settings.state.collectAsState()
+    val states by g.models.states.collectAsState()
+    val loaded by g.llm.loaded.collectAsState()
+    val state = rememberEngineState(useCase)
+
+    Text(
+        "${useCase.label}的翻譯引擎",
+        Modifier.padding(horizontal = PagePadding + 8.dp),
+        style = MaterialTheme.typography.titleLarge,
+    )
+    HelpText(
+        "每個功能各自記住自己的選擇。「自動」會用已下載的模型裡最適合這個功能的。",
+        Modifier.padding(horizontal = PagePadding + 8.dp).padding(top = 4.dp, bottom = 8.dp),
+    )
+
+    // 載入中、失敗：在這裡把原因寫完整（晶片上只有幾個字）
+    state.notice?.let { n ->
+        Banner(
+            n.detail,
+            Modifier.padding(horizontal = PagePadding).padding(bottom = 8.dp),
+            tone = when (n.kind) {
+                NoticeKind.LOADING -> Tone.INFO
+                NoticeKind.DONE -> Tone.SUCCESS
+                NoticeKind.ERROR -> Tone.ERROR
+            },
+            title = if (n.kind == NoticeKind.LOADING && n.since > 0) "${n.title}…${((state.now - n.since) / 1000).coerceAtLeast(0)} 秒" else n.title,
+        )
+    }
+
+    val needsCloud = settings.engineMode != EngineMode.LOCAL_ONLY && !settings.cloudReady
+    SettingsItem(
+        "翻譯來源",
+        icon = Icons.Outlined.AltRoute,
+        body = when {
+            settings.engineMode == EngineMode.LOCAL_ONLY -> "只用手機上的模型"
+            needsCloud -> "還沒設定雲端服務"
+            else -> "雲端：${settings.cloudLabel}"
+        },
+        value = settings.engineMode.label,
+        onClick = { open(LEVEL_MODE) },
+    )
+    for (slot in slots) {
+        val choice = remember(settings, states, useCase, slot) { g.chooser.choose(useCase, slot) }
+        val spec = choice.spec
+        SettingsItem(
+            slot.label,
+            icon = slotIcon(slot),
+            body = if (spec != null) engineLine(spec, useCase) else "還沒有可以用的模型",
+            value = when {
+                spec == null -> "下載"
+                choice.pinned -> "指定"
+                else -> "自動"
+            },
+            onClick = { open(slot.name) },
+        )
+    }
+    if (loaded.isNotEmpty()) {
+        HelpText(
+            "已經載入記憶體：${loaded.joinToString("、") { shortModelName(it) }}",
+            Modifier.padding(horizontal = PagePadding + 8.dp).padding(top = 8.dp),
+        )
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = PagePadding).padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = { onDismiss(); nav.openModels() }) { Text("管理所有模型") }
+    }
+}
+
+@Composable
+private fun LevelHeader(title: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "回上一層") }
+        Text(title, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+/** 翻譯來源：本機和雲端誰先用（所有功能共用）。 */
+@Composable
+private fun ModePicker(onBack: () -> Unit, onDismiss: () -> Unit) {
+    val g = App.graph
+    val nav = LocalAppNav.current
+    val settings by g.settings.state.collectAsState()
+    LevelHeader("翻譯來源", onBack)
+    HelpText("所有功能共用。", Modifier.padding(horizontal = PagePadding + 8.dp).padding(bottom = 4.dp))
+    EngineMode.entries.forEach { mode ->
+        RadioItem(mode.label, settings.engineMode == mode, { g.settings.update { it.copy(engineMode = mode) } }, body = mode.description)
+    }
+    if (settings.engineMode != EngineMode.LOCAL_ONLY && !settings.cloudReady) {
+        Banner(
+            if (settings.engineMode == EngineMode.LOCAL_FIRST) "還沒設定雲端服務；現在只會用手機上的模型。" else "還沒設定雲端服務（服務商與 API 金鑰）。",
+            Modifier.padding(horizontal = PagePadding).padding(top = 8.dp),
+            actionLabel = "設定雲端服務",
+            onAction = { onDismiss(); nav.openEngine() },
+        )
+    } else if (settings.engineMode != EngineMode.LOCAL_ONLY) {
+        SettingsItem("雲端服務", body = settings.cloudLabel, onClick = { onDismiss(); nav.openEngine() })
+    }
+}
+
+/**
+ * 一個項目（翻譯模型、某種語言的語音、文字辨識）的選擇清單：
+ * 「自動」→ 已下載的 → 可以下載的（在這裡直接下載）→（翻譯模型）運算位置。
+ */
+@Composable
+internal fun ModelPicker(useCase: UseCase, slot: ModelSlot, onBack: () -> Unit, onDismiss: () -> Unit) {
+    val g = App.graph
+    val nav = LocalAppNav.current
+    val settings by g.settings.state.collectAsState()
+    val models by g.models.models.collectAsState()
+    val states by g.models.states.collectAsState()
+    @Suppress("UNUSED_VARIABLE")
+    val placements by g.llm.placements.collectAsState()
+    val choice = remember(settings, states, useCase, slot) { g.chooser.choose(useCase, slot) }
+    val rec = remember(models, useCase, slot) { EngineInfo.recommended(useCase, slot) }
+    // 照這個功能偏好的順序排
+    val order = remember(useCase, slot) { ModePlan.preference(useCase, slot) }
+    val candidates = remember(models, slot, order) {
+        models
+            .filter { !it.retired && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) }
+            .sortedBy { spec -> order.indexOf(spec.id).let { if (it < 0) Int.MAX_VALUE else it } }
+    }
+    val installed = candidates.filter { states[it.id] == InstallState.Installed }
+    val available = candidates.filter { states[it.id] != InstallState.Installed && !it.bundled && !it.custom }
+    fun pin(id: String?) = g.settings.update { it.withPinned(useCase, slot, id) }
+    val openDetail: (ModelSpec) -> Unit = { onDismiss(); nav.openModel(it.id) }
+
+    LevelHeader("${useCase.label}・${slot.label}", onBack)
+
+    val auto = choice.spec.takeIf { !choice.pinned }
+    RadioItem(
+        "自動選擇",
+        !choice.pinned,
+        { pin(null) },
+        body = when {
+            auto == null && choice.spec == null -> "下載模型後自動使用"
+            auto == null -> "用已下載的模型裡最適合這個功能的"
+            auto.id == rec?.id -> "目前用 ${auto.shortName}（建議）"
+            else -> "目前用 ${auto.shortName}；建議的 ${rec?.shortName.orEmpty()} 還沒下載"
+        },
+    )
+
+    if (installed.isNotEmpty()) {
+        SectionHeader("已下載", Modifier.padding(horizontal = 8.dp).padding(top = 12.dp, bottom = 4.dp))
+        installed.forEach { spec ->
+            RadioItem(
+                optionLabel(spec) + if (spec.id == rec?.id) "（建議）" else "",
+                choice.pinned && choice.spec?.id == spec.id,
+                { pin(spec.id) },
+                body = pickerBody(spec, useCase, slot, rec),
+                trailing = { IconButton(onClick = { openDetail(spec) }) { Icon(Icons.Outlined.Info, "${spec.shortName} 的詳情") } },
+            )
+        }
+    }
+
+    if (available.isNotEmpty()) {
+        SectionHeader("可以下載", Modifier.padding(horizontal = 8.dp).padding(top = 12.dp, bottom = 4.dp))
+        available.forEach { spec ->
+            val st = states[spec.id] ?: InstallState.NotInstalled
+            SettingsItem(
+                optionLabel(spec) + if (spec.id == rec?.id) "（建議）" else "",
+                body = listOf(
+                    ModelManager.formatBytes(spec.totalBytes) + ModelFacts.tagline(spec).let { if (it.isEmpty()) "" else "・$it" },
+                    (st as? InstallState.Failed)?.let { "下載失敗：${it.message}" }.orEmpty(),
+                ).filter { it.isNotEmpty() }.joinToString("\n"),
+                onClick = { openDetail(spec) },
+                trailing = { DownloadButton(spec, st) },
+            )
+        }
+    }
+
+    if (slot.kind == ModelKind.LLM && g.llmBackend.npuBundled) {
+        choice.spec?.let { DevicePicker(useCase, it) }
+    }
+}
+
+private fun pickerBody(spec: ModelSpec, useCase: UseCase, slot: ModelSlot, rec: ModelSpec?): String {
+    val lines = mutableListOf<String>()
+    ModelFacts.tagline(spec).takeIf { it.isNotEmpty() }?.let(lines::add)
+    if (rec != null && rec.id != spec.id) {
+        val d = ModelFacts.diff(spec, EngineInfo.hardware(spec, useCase), rec, EngineInfo.hardware(rec, useCase))
+        if (d.isNotEmpty()) lines += "和建議的比：$d"
+    }
+    if (lines.isEmpty()) lines += EngineInfo.runtimeAndHardware(spec, useCase)
+    return lines.joinToString("\n")
+}
+
+/** 清單右邊的下載鈕：沒下載 →「下載」；下載中 → 進度＋取消；失敗 →「重試」。 */
+@Composable
+internal fun DownloadButton(spec: ModelSpec, state: InstallState) {
+    val g = App.graph
+    when (state) {
+        is InstallState.Downloading -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(progress = { state.fraction }, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("${(state.fraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+            TextButton(onClick = { g.models.cancel(spec.id) }) { Text("取消") }
+        }
+        InstallState.Installed -> Unit
+        is InstallState.Failed -> FilledTonalButton(onClick = { g.models.download(spec) }) { Text("重試") }
+        InstallState.NotInstalled -> FilledTonalButton(onClick = { g.models.download(spec) }) { Text("下載") }
+    }
+}
+
+/** 翻譯模型在哪裡算：照建議／NPU／CPU。 */
+@Composable
+private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
+    val g = App.graph
+    val settings by g.settings.state.collectAsState()
+    val pinned = settings.pinnedDevice(useCase)
+    // 照建議時實際會用的（沒實測過的模型、語音也用 NPU 時是 CPU）
+    val rec = if (g.llmDevice(useCase, spec, settings.withDevice(useCase, null)).wantsNpu) LlmDevice.NPU else LlmDevice.CPU
+    val format = ModelFacts.npuUnsupported(spec)
+    val whyCpu = when {
+        rec != LlmDevice.CPU -> null
+        format != null -> "這個檔案的壓縮格式（$format）NPU 不支援，只能用 CPU。"
+        !ModelFacts.npuTested(spec) -> "這個模型還沒在 NPU 上實測過，建議用 CPU。"
+        g.llmBackend.npuHung -> "NPU 這次沒有回應過，重新開啟 App 後會再試。"
+        g.avoidNpu(spec) -> "上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU。"
+        g.speechOnNpu(useCase, settings) -> "語音正在用 NPU，兩個一起用會互搶。"
+        else -> null
+    }
+    fun speed(hw: Hardware) = ModelFacts.phoneSec(spec, hw)?.let { "一句約 $it 秒" }
+    val current = pinned ?: rec
+    val detail = if (current == LlmDevice.NPU) {
+        listOfNotNull(speed(Hardware.NPU), "第一個字出來最快", "一次翻一句", "不能用時自動改用 CPU").joinToString("、")
+    } else {
+        listOfNotNull(speed(Hardware.CPU), "可以同時翻好幾句", "手機在忙時會變慢").joinToString("、")
+    }
+
+    SectionHeader("${spec.shortName} 的運算位置", Modifier.padding(horizontal = 8.dp).padding(top = 16.dp, bottom = 8.dp))
+    Column(Modifier.padding(horizontal = PagePadding + 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SegmentedChoice(
+            buildList<Pair<LlmDevice?, String>> {
+                add(null to "照建議（${if (rec == LlmDevice.CPU) "CPU" else "NPU"}）")
+                if (format == null) add(LlmDevice.NPU to "NPU")
+                add(LlmDevice.CPU to "CPU")
+            },
+            pinned,
+            { d -> g.settings.update { it.withDevice(useCase, d) } },
+            Modifier.fillMaxWidth(),
+        )
+        HelpText(listOfNotNull(detail + "。", whyCpu.takeIf { pinned == null }).joinToString(""))
+        g.llmBackend.npuError.collectAsState().value?.let {
+            HelpText("NPU 最近一次的錯誤：$it", color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}

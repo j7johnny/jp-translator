@@ -15,10 +15,10 @@ import java.util.UUID
 
 /** 翻譯引擎的使用順序。 */
 enum class EngineMode(val label: String, val description: String) {
-    LOCAL_ONLY("只用本地", "完全離線，不會連到任何雲端服務"),
-    LOCAL_FIRST("本地優先", "用手機上的模型；本地失敗或沒有模型時才改用雲端"),
-    CLOUD_FIRST("雲端優先", "有網路時用雲端 AI；沒網路或失敗時改用本地模型"),
-    CLOUD_ONLY("只用雲端", "一律用雲端 AI（需要網路與 API Key）"),
+    LOCAL_ONLY("只用本機", "完全離線，不會連到任何雲端服務"),
+    LOCAL_FIRST("本機優先", "用手機上的模型；失敗或沒有模型時才改用雲端"),
+    CLOUD_FIRST("雲端優先", "有網路時用雲端 AI；沒網路或失敗時改用手機上的模型"),
+    CLOUD_ONLY("只用雲端", "一律用雲端 AI（需要網路與 API 金鑰）"),
     ;
 
     /** 會先用手機上的模型。 */
@@ -66,14 +66,6 @@ enum class ThemeMode(val label: String) {
     SYSTEM("跟隨系統"),
     LIGHT("淺色"),
     DARK("深色"),
-}
-
-/** 介面的風格：配色、字體、形狀、裝飾整套一起換。每一種都有淺色和深色。 */
-enum class AppStyle(val label: String, val blurb: String) {
-    WAFU("和風・藍染", "藍染布條、和紙、朱印，明體標題"),
-    STATION("車站看板", "案內看板、路線色、站號牌、黃色出口牌"),
-    HUD("電競 HUD", "純黑底、霓虹紅與青、斜切角面板"),
-    MAGAZINE("極簡雜誌", "大量留白、明體大標、黑白加一點朱"),
 }
 
 data class Settings(
@@ -167,9 +159,16 @@ data class Settings(
     val mergeVertical: Boolean = true,
 
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val style: AppStyle = AppStyle.WAFU,
+    /** 介面的顏色跟隨系統（Material You，從桌布取色）；關掉用 App 自己的配色。 */
+    val dynamicColor: Boolean = false,
     /** 上次停留的分頁，下次打開 App 直接回到這裡 */
-    val lastTab: String = "camera",
+    val lastTab: String = "text",
+    /** 第一次使用的導引走完了（或跳過了）。 */
+    val onboardingDone: Boolean = false,
+    /** 從 1.x 升級上來的人看過「2.0 有什麼不一樣」了。 */
+    val whatsNewSeen: Boolean = true,
+    /** 哪些功能的「下載建議的模型」提示被關掉了（[UseCase] 的名稱）。 */
+    val setupHintsOff: Set<String> = emptySet(),
 ) {
     /** [useCase] 的 [slot] 指定的模型 id；null 是自動。 */
     fun pinned(useCase: UseCase, slot: ModelSlot): String? = modeModels[ModePlan.key(useCase, slot)]
@@ -249,6 +248,7 @@ class SettingsStore(context: Context) {
 
     private fun load(): Settings {
         val d = Settings()
+        val upgraded = prefs.contains("engineMode")
         return Settings(
             engineMode = prefs.getString("engineMode", null)
                 ?.let { runCatching { EngineMode.valueOf(it) }.getOrNull() } ?: d.engineMode,
@@ -311,9 +311,12 @@ class SettingsStore(context: Context) {
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
-            style = prefs.getString("style", null)
-                ?.let { runCatching { AppStyle.valueOf(it) }.getOrNull() } ?: d.style,
+            dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             lastTab = prefs.getString("lastTab", d.lastTab)!!,
+            // 從 1.x 升級上來的（已經存過設定）：不用走第一次使用的導引，改成看一次「2.0 有什麼不一樣」
+            onboardingDone = prefs.getBoolean("onboardingDone", upgraded),
+            whatsNewSeen = prefs.getBoolean("whatsNewSeen", !upgraded),
+            setupHintsOff = prefs.getStringSet("setupHintsOff", null)?.toSet() ?: d.setupHintsOff,
         )
     }
 
@@ -402,8 +405,12 @@ class SettingsStore(context: Context) {
             .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
-            .putString("style", s.style.name)
+            .remove("style")
+            .putBoolean("dynamicColor", s.dynamicColor)
             .putString("lastTab", s.lastTab)
+            .putBoolean("onboardingDone", s.onboardingDone)
+            .putBoolean("whatsNewSeen", s.whatsNewSeen)
+            .putStringSet("setupHintsOff", s.setupHintsOff)
             .apply()
     }
 }
