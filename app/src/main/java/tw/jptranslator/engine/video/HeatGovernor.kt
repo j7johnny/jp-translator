@@ -32,14 +32,17 @@ data class HeatReading(
 /**
  * 溫度換成等級。實測過：CPU 滿載 3 分鐘電池就到 42°C，NPU 滿載 10 分鐘到 52.5°C，
  * 而系統的「嚴重」狀態來得很晚，所以主要看電池溫度，早一點就開始放慢。
+ *
+ * 目標是電池不超過 43°C：停下來之前手上那一段還要做完，停了之後熱也還會再傳到電池一下子，所以提早停
+ * （照量過的升溫速度模擬，一段 27 秒的工作會多衝一度左右）。
  */
 object HeatRule {
-    const val WARM_C = 38f
-    const val HOT_C = 41f
-    const val STOP_C = 44f
+    const val WARM_C = 37f
+    const val HOT_C = 40f
+    const val STOP_C = 41.5f
 
     /** 停下來之後，降到這個溫度才繼續。 */
-    const val RESUME_C = 40f
+    const val RESUME_C = 39f
 
     /** 降回上一級要多低 1 度，免得在交界忽快忽慢。 */
     private const val MARGIN_C = 1f
@@ -100,7 +103,7 @@ class HeatGovernor(
                 keepAlive()
                 sleep(STOP_WAIT_MS)
                 current = check()
-                // 天氣熱或邊充電時，電池可能一直降不到 40 度：停夠久而且已經不燙了，就用一半的速度繼續
+                // 天氣熱或邊充電時，電池可能一直降不到 [HeatRule.RESUME_C]：停夠久而且已經不燙了，就用一半的速度繼續
                 if (current.level == HeatLevel.STOP && now() - started >= STOP_MAX_MS) current = giveUpWaiting(current)
             }
             lane.owedMs = 0f

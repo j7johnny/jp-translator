@@ -44,11 +44,18 @@ class NpuGate(private val clock: () -> Long = { System.nanoTime() / 1_000_000 })
                 last.times++
                 last.ms = maxOf(last.ms, ms)
             } else {
-                entries += Entry(LocalTime.now().truncatedTo(ChronoUnit.SECONDS), what, ms)
-                while (entries.size > MAX) entries.removeFirst()
+                add(Entry(LocalTime.now().truncatedTo(ChronoUnit.SECONDS), what, ms))
             }
         }
         turn.release()
+    }
+
+    /** 記下一件不用排隊、但之後查問題時要知道的事。 */
+    fun note(what: String) = synchronized(entries) { add(Entry(LocalTime.now().truncatedTo(ChronoUnit.SECONDS), what, -1)) }
+
+    private fun add(e: Entry) {
+        entries += e
+        while (entries.size > MAX) entries.removeFirst()
     }
 
     /** 等到 NPU 空閒了 [quietMs]（最多等 [maxMs]）：很花時間的準備工作不要插在一句一句的翻譯中間。 */
@@ -63,7 +70,7 @@ class NpuGate(private val clock: () -> Long = { System.nanoTime() / 1_000_000 })
 
     /** 最近的使用紀錄，一行一項；連續做同一件事合成一行。 */
     fun report(): String = synchronized(entries) {
-        val done = entries.map { e -> "${e.at} ${e.what}：" + if (e.times == 1) "${e.ms} ms" else "${e.times} 次，最久 ${e.ms} ms" }
+        val done = entries.map { e -> "${e.at} ${e.what}" + if (e.ms < 0) "" else if (e.times == 1) "：${e.ms} ms" else "：${e.times} 次，最久 ${e.ms} ms" }
         val now = current?.let { (what, from) -> "（還沒結束）$what：已經 ${clock() - from} ms" }
         (done + listOfNotNull(now)).joinToString("\n").ifEmpty { "沒有" }
     }

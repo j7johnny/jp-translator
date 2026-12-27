@@ -165,7 +165,10 @@ class AppGraph(val app: Application) {
             CrashReporter.note("NPU 沒有回應", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}")
             restartWhenUnused()
         },
+        shared = { npuGate.usedByOcr || speechUsesNpu() },
     )
+
+    private fun speechUsesNpu() = asr.accelUsed == AsrAccel.NPU
 
     /**
      * NPU 沒有回應之後：卡住的執行緒和模型的記憶體要重新啟動 App 才收得回來。
@@ -204,7 +207,7 @@ class AppGraph(val app: Application) {
      */
     fun llmDevice(useCase: UseCase, spec: ModelSpec, s: Settings = settings.current): LlmDevice {
         // NPU 沒有回應過：指定要用 NPU 的也只能用 CPU
-        return if (llmBackend.npuHung) LlmDevice.CPU else plannedDevice(useCase, spec, s)
+        return if (llmBackend.npuNeedsRestart) LlmDevice.CPU else plannedDevice(useCase, spec, s)
     }
 
     /** NPU 正常時會在哪裡算（見 [llmDevice]）。 */
@@ -233,7 +236,7 @@ class AppGraph(val app: Application) {
         if (pinned == LlmDevice.CPU || settings.current.engineMode == EngineMode.CLOUD_ONLY) return null
         return when {
             // 開始、繼續時會自己先重新開啟 App（見 needsRestart）
-            llmBackend.npuHung -> null
+            llmBackend.npuNeedsRestart -> null
             pinned != null -> null
             avoidNpu(spec) -> "上次用 NPU 時 App 被關閉過，這次先不用"
             llmBackend.npuFailed(models.primaryFile(spec).path) -> "這個翻譯模型這次在 NPU 上失敗過"
@@ -245,7 +248,7 @@ class AppGraph(val app: Application) {
      * 開始處理 [job] 之前要不要先重新開啟 App：
      *  - NPU 這次沒有回應過：整個重來才會恢復；
      *  - 要用大模型，但這次開 App 已經用 NPU 做過文字辨識。大模型要佔好幾個工作區，在這種情況下載入時
-     *    NPU 卡住過（1.9.0-beta9，原因沒有證實）；從乾淨的狀態開始最保險，也只要一兩秒。
+     *    NPU 卡住過（1.9.0-beta9，見 RoutingLlmBackend）；從乾淨的狀態開始最保險，也只要一兩秒。
      */
     fun needsRestart(job: VideoJob, assumeOcr: Boolean = false): Boolean {
         val choice = videoChoice(job)
@@ -254,7 +257,7 @@ class AppGraph(val app: Application) {
         val file = models.primaryFile(spec)
         val onNpu = plannedDevice(UseCase.VIDEO_SUBTITLE, spec, s).wantsNpu
         return NpuPlan.freshStart(
-            onNpu = onNpu, hung = llmBackend.npuHung, usedByOcr = assumeOcr || npuGate.usedByOcr, bytes = file.length(),
+            onNpu = onNpu, hung = llmBackend.npuNeedsRestart, usedByOcr = assumeOcr || npuGate.usedByOcr, bytes = file.length(),
             // 已經好好地放在 NPU 上的，接著用就好
             loaded = !assumeOcr && llm.placementOf(translator.llmModel(spec, UseCase.VIDEO_SUBTITLE, choice)) == LlmDevice.NPU,
         ) || videoBlocked(job)

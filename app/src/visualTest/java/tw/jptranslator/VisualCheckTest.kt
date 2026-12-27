@@ -410,7 +410,7 @@ class VisualCheckTest(private val dark: Boolean) {
         id = "v", uri = "content://x/2", displayName = "旅番組_京都の朝ごはん.mkv", phase = phase,
         durationMs = 47 * 60_000L, recognitionProgress = 0.45f, translationProgress = 0.43f, recognizedCount = 30, totalCues = 30,
         translatedCues = 24, elapsedMs = 11 * 60_000L, etaMs = 8 * 60_000L, asrModelName = "Whisper large-v3-turbo",
-        heat = "電池 42.1°C・偏熱，做一半休息一半", maxBatteryC = 42.1f, restMs = 95_000, createdAt = 3,
+        heat = "電池 40.6°C・偏熱，做一半休息一半", maxBatteryC = 40.6f, restMs = 95_000, createdAt = 3,
     )
 
     /** 處理影片時，其他功能那一頁。 */

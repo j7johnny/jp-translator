@@ -278,7 +278,7 @@ internal fun AppRoot(
         crashes = withContext(Dispatchers.IO) { runCatching { CrashReporter.unseen(context) }.getOrDefault(emptyList()) }
     }
     if (crashes.isNotEmpty()) {
-        CrashReportDialog(crashes, title = "上次 App 意外關閉") {
+        CrashReportDialog(crashes, title = if (crashes.any { it.closed }) "上次 App 意外關閉" else "上次使用時的狀況（App 沒有關閉）") {
             CrashReporter.markSeen(context)
             crashes = emptyList()
         }

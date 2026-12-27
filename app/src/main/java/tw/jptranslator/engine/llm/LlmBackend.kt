@@ -28,6 +28,9 @@ interface LlmBackend {
     fun placement(handle: Long): LlmDevice = LlmDevice.CPU
 
     fun free(handle: Long)
+
+    /** 記憶體吃緊：把已經沒在用、只是先留著的東西真的放掉（見 [RoutingLlmBackend]）。 */
+    fun trim() {}
     fun setThreads(handle: Long, threads: Int, threadsBatch: Int)
 
     /** 效能提示（告訴系統這幾條執行緒正在趕工），只對 CPU 有用；下一次 [run] 生效。 */

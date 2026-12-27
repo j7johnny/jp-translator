@@ -27,7 +27,8 @@ object CrashReporter {
 
     private var dir: File? = null
 
-    data class Report(val time: Long, val title: String, val text: String)
+    /** [closed]：App 真的被關掉了（false 是 App 自己救回來的）。[harmless]：不是 App 的問題，不用主動跳出來。 */
+    data class Report(val time: Long, val title: String, val text: String, val closed: Boolean = true, val harmless: Boolean = false)
 
     @Volatile
     private var installed = false
@@ -67,7 +68,7 @@ object CrashReporter {
     /** 還沒給使用者看過的當機紀錄（新的在前）。 */
     fun unseen(context: Context): List<Report> {
         val seen = prefs(context).getLong(KEY_SEEN, 0L)
-        return all(context).filter { it.time > seen }
+        return all(context).filter { it.time > seen && !it.harmless }
     }
 
     fun markSeen(context: Context) {
@@ -100,7 +101,7 @@ object CrashReporter {
         d.listFiles { f -> f.name.startsWith("note-") }?.forEach { f ->
             val t = f.name.removePrefix("note-").removeSuffix(".txt").toLongOrNull() ?: f.lastModified()
             val text = runCatching { f.readText() }.getOrDefault("")
-            reports += Report(t, text.substringBefore('\n'), header(context, t) + text.substringAfter('\n', ""))
+            reports += Report(t, text.substringBefore('\n'), header(context, t) + text.substringAfter('\n', ""), closed = false)
         }
         val abort = File(d, "native-abort.txt")
         if (abort.exists()) {
@@ -122,7 +123,8 @@ object CrashReporter {
             return emptyList()
         }
         return exits.mapNotNull { info ->
-            val title = when (info.reason) {
+            val idle = info.reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE && wasIdle(info.description)
+            val title = if (idle) "在背景時被系統關閉（不是當機）" else when (info.reason) {
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "原生程式當機"
                 ApplicationExitInfo.REASON_ANR -> "App 沒有回應（ANR）"
                 ApplicationExitInfo.REASON_LOW_MEMORY -> "記憶體不足被系統關閉"
@@ -142,6 +144,7 @@ object CrashReporter {
             sb.append("原因：").append(title).append("（reason=").append(info.reason)
                 .append(", status=").append(info.status).append("）\n")
             info.description?.let { sb.append("說明：").append(it).append('\n') }
+            if (idle) sb.append("這段時間 App 幾乎沒有用到 CPU：是系統在清理背景的 App，不是 App 太耗資源\n")
             sb.append("記憶體：PSS ").append(info.pss / 1024).append(" MB，RSS ").append(info.rss / 1024).append(" MB\n")
             val trace = runCatching { info.traceInputStream?.use { it.readBytes(2_000_000) } }.getOrNull()
             if (trace != null) {
@@ -153,8 +156,19 @@ object CrashReporter {
                     sb.append(String(trace, Charsets.UTF_8).take(30_000))
                 }
             }
-            Report(info.timestamp, title, sb.toString())
+            Report(info.timestamp, title, sb.toString(), harmless = idle)
         }
+    }
+
+    private val CPU_USE = Regex("""excessive cpu (\d+) during (\d+)""")
+
+    /**
+     * 系統說「excessive cpu 90 during 300024 dur=… limit=0」：300 秒裡用了 90 毫秒，上限卻是 0，等於只要在背景就會被關。
+     * 用不到 1% 的算是系統在清理背景，不是 App 耗資源。
+     */
+    internal fun wasIdle(description: String?): Boolean {
+        val (used, during) = CPU_USE.find(description.orEmpty())?.destructured ?: return false
+        return used.toLong() * 100 < during.toLong()
     }
 
     private fun java.io.InputStream.readBytes(limit: Int): ByteArray {
@@ -186,9 +200,9 @@ object CrashReporter {
     }
 
     private fun header(context: Context, time: Long): String {
-        val version = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "?"
+        val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+        // 更新之後，以前的紀錄還在：不要寫成是這一版發生的
+        val version = (info?.versionName ?: "?").let { if (info != null && time < info.lastUpdateTime) "（安裝 $it 之前的紀錄）" else it }
         val soc = if (Build.VERSION.SDK_INT >= 31) " ${Build.SOC_MODEL}" else ""
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(time))
         return "旅日翻譯 $version｜${Build.MANUFACTURER} ${Build.MODEL}$soc｜Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）\n時間：$date\n"
