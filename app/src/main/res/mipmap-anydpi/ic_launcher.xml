@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  啟動圖示「離線蒟蒻」：淡藍色的底＋盤子上咬了一口的蒟蒻（前景是各密度的點陣圖，已經含安全留白）。
+  minSdk 是 33，所以只需要這一份自適應圖示，不用另外放舊版的點陣圖。
+-->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_background" />
+    <background android:drawable="@color/konjac_launcher_bg" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <!-- 主題圖示（Android 13）：前景本來就是單色、字是鏤空的，直接用同一張 -->
-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+    <!-- 主題圖示（Android 13）：單色的蒟蒻和「譯」，不含盤子 -->
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

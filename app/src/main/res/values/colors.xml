@@ -4,8 +4,11 @@
     <!-- App 啟動的瞬間（Compose 還沒畫出來）視窗的底色：淺色的 surface；深色的在 values-night -->
     <color name="window_background">#F9F9FF</color>
 
-    <!-- 品牌的種子色：啟動圖示的背景、捷徑圖示的底 -->
+    <!-- 品牌的種子色：捷徑圖示的底 -->
     <color name="brand_seed">#2F5DA8</color>
+
+    <!-- 啟動圖示的背景：淡藍色（上面是盤子和蒟蒻） -->
+    <color name="konjac_launcher_bg">#C4E3FD</color>
 
     <!-- 測試版啟動圖示的背景：success 的綠色 -->
     <color name="brand_beta">#006D43</color>

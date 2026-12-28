@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 測試版：背景換成綠色，和正式版的藍色一眼分得出來 -->
+<!-- 測試版：背景換成綠色，和正式版的淡藍色一眼分得出來 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="@color/brand_beta" />
 </shape>

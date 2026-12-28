@@ -127,6 +127,7 @@ android {
         // 桌面、快速設定面板上的名稱（測試版加上「測試版」，才分得出來）
         manifestPlaceholders["appLabel"] = if (betaApp) "離線蒟蒻 測試版" else "@string/app_name"
         manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher"
+        manifestPlaceholders["appIconRound"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher_round"
         manifestPlaceholders["tileScreenLabel"] = if (betaApp) "螢幕翻譯（測試版）" else "@string/tile_screen"
         manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "即時字幕（測試版）" else "@string/tile_subtitles"
         buildConfigField("boolean", "BETA_APP", betaApp.toString())

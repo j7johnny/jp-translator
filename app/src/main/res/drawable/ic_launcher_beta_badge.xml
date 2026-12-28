@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  測試版的標記：右下角淺綠色的圓，裡面一個 β。
-  外面描一圈和背景同色的邊，和白色的對話框之間看起來隔開一條縫。
-  整個縮小一點、往右下靠（仍在圓形遮罩的安全範圍邊上），少蓋到「譯」字。
+  測試版的標記：右上角淺綠色的圓，裡面一個 β。
+  外面描一圈和背景同色的邊，和白色的盤子之間看起來隔開一條縫。
+  放右上角（仍在圓形遮罩的安全範圍邊上）：右下角是蒟蒻被咬的那一口，不要蓋住。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -15,7 +15,7 @@
         android:scaleX="0.85"
         android:scaleY="0.85"
         android:translateX="2"
-        android:translateY="1.5">
+        android:translateY="-29.5">
         <path android:fillColor="#92F7BC" android:strokeColor="@color/brand_beta" android:strokeWidth="1.5"
             android:pathData="M68,56 A12,12 0 1,1 67.99,56 Z" />
         <path android:strokeColor="#002111" android:strokeWidth="2.2" android:strokeLineCap="round"
