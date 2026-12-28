@@ -395,7 +395,7 @@ internal fun ToolHelpContent(kind: JobKind, expanded: Set<Int> = emptySet()) {
                         "PDF：直接讀裡面的文字，不是用圖片辨識。直排、多欄的版面，段落順序可能會亂。",
                     ),
                 ),
-                HelpTopic("存成什麼", listOf("可以只存譯文，或一段原文、一段譯文對照。做好之後按「匯出」可以換格式（原本的格式、Word、純文字）再存一份。")),
+                HelpTopic("存成什麼", listOf("可以只存譯文，或一段原文、一段譯文對照。做好之後按「匯出」可以換一種再存一份：epub、Word 可以另存成純文字，txt、PDF 可以存成 Word 或純文字。")),
             ),
         )
     }

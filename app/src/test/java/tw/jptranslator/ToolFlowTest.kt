@@ -1,11 +1,15 @@
 package tw.jptranslator
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.doc.DocException
 import tw.jptranslator.engine.doc.DocFormat
+import tw.jptranslator.engine.doc.DocReader
+import tw.jptranslator.engine.doc.DocWriter
 import tw.jptranslator.engine.doc.DocOutput
 import tw.jptranslator.engine.doc.SubtitleFiles
 import tw.jptranslator.engine.video.CueBuilder
@@ -13,7 +17,9 @@ import tw.jptranslator.engine.video.JobImport
 import tw.jptranslator.engine.video.JobKind
 import tw.jptranslator.engine.video.RecognizedSegment
 import tw.jptranslator.engine.video.SrtMode
+import tw.jptranslator.engine.video.SrtWriter
 import tw.jptranslator.engine.video.SubtitleCue
+import tw.jptranslator.engine.video.SubtitleKind
 import tw.jptranslator.engine.video.TranscriptWriter
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobPhase
@@ -107,6 +113,59 @@ class ToolFlowTest {
         // 這種來源存不了的格式：用預設的
         assertEquals(DocFormat.EPUB, JobImport.target(DocFormat.EPUB, "PDF"))
         assertEquals("application/epub+zip", JobImport.mime("a.zh-TW.epub"))
+    }
+
+    /** 真的字幕檔：讀進來、翻完、存成 .srt，時間一格都沒動。 */
+    @Test
+    fun subtitleFileRoundTripKeepsEveryTime() {
+        val srt = "1\n00:00:01,000 --> 00:00:02,500\nおはよう\n\n2\n00:00:03,000 --> 00:00:03,200\n<i>行ってきます</i>\n\n"
+        val segments = JobImport.read(JobKind.SUBTITLE, "第1話.ja.srt", Lang.JA) { srt.byteInputStream() }
+        assertEquals(listOf("おはよう", "行ってきます"), segments.map { it.text })
+        val cues = CueBuilder.build(segments, verbatim = true).mapIndexed { i, c -> c.copy(translation = listOf("早安", "我出門了")[i]) }
+        val out = SrtWriter.render(cues, SubtitleKind.ZH).replace("\r\n", "\n")
+        assertTrue(out.contains("00:00:01,000 --> 00:00:02,500\n早安"))
+        assertTrue(out.contains("00:00:03,000 --> 00:00:03,200\n我出門了"))
+    }
+
+    /** 真的文字檔：讀成段落、長的拆開翻、接回去存成 txt 和 Word，段落數和順序都對得上。 */
+    @Test
+    fun documentRoundTripPutsTranslationsBackInTheirParagraphs() {
+        val long = "これは長い段落です。".repeat(40)
+        val text = "題名\n\n　$long\n　短い段落。\n"
+        val open = { text.byteInputStream() }
+        val segments = JobImport.read(JobKind.DOCUMENT, "小說.txt", Lang.JA, open)
+        val cues = CueBuilder.build(segments, verbatim = true).map { it.copy(translation = "【${it.block}】") }
+        val blocks = JobImport.blocks(cues)
+        // 和讀檔那一邊的段落完全一樣（存檔時靠這個對回原檔）
+        assertEquals(DocReader.read(DocFormat.TXT, open).blocks, blocks.sources)
+        assertEquals(3, blocks.sources.size)
+
+        val txt = java.io.ByteArrayOutputStream()
+        DocWriter.write(DocFormat.TXT, DocFormat.TXT, open, blocks.sources, blocks.translations, DocOutput.TRANSLATED, txt)
+        val saved = txt.toString(Charsets.UTF_8)
+        assertTrue(saved.contains("【0】") && saved.contains("【1】【1】") && saved.contains("【2】"))
+        assertFalse(saved.contains("短い段落"))
+
+        val both = java.io.ByteArrayOutputStream()
+        DocWriter.write(DocFormat.TXT, DocFormat.TXT, open, blocks.sources, blocks.translations, DocOutput.BILINGUAL, both)
+        assertTrue(both.toString(Charsets.UTF_8).let { it.indexOf("短い段落。") in 0 until it.indexOf("【2】") })
+
+        // 存成 Word 再讀回來：譯文一段不少
+        val docx = java.io.ByteArrayOutputStream()
+        DocWriter.write(DocFormat.TXT, DocFormat.DOCX, open, blocks.sources, blocks.translations, DocOutput.TRANSLATED, docx)
+        val back = DocReader.read(DocFormat.DOCX) { docx.toByteArray().inputStream() }.blocks
+        assertEquals(3, back.size)
+        assertEquals("【2】", back[2])
+    }
+
+    @Test
+    fun unsupportedFilesSayWhyInsteadOfCrashing() {
+        val doc = runCatching { JobImport.read(JobKind.DOCUMENT, "舊文件.doc", Lang.JA) { ByteArray(0).inputStream() } }.exceptionOrNull()
+        assertTrue(doc is DocException && doc.message!!.contains("docx"))
+        val sub = runCatching { JobImport.read(JobKind.SUBTITLE, "影片.mp4", Lang.JA) { ByteArray(0).inputStream() } }.exceptionOrNull()
+        assertTrue(sub is DocException)
+        val broken = runCatching { JobImport.read(JobKind.DOCUMENT, "壞掉.epub", Lang.JA) { "not a zip".byteInputStream() } }.exceptionOrNull()
+        assertTrue(broken is DocException)
     }
 
     @Test
