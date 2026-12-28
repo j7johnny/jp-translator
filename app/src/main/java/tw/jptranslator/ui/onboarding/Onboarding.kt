@@ -287,7 +287,8 @@ internal fun OnboardingPack(
                 bytes > 0 && network == NetworkKind.CELLULAR -> Banner("現在用的是行動網路。建議連上 Wi-Fi 再下載；要直接下載也可以。")
                 bytes > 0 && network == NetworkKind.NONE -> Banner("現在沒有網路。連上網路再按下載，或先不下載、之後再補。")
             }
-            Button(onClick = onStart, Modifier.fillMaxWidth(), enabled = fits) {
+            // 沒有網路時按了也下載不了：先停用（上面的橫幅說明了原因；連上之後回到這一頁就能按）
+            Button(onClick = onStart, Modifier.fillMaxWidth(), enabled = fits && !(bytes > 0 && network == NetworkKind.NONE)) {
                 Text(if (bytes > 0) "下載並開始（${ModelManager.formatBytes(bytes)}）" else "開始使用")
             }
             if (bytes > 0) TextButton(onClick = onSkip) { Text("先不下載") }

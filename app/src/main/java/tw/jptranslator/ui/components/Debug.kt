@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -84,14 +85,20 @@ fun DebugLine(
 @Composable
 fun DebugBlock(lines: List<String>, modifier: Modifier = Modifier, onImage: Boolean = false) {
     if (lines.isEmpty() || !showsDebug()) return
-    var open by rememberSaveable { mutableStateOf(true) }
+    // 疊在畫面上的那一種預設只露一行：整塊攤開會蓋住下面的譯文，要看再點開
+    var open by rememberSaveable { mutableStateOf(!onImage) }
     Column(
         modifier
-            .then(if (onImage) Modifier.background(OnImage.scrim, MaterialTheme.shapes.small) else Modifier)
+            // 底要夠深：下面是相機畫面和譯文，半透明的話字疊字看不清楚
+            .then(if (onImage) Modifier.background(Color.Black.copy(alpha = 0.86f), MaterialTheme.shapes.small) else Modifier)
             .clickable { open = !open }
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        (if (open) lines else lines.take(1)).forEach { DebugLine(it, onImage = onImage) }
+        if (open || lines.size == 1) {
+            lines.forEach { DebugLine(it, onImage = onImage) }
+        } else {
+            DebugLine(lines.first() + "　▸ 還有 ${lines.size - 1} 行", onImage = onImage, maxLines = 1)
+        }
     }
 }
 

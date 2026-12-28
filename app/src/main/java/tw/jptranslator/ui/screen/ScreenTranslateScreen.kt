@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import tw.jptranslator.App
 import tw.jptranslator.R
+import tw.jptranslator.core.EngineMode
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.QuickTiles
 import tw.jptranslator.service.ScreenTranslateBus
@@ -218,6 +219,15 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
     // 用哪一套引擎找出畫面上的字（相機頁也是同一套）。只有專業模式顯示，所以可以寫名稱
     val states by g.models.states.collectAsState()
     val ocrError by g.ocr.paddleError.collectAsState()
+    // 有能用的本機翻譯模型，或可以用雲端（和準備卡判斷「還不能翻譯」是同一件事）
+    val canTranslate = remember(settings, states, ui.source) {
+        val local = g.translator.localModel(UseCase.SCREEN, ui.source) != null
+        when (settings.engineMode) {
+            EngineMode.CLOUD_ONLY -> settings.cloudReady
+            EngineMode.LOCAL_ONLY -> local
+            else -> local || settings.cloudReady
+        }
+    }
     val ocrEngine = remember(settings, states, ocrError, pro) {
         if (!pro) "" else g.ocr.active(UseCase.SCREEN).let { ocr ->
             if (ocr.bundled) "${ocr.shortName}。直排的漫畫、遊戲文字讀得亂的話，可以換成漫畫版"
@@ -247,6 +257,7 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 notifyMissing = !canNotify && !notifyHintOff,
                 subtitlesRunning = subtitlesRunning,
                 tileTip = !settings.screenTileAdded,
+                canTranslate = canTranslate,
             ),
             ScreenPageActions(
                 onSource = vm::setSource,

@@ -103,6 +103,8 @@ internal data class ScreenPageState(
     val subtitlesRunning: Boolean = false,
     /** 還沒把快速設定方塊加進面板：顯示「更快開始」的提示。 */
     val tileTip: Boolean = false,
+    /** 現在翻不了（沒有能用的翻譯模型，雲端也不能用）：開始的按鈕先停用，上面的準備卡會說要下載什麼。 */
+    val canTranslate: Boolean = true,
 )
 
 /** 螢幕頁操作畫面上按得到的事。 */
@@ -167,7 +169,7 @@ internal fun ScreenPage(
                         Text("停止")
                     }
                 } else {
-                    Button(onClick = actions.onStart, modifier = Modifier.weight(1f), enabled = !busy) {
+                    Button(onClick = actions.onStart, modifier = Modifier.weight(1f), enabled = !busy && state.canTranslate) {
                         if (busy) {
                             CircularProgressIndicator(Modifier.size(18.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                         } else {
@@ -178,7 +180,7 @@ internal fun ScreenPage(
                             when (state.step) {
                                 StartStep.ASKING -> "等待授權…"
                                 StartStep.STARTING -> "啟動中…"
-                                StartStep.IDLE -> "開始螢幕翻譯"
+                                StartStep.IDLE -> if (state.canTranslate) "開始螢幕翻譯" else "先下載上面的內容"
                             },
                         )
                     }

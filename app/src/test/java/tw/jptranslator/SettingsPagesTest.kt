@@ -172,7 +172,10 @@ class SettingsPagesTest {
 
     @Test
     fun exportListsEverythingTheSpecAsksFor() {
-        val s = Settings(pack = ModelPack.MANGA, npuCheck = NpuCheckState.PARTIAL, npuEnabled = true, npuSpeechOk = false, npuCheckReport = """{"vision":"ok"}""")
+        val s = Settings(pack = ModelPack.MANGA, npuCheck = NpuCheckState.PARTIAL, npuEnabled = true, npuSpeechOk = false,
+            // 存的是檢測報告的 JSON；匯出時換成給人看的全文
+            npuCheckReport = tw.jptranslator.engine.npu.NpuCheckReport(version = "2.0.0", chip = "QTI SM8650", state = NpuCheckState.PARTIAL).encode(),
+        )
         val out = DiagnosticsExport.build(
             input(s, log = "12:00:00 App 啟動\n", crashes = List(12) { DiagnosticsExport.Crash("當機 $it", "x".repeat(if (it == 0) 30_000 else 10)) }),
         )
@@ -181,7 +184,7 @@ class SettingsPagesTest {
             "離線蒟蒻 診斷資料", "── 手機 ──", "型號：samsung SM-S926B", "晶片：QTI SM8650", "記憶體：11.2 GB", "Android：15（API 35）",
             "── App ──", "版本：2.0.0-preview1（20001）", "── 設定 ──", "pack=MANGA", "名詞表：2 份",
             "── 模型 ──", "組合：漫畫・動漫", "Hy-MT3 1.8B（翻譯模型・1.35 GB・hy-mt3-1.8b）", "螢幕翻譯：翻譯模型 Hy-MT3 1.8B・CPU",
-            "── NPU 檢測 ──", "結果：只有一部分通過", "開關：開", "聽聲音（翻譯頁、字幕、影片）：沒過，用 CPU", """{"vision":"ok"}""",
+            "── NPU 檢測 ──", "結果：只有一部分通過", "開關：開", "聽聲音（翻譯頁、字幕、影片）：沒過，用 CPU", "晶片：QTI SM8650",
             "── 最近一次測速 ──", "41.2 tok/s", "── 最近一次自我測試 ──", "辨識正確率 96%",
             "── 當機紀錄（12 筆，列出最近 10 筆） ──", "【當機 0】", "…（太長，以下省略）", "【當機 9】", "── 紀錄檔 ──", "12:00:00 App 啟動",
         )

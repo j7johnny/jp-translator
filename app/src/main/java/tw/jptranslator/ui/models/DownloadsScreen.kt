@@ -194,18 +194,23 @@ internal fun DownloadsContent(ui: DownloadsUi, pro: Boolean, actions: DownloadsA
             )
         }
 
+        // 兩個以上的功能還沒準備好時，給一顆一次下載全部的。放在各功能上面：不用捲到底就看得到
+        if (ui.waiting > 1 && !ui.downloading && ui.missingBytes > 0) {
+            Button(onClick = actions.onDownloadAll, Modifier.fillMaxWidth().padding(horizontal = PagePadding)) {
+                Text("全部下載（${ModelManager.formatBytes(ui.missingBytes)}）")
+            }
+        }
+
         if (pro) {
             ui.features.forEach { f -> ProFeatureGroup(f, actions) }
         } else {
             SettingsGroup("各功能") {
-                ui.features.forEach { f -> SimpleFeatureRow(f, actions) }
-            }
-        }
-
-        // 兩個以上的功能還沒準備好時，給一顆一次下載全部的
-        if (ui.waiting > 1 && !ui.downloading && ui.missingBytes > 0) {
-            Button(onClick = actions.onDownloadAll, Modifier.fillMaxWidth().padding(horizontal = PagePadding)) {
-                Text("全部下載（${ModelManager.formatBytes(ui.missingBytes)}）")
+                // 同一樣東西下載失敗，會讓好幾個功能一起失敗：原因只在第一個寫一次，其他的只給〔再試一次〕
+                val told = mutableSetOf<String>()
+                ui.features.forEach { f ->
+                    val message = (f.status as? FeatureStatus.Failed)?.message
+                    SimpleFeatureRow(f, actions, showFailure = message == null || told.add(message))
+                }
             }
         }
 
@@ -259,7 +264,7 @@ private fun removableNames(specs: List<ModelSpec>, pro: Boolean): String =
 
 /** 一個功能：已就緒，或還缺哪一種、多大＋〔下載〕；下載中在這一列顯示進度；失敗寫原因＋〔再試一次〕。沒有模型名稱。 */
 @Composable
-private fun SimpleFeatureRow(ui: FeatureUi, actions: DownloadsActions) {
+private fun SimpleFeatureRow(ui: FeatureUi, actions: DownloadsActions, showFailure: Boolean = true) {
     val f = ui.feature
     val status = ui.status
     SettingsItem(
@@ -270,7 +275,8 @@ private fun SimpleFeatureRow(ui: FeatureUi, actions: DownloadsActions) {
             FeatureStatus.Ready -> ({ Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.extended.success) })
             is FeatureStatus.Missing -> ({ FilledTonalButton(onClick = { actions.onDownload(f) }) { Text("下載") } })
             is FeatureStatus.Downloading -> ({ TextButton(onClick = { actions.onCancel(f) }) { Text("取消") } })
-            is FeatureStatus.Failed -> null
+            is FeatureStatus.Failed ->
+                if (showFailure) null else ({ TextButton(onClick = { actions.onDownload(f) }) { Text("再試一次") } })
         },
     )
     when (status) {
@@ -281,7 +287,7 @@ private fun SimpleFeatureRow(ui: FeatureUi, actions: DownloadsActions) {
             LinearProgressIndicator(progress = { status.fraction }, modifier = Modifier.fillMaxWidth())
             HelpText("${ModelManager.formatBytes(status.downloaded)} / ${ModelManager.formatBytes(status.total)}")
         }
-        is FeatureStatus.Failed -> FailureCard(
+        is FeatureStatus.Failed -> if (showFailure) FailureCard(
             status.message,
             Modifier.padding(start = PagePadding, end = PagePadding, bottom = 12.dp),
             retryLabel = "再試一次",
