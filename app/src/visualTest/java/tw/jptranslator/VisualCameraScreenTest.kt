@@ -234,6 +234,45 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
         app("S4-screen-idle", "screen")
     }
 
+    /** 版面提案 A（還沒選定）。 */
+    @Test
+    fun screenIdleOptionA() {
+        standardModels()
+        allowScreen()
+        tw.jptranslator.ui.screen.screenLayoutVariant = 1
+        try {
+            app("S4-screen-idle-optionA", "screen")
+        } finally {
+            tw.jptranslator.ui.screen.screenLayoutVariant = 0
+        }
+    }
+
+    /** 版面提案 B（還沒選定）。 */
+    @Test
+    fun screenIdleOptionB() {
+        standardModels()
+        allowScreen()
+        tw.jptranslator.ui.screen.screenLayoutVariant = 2
+        try {
+            app("S4-screen-idle-optionB", "screen")
+        } finally {
+            tw.jptranslator.ui.screen.screenLayoutVariant = 0
+        }
+    }
+
+    /** 版面提案 C（還沒選定）。 */
+    @Test
+    fun screenIdleOptionC() {
+        standardModels()
+        allowScreen()
+        tw.jptranslator.ui.screen.screenLayoutVariant = 3
+        try {
+            app("S4-screen-idle-optionC", "screen")
+        } finally {
+            tw.jptranslator.ui.screen.screenLayoutVariant = 0
+        }
+    }
+
     @Test
     fun screenRunning() {
         standardModels()

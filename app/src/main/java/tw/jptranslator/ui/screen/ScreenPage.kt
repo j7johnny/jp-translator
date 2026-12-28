@@ -223,7 +223,18 @@ internal fun ScreenPage(
                 )
                 ScreenPhase.ASKING -> StatusCard(StatusKind.BUSY, "等待授權", title = screenIntro(state.mode), modifier = inset)
                 ScreenPhase.STARTING -> StatusCard(StatusKind.BUSY, "啟動中", title = screenIntro(state.mode), modifier = inset)
-                ScreenPhase.IDLE -> StatusCard(StatusKind.IDLE, "還沒開始", title = screenIntro(state.mode), modifier = inset)
+                ScreenPhase.IDLE ->
+                    if (screenLayoutVariant == 0) {
+                        StatusCard(StatusKind.IDLE, "還沒開始", title = screenIntro(state.mode), modifier = inset)
+                    } else {
+                        // 提案：還沒開始時不用卡片，只留一句說明
+                        Text(
+                            screenIntro(state.mode),
+                            Modifier.padding(horizontal = PagePadding + 8.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
             }
 
             // 需要處理的事（沒問題時這一段完全不出現）
@@ -256,14 +267,24 @@ internal fun ScreenPage(
 
             Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader("翻譯方式", Modifier.padding(horizontal = 8.dp))
-                ModeGrid(state.mode, actions.onMode, inset)
+                if (screenLayoutVariant == 2) CompactModeGrid(state.mode, actions.onMode, inset) else ModeGrid(state.mode, actions.onMode, inset)
                 HelpText(
-                    "${state.mode.label}${state.mode.suits}。" + if (state.running) "執行中也可以從浮動按鈕的選單換。" else "",
+                    (if (screenLayoutVariant == 2) "${state.mode.blurb}，${state.mode.suits}。" else "${state.mode.label}${state.mode.suits}。") +
+                        if (state.running) "執行中也可以從浮動按鈕的選單換。" else "",
                     Modifier.padding(horizontal = PagePadding + 8.dp),
                 )
             }
 
-            SettingsGroup {
+            if (screenLayoutVariant == 3) {
+                SettingsGroup {
+                    SettingsItem(
+                        "選項",
+                        body = "浮動按鈕外觀、合併直排文字" + if (state.pro) "、文字辨識引擎、翻譯速度" else "",
+                        icon = Icons.Outlined.Layers,
+                        onClick = actions.onLook,
+                    )
+                }
+            } else SettingsGroup {
                 SettingsItem("浮動按鈕外觀", body = state.look, icon = Icons.Outlined.Layers, onClick = actions.onLook)
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 // 漫畫的對話框：直排的欄合併成一句再翻，句子才通順、也翻得快
@@ -338,6 +359,39 @@ private fun StatusCard(
                 Text("最近一次：$footnote", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
             DebugLine(debug, maxLines = 3)
+        }
+    }
+}
+
+/** 版面提案用（0 = 現在的樣子）；選定之後會拿掉。 */
+internal var screenLayoutVariant = 0
+
+/** 提案 B：四種翻譯方式縮成兩排小卡（圖示＋名稱），說明只在下面寫選中的那一種。 */
+@Composable
+private fun CompactModeGrid(selected: ScreenMode, onSelect: (ScreenMode) -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ScreenMode.entries.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { m ->
+                    val on = m == selected
+                    Surface(
+                        selected = on,
+                        onClick = { onSelect(m) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (on) scheme.secondaryContainer else scheme.surface,
+                        contentColor = if (on) scheme.onSecondaryContainer else scheme.onSurface,
+                        border = if (on) null else androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+                    ) {
+                        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Icon(m.icon, null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(m.label, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                        }
+                    }
+                }
+            }
         }
     }
 }
