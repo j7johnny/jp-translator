@@ -432,6 +432,7 @@ class LocalLlm(
     suspend fun unload() = control {
         cancelledPending += pending.keys
         while (sessions.isNotEmpty()) freeSession(sessions.keys.first())
+        backend.trim()
     }
 
     /** 除了 [file] 以外的都卸載（要載很大的模型之前，先把記憶體讓出來）。 */
@@ -450,6 +451,7 @@ class LocalLlm(
     fun trimTo(keep: Int) = post {
         cancelledPending += pending.keys
         while (sessions.size > keep.coerceAtLeast(0)) freeSession(sessions.keys.first())
+        backend.trim()
     }
 
     private fun publish() {

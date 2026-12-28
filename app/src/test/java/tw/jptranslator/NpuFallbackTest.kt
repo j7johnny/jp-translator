@@ -70,7 +70,7 @@ class NpuFallbackTest {
     private val cpu = Fake("cpu", 1_000_000)
     private val npu = Fake("npu", 1)
     private val gate = NpuGate()
-    private val routing = RoutingLlmBackend(cpu, npu, gate)
+    private val routing = RoutingLlmBackend(cpu, npu, gate, shared = { false })
     private val llm = LocalLlm(routing, budget = { LlmBudget(3, Long.MAX_VALUE) })
     private val file = File.createTempFile("model", ".gguf").apply { deleteOnExit() }
     private fun model(d: LlmDevice) = LlmModel(file, "m", d)
@@ -166,6 +166,62 @@ class NpuFallbackTest {
         val (n4, r4) = fresh()
         n4.loadFails = true
         assertTrue(r4.open(file.path, LlmDevice.AUTO) in cpu.live)
+    }
+
+    /** 1.9.2：文字辨識也在 NPU 上時，關掉唯一的翻譯模型再載入別的，NPU 就沒有回應了。工作區不能中斷。 */
+    @Test
+    fun lastNpuModelStaysOpenUntilTheNextOneIsLoadedWhileOcrIsOnTheNpu() {
+        val sizes = mapOf("/a.gguf" to 1_000_000_000L, "/b.gguf" to 1_100_000_000L, "/14b.gguf" to 9_000_000_000L, "/7b.gguf" to 4_600_000_000L)
+        var ocr = false
+        val r = RoutingLlmBackend(cpu, npu, gate, sizeOf = { sizes.getValue(it) }, shared = { ocr })
+        fun open(path: String, d: LlmDevice = LlmDevice.AUTO, ctx: Int = 1024) = r.load(path, ctx, 4, 4, 1, 0, d)
+
+        // 文字辨識沒開：照常關掉
+        val a = open("/a.gguf")
+        r.free(a)
+        assertTrue(npu.live.isEmpty() && !r.npuNeedsRestart)
+
+        ocr = true
+        val a2 = open("/a.gguf")
+        r.free(a2)
+        assertEquals("先留著", setOf(a2), npu.live)
+        // 載入下一個的時候，前一個還開著；載好才關
+        npu.whileUsing = { assertTrue(npu.live.isNotEmpty()) }
+        val b = open("/b.gguf")
+        assertEquals(setOf(b), npu.live)
+        // 又要用同一個：直接拿回來；內容長度不同的要重新載
+        r.free(b)
+        assertEquals(b, open("/b.gguf"))
+        assertEquals(LlmDevice.NPU, r.placement(b))
+        r.free(b)
+        val b2 = open("/b.gguf", ctx = 2048)
+        assertTrue(b2 != b && npu.live == setOf(b2))
+        // 還有別的模型開著：不用留
+        val a3 = open("/a.gguf")
+        r.free(b2)
+        assertEquals(setOf(a3), npu.live)
+        // 下一個載入失敗：前一個繼續留著
+        r.free(a3)
+        npu.loadFails = true
+        assertTrue(open("/b.gguf") in cpu.live)
+        assertEquals(setOf(a3), npu.live)
+        npu.loadFails = false
+        // 小的不會因為記憶體吃緊而關
+        r.trim()
+        assertEquals(setOf(a3), npu.live)
+
+        // 大的留著會佔記憶體：吃緊時真的關掉，之後不再碰 NPU，直接用 CPU
+        val big = open("/14b.gguf")
+        r.free(big)
+        npu.whileUsing = {}
+        assertFalse(r.npuNeedsRestart)
+        assertTrue(open("/7b.gguf", LlmDevice.CPU) in cpu.live)
+        assertTrue(npu.live.isEmpty() && r.npuNeedsRestart && !r.npuHung)
+        npu.whileUsing = { throw AssertionError("不能再載入") }
+        assertTrue(r.npuFailed("/a.gguf"))
+        assertTrue(open("/a.gguf") in cpu.live)
+        assertEquals(0L, open("/a.gguf", LlmDevice.NPU))
+        assertTrue(r.npuError.value.orEmpty().contains("重新開啟 App"))
     }
 
     @Test

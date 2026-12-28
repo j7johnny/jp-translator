@@ -27,6 +27,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.core.ContextLine
+import tw.jptranslator.core.Heat
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.translate.Translation
@@ -560,18 +561,63 @@ class VideoFlowTest {
         fun level(c: Float?, status: Int = 0, head: Float? = null, prev: HeatLevel = HeatLevel.COOL) =
             HeatRule.level(HeatReading(c, status, head), prev)
         assertEquals(HeatLevel.COOL, level(35f))
-        assertEquals(HeatLevel.WARM, level(38f))
-        assertEquals(HeatLevel.HOT, level(41f))
-        assertEquals(HeatLevel.STOP, level(44f))
+        assertEquals(HeatLevel.WARM, level(37f))
+        assertEquals(HeatLevel.HOT, level(40f))
+        assertEquals(HeatLevel.STOP, level(41.5f))
         assertEquals("電池不熱但系統說嚴重", HeatLevel.STOP, level(36f, status = 3))
         assertEquals(HeatLevel.HOT, level(null, head = 0.97f))
         assertEquals("什麼都讀不到就照常", HeatLevel.COOL, level(null))
         // 不會在交界忽快忽慢
-        assertEquals(HeatLevel.HOT, level(40.5f, prev = HeatLevel.HOT))
-        assertEquals(HeatLevel.WARM, level(39.9f, prev = HeatLevel.HOT))
-        // 停下來之後要降到 40 度才繼續
-        assertEquals(HeatLevel.STOP, level(41f, prev = HeatLevel.STOP))
-        assertEquals("剛降下來先用一半的速度", HeatLevel.HOT, level(40f, prev = HeatLevel.STOP))
+        assertEquals(HeatLevel.HOT, level(39.5f, prev = HeatLevel.HOT))
+        assertEquals(HeatLevel.WARM, level(38.9f, prev = HeatLevel.HOT))
+        // 停下來之後要降到 39 度才繼續
+        assertEquals(HeatLevel.STOP, level(40f, prev = HeatLevel.STOP))
+        assertEquals("剛降下來先用一半的速度", HeatLevel.HOT, level(39f, prev = HeatLevel.STOP))
+    }
+
+    /** 即時螢幕、相機翻譯也看電池溫度，不等系統說很熱（那時早就超過 43 度了）。 */
+    @Test
+    fun liveTranslationSlowsAndPausesByBatteryTemperature() {
+        assertEquals(Heat.NORMAL, Heat.ofBattery(39.9f, Heat.NORMAL))
+        assertEquals(Heat.WARM, Heat.ofBattery(40f, Heat.NORMAL))
+        assertEquals(Heat.HOT, Heat.ofBattery(42f, Heat.WARM))
+        assertEquals("降夠了才繼續", Heat.HOT, Heat.ofBattery(41f, Heat.HOT))
+        assertEquals(Heat.WARM, Heat.ofBattery(40.5f, Heat.HOT))
+        assertEquals(Heat.WARM, Heat.ofBattery(39.5f, Heat.WARM))
+        assertEquals(Heat.NORMAL, Heat.ofBattery(39f, Heat.WARM))
+    }
+
+    /**
+     * 用手機量過的升溫速度（NPU 滿載 10 分鐘 38 → 52.5°C）模擬翻一部很長的影片：電池不能超過 43 度，而且要一直有進展。
+     * 停下來時照 30 度的室溫慢慢降；電池比晶片慢熱，所以熱度晚一點才傳到。
+     */
+    @Test
+    fun longJobStaysUnder43Degrees() = runBlocking {
+        for (chunk in listOf(3_000L, 27_000L)) {
+            var t = 0L
+            var chip = 36.0
+            var battery = 36.0
+            var hottest = 0.0
+            fun pass(ms: Long, working: Boolean) {
+                repeat((ms / 1000).toInt()) {
+                    t += 1000
+                    chip += (if (working) 0.0353 else 0.0) - (chip - 30) * 0.00035
+                    battery += (chip - battery) / 30
+                    hottest = maxOf(hottest, battery)
+                }
+            }
+            val g = HeatGovernor({ HeatReading(battery.toFloat()) }, { t }, { pass(it, false) })
+            val lane = HeatGovernor.Lane()
+            var worked = 0L
+            while (t < 2 * 3_600_000L) {
+                pass(chunk, true)
+                worked += chunk
+                g.pace(lane, chunk)
+            }
+            assertTrue("一段 $chunk 毫秒：最高 $hottest 度", hottest < 43.0)
+            assertTrue("一段 $chunk 毫秒：只做了 ${worked * 100 / t}%", worked * 100 / t in 10..70)
+            println("一段 ${chunk / 1000} 秒：最高 ${"%.1f".format(hottest)} 度，${worked * 100 / t}% 的時間在工作")
+        }
     }
 
     private class Clock {
@@ -589,7 +635,7 @@ class VideoFlowTest {
 
     @Test
     fun warmerMeansMoreRest() = runBlocking {
-        for ((temp, share) in listOf(35f to 0f, 39f to 0.35f, 42f to 1f)) {
+        for ((temp, share) in listOf(35f to 0f, 39f to 0.35f, 41f to 1f)) {
             val c = Clock().also { it.temp = temp }
             val lane = HeatGovernor.Lane()
             repeat(100) { c.work(1000, lane) }
@@ -604,7 +650,7 @@ class VideoFlowTest {
         c.onSleep = { c.temp -= 1f }
         var alive = 0
         val rested = c.governor.pace(HeatGovernor.Lane(), 1000) { alive++ }
-        assertEquals(5 * HeatGovernor.STOP_WAIT_MS, rested)
+        assertEquals(6 * HeatGovernor.STOP_WAIT_MS, rested)
         assertTrue(alive >= 5)
         assertEquals(HeatLevel.STOP, c.states.first().level)
         assertEquals(HeatLevel.HOT, c.governor.state.level)
@@ -612,9 +658,9 @@ class VideoFlowTest {
 
     @Test
     fun hotRoomDoesNotStopForeverButVeryHotDoes() = runBlocking {
-        // 停在 41.5 度降不下去：十分鐘後用一半的速度繼續
+        // 停在 40.2 度降不下去：十分鐘後用一半的速度繼續
         val c = Clock().also { it.temp = 44f }
-        c.onSleep = { c.temp = 41.5f }
+        c.onSleep = { c.temp = 40.2f }
         val rested = c.governor.pace(HeatGovernor.Lane(), 1000)
         assertTrue(rested in HeatGovernor.STOP_MAX_MS..HeatGovernor.STOP_MAX_MS + HeatGovernor.STOP_WAIT_MS)
         assertEquals(HeatLevel.HOT, c.governor.state.level)
