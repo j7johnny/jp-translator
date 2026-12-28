@@ -1,5 +1,8 @@
 package tw.jptranslator.ui.screen
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -93,10 +96,8 @@ internal data class ScreenPageState(
     /** 「浮動按鈕外觀」那一列第二行（[lookSummary]）。 */
     val look: String = "",
     val mergeVertical: Boolean = true,
-    /** 專業模式：多出翻譯速度、文字辨識引擎兩列。 */
+    /** 專業模式：多出翻譯速度那一列（要換引擎用右上角的晶片）。 */
     val pro: Boolean = false,
-    /** 專業模式「文字辨識引擎」那一列的說明（現在用哪一套）。 */
-    val ocrEngine: String = "",
     /** 執行中、但通知被關掉了：通知列沒有「停止」，要提醒。 */
     val notifyMissing: Boolean = false,
     /** 「字幕」正在擷取手機的聲音：開始螢幕翻譯會把它停掉。 */
@@ -116,7 +117,6 @@ internal class ScreenPageActions(
     val onHelp: () -> Unit = {},
     val onLook: () -> Unit = {},
     val onMergeVertical: (Boolean) -> Unit = {},
-    val onEngine: () -> Unit = {},
     val onSpeed: () -> Unit = {},
     val onNotifySettings: () -> Unit = {},
     val onNotifyHintDismiss: () -> Unit = {},
@@ -125,9 +125,10 @@ internal class ScreenPageActions(
 )
 
 /**
- * 螢幕頁的操作畫面：語言、（缺模型時）準備卡、狀態卡、翻譯方式、選項；主要按鈕貼在最下面，不用捲動就看得到。
+ * 螢幕頁的操作畫面：語言、（缺模型時）準備卡、翻譯方式、選項；主要按鈕貼在最下面。還沒開始時整頁不用捲動就看得完：
+ * 沒有狀態卡（按鈕上就寫著「開始」），四種翻譯方式是兩排小卡，說明只寫選中的那一種。執行中才有狀態卡。
  *
- * 簡易模式：翻譯方式、浮動按鈕外觀、合併直排文字。專業模式多：引擎晶片、文字辨識引擎、翻譯速度，狀態卡多一行除錯資訊。
+ * 簡易模式：翻譯方式、浮動按鈕外觀、合併直排文字。專業模式多：引擎晶片（右上角，換翻譯和文字辨識都在那裡）、翻譯速度，狀態卡多一行除錯資訊。
  * [setup]：最上面的準備卡（預設是這個功能的 [SetupCard]，沒有缺東西時它什麼都不畫）。
  */
 @Composable
@@ -221,20 +222,8 @@ internal fun ScreenPage(
                     body = state.status.ifBlank { state.mode.blurb },
                     footnote = footnote, debug = debug, modifier = inset,
                 )
-                ScreenPhase.ASKING -> StatusCard(StatusKind.BUSY, "等待授權", title = screenIntro(state.mode), modifier = inset)
-                ScreenPhase.STARTING -> StatusCard(StatusKind.BUSY, "啟動中", title = screenIntro(state.mode), modifier = inset)
-                ScreenPhase.IDLE ->
-                    if (screenLayoutVariant == 0) {
-                        StatusCard(StatusKind.IDLE, "還沒開始", title = screenIntro(state.mode), modifier = inset)
-                    } else {
-                        // 提案：還沒開始時不用卡片，只留一句說明
-                        Text(
-                            screenIntro(state.mode),
-                            Modifier.padding(horizontal = PagePadding + 8.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                // 還沒開始、正在啟動：不用另外說，底下的按鈕上就寫著
+                ScreenPhase.ASKING, ScreenPhase.STARTING, ScreenPhase.IDLE -> Unit
             }
 
             // 需要處理的事（沒問題時這一段完全不出現）
@@ -267,24 +256,15 @@ internal fun ScreenPage(
 
             Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader("翻譯方式", Modifier.padding(horizontal = 8.dp))
-                if (screenLayoutVariant == 2) CompactModeGrid(state.mode, actions.onMode, inset) else ModeGrid(state.mode, actions.onMode, inset)
+                ModeGrid(state.mode, actions.onMode, inset)
+                // 小卡上只有名稱：選中的那一種是什麼、適合什麼時候用，寫在這裡
                 HelpText(
-                    (if (screenLayoutVariant == 2) "${state.mode.blurb}，${state.mode.suits}。" else "${state.mode.label}${state.mode.suits}。") +
-                        if (state.running) "執行中也可以從浮動按鈕的選單換。" else "",
+                    "${state.mode.blurb}，${state.mode.suits}。" + if (state.running) "執行中也可以從浮動按鈕的選單換。" else "",
                     Modifier.padding(horizontal = PagePadding + 8.dp),
                 )
             }
 
-            if (screenLayoutVariant == 3) {
-                SettingsGroup {
-                    SettingsItem(
-                        "選項",
-                        body = "浮動按鈕外觀、合併直排文字" + if (state.pro) "、文字辨識引擎、翻譯速度" else "",
-                        icon = Icons.Outlined.Layers,
-                        onClick = actions.onLook,
-                    )
-                }
-            } else SettingsGroup {
+            SettingsGroup {
                 SettingsItem("浮動按鈕外觀", body = state.look, icon = Icons.Outlined.Layers, onClick = actions.onLook)
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 // 漫畫的對話框：直排的欄合併成一句再翻，句子才通順、也翻得快
@@ -296,9 +276,6 @@ internal fun ScreenPage(
                     icon = Icons.Outlined.TextRotateVertical,
                 )
                 if (state.pro) {
-                    // 用哪一套引擎找出畫面上的字（相機頁也是同一套）
-                    HorizontalDivider(Modifier.padding(start = 56.dp))
-                    SettingsItem("文字辨識引擎", body = state.ocrEngine, icon = Icons.Outlined.DocumentScanner, onClick = actions.onEngine)
                     HorizontalDivider(Modifier.padding(start = 56.dp))
                     SettingsItem(
                         "翻譯速度",
@@ -363,12 +340,12 @@ private fun StatusCard(
     }
 }
 
-/** 版面提案用（0 = 現在的樣子）；選定之後會拿掉。 */
-internal var screenLayoutVariant = 0
-
-/** 提案 B：四種翻譯方式縮成兩排小卡（圖示＋名稱），說明只在下面寫選中的那一種。 */
+/**
+ * 四種翻譯方式，兩個一排的小卡（圖示＋名稱）。說明不放在卡片上，由呼叫的地方在下面寫選中的那一種：
+ * 四張都帶說明的話這一塊就佔掉半頁，下面的設定要捲才看得到。
+ */
 @Composable
-private fun CompactModeGrid(selected: ScreenMode, onSelect: (ScreenMode) -> Unit, modifier: Modifier = Modifier) {
+private fun ModeGrid(selected: ScreenMode, onSelect: (ScreenMode) -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ScreenMode.entries.chunked(2).forEach { pair ->
@@ -378,39 +355,18 @@ private fun CompactModeGrid(selected: ScreenMode, onSelect: (ScreenMode) -> Unit
                     Surface(
                         selected = on,
                         onClick = { onSelect(m) },
-                        modifier = Modifier.weight(1f).height(48.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = MaterialTheme.shapes.medium,
                         color = if (on) scheme.secondaryContainer else scheme.surface,
                         contentColor = if (on) scheme.onSecondaryContainer else scheme.onSurface,
-                        border = if (on) null else androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+                        border = if (on) null else BorderStroke(1.dp, scheme.outlineVariant),
                     ) {
-                        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(m.icon, null, Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(m.label, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                            Text(m.label, style = MaterialTheme.typography.titleSmall)
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-/** 四種翻譯方式，兩個一排；同一排的卡片一樣高。 */
-@Composable
-private fun ModeGrid(selected: ScreenMode, onSelect: (ScreenMode) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ScreenMode.entries.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { m ->
-                    ChoiceCard(
-                        m.label,
-                        selected = m == selected,
-                        onClick = { onSelect(m) },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        body = m.blurb,
-                        icon = m.icon,
-                    )
                 }
             }
         }

@@ -58,7 +58,7 @@ import tw.jptranslator.ui.components.rememberResumeTick
 import tw.jptranslator.ui.engine.EngineSheet
 
 /** 這一頁打開的東西：下方的面板（說明、速度、辨識引擎），或推進去的「浮動按鈕外觀」。 */
-private enum class Panel { NONE, HELP, SPEED, ENGINE }
+private enum class Panel { NONE, HELP, SPEED }
 
 /** 請服務啟動之後最多等多久。通常不到一秒就有結果（開始執行，或留下失敗的原因）。 */
 private const val START_WAIT_MS = 4000L
@@ -228,13 +228,6 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
             else -> local || settings.cloudReady
         }
     }
-    val ocrEngine = remember(settings, states, ocrError, pro) {
-        if (!pro) "" else g.ocr.active(UseCase.SCREEN).let { ocr ->
-            if (ocr.bundled) "${ocr.shortName}。直排的漫畫、遊戲文字讀得亂的話，可以換成漫畫版"
-            else "${ocr.shortName}。直排文字比較準；覺得慢或有問題可以換回內建的"
-        }
-    }
-
     when {
         // 執行中一定要看得到「停止」：就算權限中途被收回，也不換成引導
         blocked && !running -> ScreenPermissionPage(needs)
@@ -253,7 +246,6 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 look = lookSummary(settings.bubbleSize, settings.bubbleTuck),
                 mergeVertical = settings.mergeVertical,
                 pro = pro,
-                ocrEngine = ocrEngine,
                 notifyMissing = !canNotify && !notifyHintOff,
                 subtitlesRunning = subtitlesRunning,
                 tileTip = !settings.screenTileAdded,
@@ -267,7 +259,6 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
                 onHelp = { panel = Panel.HELP },
                 onLook = { nav.open(Route(Page.BUBBLE_LOOK)) },
                 onMergeVertical = { on -> g.settings.update { it.copy(mergeVertical = on) } },
-                onEngine = { panel = Panel.ENGINE },
                 onSpeed = { panel = Panel.SPEED },
                 onNotifySettings = ::openNotificationSettings,
                 onNotifyHintDismiss = { notifyHintOff = true },
@@ -288,9 +279,8 @@ fun ScreenTranslateScreen(vm: CameraViewModel, autoStart: Boolean = false, onAut
     when (panel) {
         Panel.NONE -> Unit
         Panel.HELP -> PanelSheet({ panel = Panel.NONE }) { ScreenHelpContent() }
-        // 下面兩個只有專業模式有入口
+        // 專業模式才有入口
         Panel.SPEED -> PanelSheet({ panel = Panel.NONE }) { SpeedPanel(running) }
-        Panel.ENGINE -> EngineSheet(UseCase.SCREEN, onDismiss = { panel = Panel.NONE })
     }
 }
 

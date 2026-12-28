@@ -234,45 +234,6 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
         app("S4-screen-idle", "screen")
     }
 
-    /** 版面提案 A（還沒選定）。 */
-    @Test
-    fun screenIdleOptionA() {
-        standardModels()
-        allowScreen()
-        tw.jptranslator.ui.screen.screenLayoutVariant = 1
-        try {
-            app("S4-screen-idle-optionA", "screen")
-        } finally {
-            tw.jptranslator.ui.screen.screenLayoutVariant = 0
-        }
-    }
-
-    /** 版面提案 B（還沒選定）。 */
-    @Test
-    fun screenIdleOptionB() {
-        standardModels()
-        allowScreen()
-        tw.jptranslator.ui.screen.screenLayoutVariant = 2
-        try {
-            app("S4-screen-idle-optionB", "screen")
-        } finally {
-            tw.jptranslator.ui.screen.screenLayoutVariant = 0
-        }
-    }
-
-    /** 版面提案 C（還沒選定）。 */
-    @Test
-    fun screenIdleOptionC() {
-        standardModels()
-        allowScreen()
-        tw.jptranslator.ui.screen.screenLayoutVariant = 3
-        try {
-            app("S4-screen-idle-optionC", "screen")
-        } finally {
-            tw.jptranslator.ui.screen.screenLayoutVariant = 0
-        }
-    }
-
     @Test
     fun screenRunning() {
         standardModels()
@@ -370,6 +331,10 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun screenHelp() = sheet("S4-screen-help") { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) { ScreenHelpContent() } }
+
+    /** 使用說明：點開其中一段詳細說明。 */
+    @Test
+    fun screenHelpOpen() = sheet("S4-screen-help-open") { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) { ScreenHelpContent(expanded = setOf(0)) } }
 
     private fun look(name: String, backdrop: PreviewBackdrop, trial: TrialState = TrialState.OFF, look: BubbleLook = BubbleLook()) = shot(name) {
         SubPage("浮動按鈕外觀", onBack = {}) { BubbleLookContent(look, trial, onLook = {}, onTrial = {}, onGrantOverlay = {}, backdrop = backdrop) }

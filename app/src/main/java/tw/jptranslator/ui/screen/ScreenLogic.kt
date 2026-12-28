@@ -50,14 +50,6 @@ internal fun screenPhase(running: Boolean, status: String, step: StartStep): Scr
     else -> ScreenPhase.IDLE
 }
 
-/** 還沒開始時的一句話：這個功能做什麼（依翻譯方式，浮動按鈕的用法不一樣）。 */
-internal fun screenIntro(mode: ScreenMode): String = "在其他 App 上面放一顆浮動按鈕，" + when (mode) {
-    ScreenMode.LIVE -> "畫面上的字會自動翻譯。"
-    ScreenMode.TAP -> "點它就翻譯畫面上的字。"
-    ScreenMode.HOLD -> "按住它就翻譯畫面上的字。"
-    ScreenMode.TAP_HOLD -> "點它或按住它就翻譯畫面上的字。"
-}
-
 /** 執行中狀態卡最重要的一句：現在的翻譯方式、已經翻了幾次。 */
 internal fun runningTitle(mode: ScreenMode, rounds: Int): String =
     if (rounds > 0) "${mode.label}・已翻 $rounds 次" else "${mode.label}・切到其他 App 就能翻譯"
