@@ -39,6 +39,8 @@ import tw.jptranslator.App
 import tw.jptranslator.R
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.Settings
+import tw.jptranslator.ui.components.HelpGuide
+import tw.jptranslator.ui.components.HelpTopic
 import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.SliderItem
 import tw.jptranslator.ui.components.SwitchItem
@@ -152,35 +154,42 @@ private fun SubtitlePreview(settings: Settings, modifier: Modifier = Modifier) {
     }
 }
 
-/** 使用說明：怎麼開始、字幕怎麼操作、收不到聲音怎麼辦。 */
-@Composable
-internal fun LiveHelpContent() {
-    SheetColumn {
-        SheetHeader("怎麼用字幕", "把手機正在播放的聲音，或現場的聲音，變成浮在畫面上的中文字幕。")
-        HelpRow(Icons.Outlined.PlayCircle, "選聲音來源，按「開始字幕」", "選「手機播放的聲音」時系統會問一次要不要擷取；只取聲音，不看畫面。")
-        HelpRow(Icons.Outlined.ClosedCaption, "切到要看的 App", "字幕浮在最上面，聽到一句、翻一句。")
-        HelpRow(Icons.Outlined.OpenWith, "字幕可以操作", "拖曳可以移動；點一下切換顯示原文；按 ✕ 停止。")
-        HelpRow(Icons.Outlined.Mic, LiveText.NETFLIX_TITLE, LiveText.NETFLIX_BODY)
-        HelpRow(
-            Icons.Outlined.ViewAgenda,
-            "更快開始",
-            "把「${stringResource(R.string.tile_subtitles)}」加到快速設定面板：看影片時從上方往下拉，點一下就能開始或停止。",
-        )
-    }
-}
+private val LIVE_STEPS = listOf(
+    "選聲音來源，按「開始字幕」。選「手機播放的聲音」時系統會問一次要不要擷取。",
+    "切到要看的 App。字幕浮在最上面，聽到一句、翻一句。",
+    "看完了，按字幕上的 ✕，或回到這一頁按「停止」。",
+)
 
-/** 說明裡的一項：圖示、一句標題、一兩句說明。 */
+private val LIVE_NOTES = listOf(
+    "Netflix、Disney+ 收不到聲音：改選「麥克風」，把聲音從手機喇叭放出來（戴耳機會聽不到）。",
+    "字幕擋到畫面：用手指拖到別的地方。",
+    "想對照原文：點一下字幕。",
+)
+
+/** 使用說明：先是三個步驟和常遇到的事，詳細的一段一段收著。 */
 @Composable
-private fun HelpRow(icon: ImageVector, title: String, body: String) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = PagePadding + 8.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+internal fun LiveHelpContent(expanded: Set<Int> = emptySet()) {
+    val topics = listOf(
+        HelpTopic(
+            "聲音來源",
+            listOf(
+                "手機播放的聲音：直接擷取影片、直播的聲音。按開始時系統會問一次要不要擷取；只取聲音，不看畫面。",
+                "麥克風：聽現場的聲音，或從手機喇叭放出來的聲音。",
+                LiveText.NETFLIX_BODY,
+            ),
+        ),
+        HelpTopic(
+            "字幕怎麼操作",
+            listOf(
+                "拖曳可以移動；點一下切換顯示原文；按 ✕ 停止。",
+                "字幕的大小在標題列的「字幕樣式」調整，字幕顯示中也可以調。",
+            ),
+        ),
+        HelpTopic(
+            "更快開始",
+            listOf("把「${stringResource(R.string.tile_subtitles)}」加到快速設定面板：看影片時從上方往下拉，點一下就能開始或停止。"),
+        ),
+        HelpTopic("隱私", listOf(LiveText.PERMISSION_FOOTER)),
+    )
+    SheetColumn { HelpGuide("怎麼用字幕", LIVE_STEPS, LIVE_NOTES, topics, expanded = expanded) }
 }

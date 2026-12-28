@@ -34,6 +34,7 @@ import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.ui.camera.CameraActions
 import tw.jptranslator.ui.camera.CameraDebug
 import tw.jptranslator.ui.camera.CameraListContent
+import tw.jptranslator.ui.camera.CameraNote
 import tw.jptranslator.ui.camera.CameraPage
 import tw.jptranslator.ui.camera.CameraUi
 import tw.jptranslator.ui.camera.CameraViewModel
@@ -75,8 +76,9 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
         cloudReady: Boolean = false,
         debug: CameraDebug = CameraDebug(),
         ui: CameraUi = liveUi(scene),
+        note: CameraNote? = null,
     ) = shell(name, Tab.CAMERA) {
-        CameraPage(ui, holdMode = holdMode, cloudReady = cloudReady, actions = CameraActions(), debug = debug, backdrop = scene.bitmap)
+        CameraPage(ui, holdMode = holdMode, cloudReady = cloudReady, actions = CameraActions(), debug = debug, backdrop = scene.bitmap, note = note)
     }
 
     @Test
@@ -105,6 +107,36 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
         standardModels()
         val scene = Scene.menu(1080, liveH)
         live("S3-camera-live-hold", scene, holdMode = true, ui = CameraUi())
+    }
+
+    /** 暫時的訊息在左上角，不蓋住下面的快門那一排。 */
+    @Test
+    fun cameraNote() {
+        standardModels()
+        val scene = Scene.menu(1080, liveH)
+        live(
+            "S3-camera-note", scene, holdMode = true, ui = CameraUi(),
+            note = CameraNote("改成按住才翻：按住快門才辨識和翻譯，比較省電"),
+        )
+    }
+
+    /** 專業模式加上訊息：引擎、除錯資訊、訊息都縮在左上角。 */
+    @Test
+    fun cameraProNote() {
+        standardModels()
+        pro()
+        live(
+            "S3-camera-pro-note", Scene.menu(1080, liveH),
+            debug = CameraDebug(
+                ocr = OcrTiming("PP-OCRv6 漫畫版・CPU", 212, 88, 124, 5),
+                round = BlockTranslator.Round(5, 640, 2100),
+                translator = "Hy-MT3 1.8B・CPU",
+                overlayMs = 6.4f,
+                overlayCount = 5,
+                counts = TranslationMemory.Counts(2, 3, 0),
+            ),
+            note = CameraNote("已存到相簿", "查看") {},
+        )
     }
 
     /** 還沒下載模型：浮在畫面上的提示。 */

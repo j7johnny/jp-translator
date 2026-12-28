@@ -183,6 +183,9 @@ class VisualSubtitlesTest(dark: Boolean) : VisualBase(dark) {
     @Test
     fun helpSheet() = sheet("S5-sheet-help") { LiveHelpContent() }
 
+    @Test
+    fun helpSheetOpen() = sheet("S5-sheet-help-open") { LiveHelpContent(expanded = setOf(0)) }
+
     /**
      * 浮動字幕（Android View）：一般、不顯示原文、10 秒沒聲音的提示、專業模式多一行除錯資訊。
      * 疊在一張假的影片畫面上。前三種照簡易模式檢查 View 上看得到的字。

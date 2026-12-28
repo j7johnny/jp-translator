@@ -77,6 +77,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
@@ -152,6 +155,15 @@ internal class CameraActions(
 internal data class Sentence(val text: String, val lang: Lang, val original: String, val originalLang: Lang, val info: String? = null)
 
 /**
+ * 相機頁的暫時訊息（「改成按住才翻…」「沒有找到文字…」「已存到相簿」）：顯示在左上角，幾秒後自己消失。
+ * 每一則都是新的物件，同一句話連續出現兩次也會重新計時。
+ */
+internal class CameraNote(val text: String, val actionLabel: String? = null, val onAction: (() -> Unit)? = null) {
+    /** 顯示多久：有按鈕、或字比較多的久一點。 */
+    val millis: Long get() = if (actionLabel != null || text.length > 30) 6000 else if (text.length > 14) 4000 else 2500
+}
+
+/**
  * 相機頁的操作畫面（S3）。滿版：沒有標題列，影像鋪滿整頁（延伸到狀態列底下），其他東西都浮在影像上——
  * 左上語言、右上狀態、下方一條半透明的操作列；沒有任何固定佔位的橫條。
  *
@@ -175,6 +187,8 @@ internal fun CameraPage(
     torch: Boolean = false,
     debug: CameraDebug = CameraDebug(),
     backdrop: Bitmap? = null,
+    note: CameraNote? = null,
+    onNoteDismiss: () -> Unit = {},
     preview: @Composable () -> Unit = {},
 ) {
     val messenger = LocalMessenger.current
@@ -235,6 +249,8 @@ internal fun CameraPage(
             showMode = !showingPhoto,
             torch = torch,
             debugLines = debug.lines(),
+            note = note,
+            onNoteDismiss = onNoteDismiss,
             onSource = actions.onSource,
             onTorch = actions.onTorch,
             onHoldMode = { hold ->
@@ -299,8 +315,9 @@ internal fun CameraPage(
 }
 
 /**
- * 浮在影像上方的那一區：第一列左邊語言、右邊狀態；第二列左邊是專業模式的引擎晶片和除錯資訊，右邊是手電筒和「即時／按住才翻」；
- * 最下面是缺模型時的浮動提示。都是浮動的，沒有佔滿一整條。
+ * 浮在影像上方的那一區：第一列左邊語言、右邊狀態；第二列左邊是專業模式的引擎晶片和除錯資訊（都是小號的，盡量不擋畫面）、
+ * 再來是暫時的訊息，右邊是手電筒和「即時／按住才翻」；最下面是缺模型時的浮動提示。都是浮動的，沒有佔滿一整條。
+ * 訊息放在左上角而不是最下面：下面是快門那一排，蓋住了就不能操作。
  */
 @Composable
 private fun CameraTop(
@@ -310,6 +327,8 @@ private fun CameraTop(
     showMode: Boolean,
     torch: Boolean,
     debugLines: List<String>,
+    note: CameraNote?,
+    onNoteDismiss: () -> Unit,
     onSource: (Lang) -> Unit,
     onTorch: (Boolean) -> Unit,
     onHoldMode: (Boolean) -> Unit,
@@ -330,10 +349,11 @@ private fun CameraTop(
             StatusChip(kind, label, onImage = true)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 // 專業模式才有（簡易模式這兩個自己不會畫出來）：現在用的模型，和這一格畫面每一步花的時間
-                EngineChip(useCase = UseCase.CAMERA)
+                EngineChip(useCase = UseCase.CAMERA, onImage = true)
                 DebugBlock(debugLines, onImage = true)
+                if (note != null) NotePill(note, onNoteDismiss)
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (showTorch) {
@@ -356,6 +376,37 @@ private fun CameraTop(
             }
         }
         SetupNotice()
+    }
+}
+
+/** 左上角的一則暫時訊息：深底白字的一小塊，最寬到畫面的一半多一點；點一下就收掉，有按鈕的（「查看」）按鈕在後面。 */
+@Composable
+private fun NotePill(note: CameraNote, onDismiss: () -> Unit) {
+    Surface(
+        onClick = onDismiss,
+        modifier = Modifier.widthIn(max = 248.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        shape = MaterialTheme.shapes.small,
+        color = Color.Black.copy(alpha = 0.86f),
+        contentColor = OnImage.content,
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(note.text, Modifier.weight(1f, fill = false).padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+            if (note.actionLabel != null) {
+                // 不用一般的按鈕：那個至少 48dp 高，這一塊會變得很大
+                Text(
+                    note.actionLabel,
+                    Modifier
+                        .padding(start = 12.dp)
+                        .clickable(role = Role.Button) {
+                            onDismiss()
+                            note.onAction?.invoke()
+                        }
+                        .padding(vertical = 6.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.inversePrimary,
+                )
+            }
+        }
     }
 }
 

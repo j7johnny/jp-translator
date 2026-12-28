@@ -82,7 +82,9 @@ import tw.jptranslator.ui.components.ChoiceItem
 import tw.jptranslator.ui.components.ContextBar
 import tw.jptranslator.ui.components.ContextEnd
 import tw.jptranslator.ui.components.EmptyState
+import tw.jptranslator.ui.components.HelpGuide
 import tw.jptranslator.ui.components.HelpText
+import tw.jptranslator.ui.components.HelpTopic
 import tw.jptranslator.ui.components.LanguagePair
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.Messenger
@@ -375,37 +377,41 @@ internal fun VideoActions() {
     }
 }
 
-/** 第一次用的人想知道的事：會不會佔住手機、會不會燙、字幕存在哪裡、App 讀得到什麼。 */
+private val VIDEO_STEPS = listOf(
+    "按「選擇影片」，挑手機裡的影片或錄音，可以一次選很多部。",
+    "放著讓它跑。螢幕關掉、切到別的 App 都會繼續，進度在通知列看得到。",
+    "做好的字幕存在影片旁邊（同名的 .srt），多數播放器會自動載入。",
+)
+
+private val VIDEO_NOTES = listOf(
+    "處理時這個 App 的其他功能會先停用：按「暫停」就能用，之後再繼續。",
+    "手機變熱會自動放慢，太熱就先停下來降溫，涼了自己繼續。",
+    "想要只有中文、或中文和原文一起的字幕：做好之後按「匯出」換別的組合。",
+)
+
+private val VIDEO_TOPICS = listOf(
+    HelpTopic(
+        "處理的時候",
+        listOf(
+            "一部一部處理。手機的其他 App 照常使用。",
+            "隨時可以暫停，之後再繼續。",
+            "電量低於 ${LOW_BATTERY}% 而且沒在充電時會先停下來。",
+        ),
+    ),
+    HelpTopic(
+        "字幕檔",
+        listOf(
+            "存成和影片同名的 .srt，放在影片旁邊，多數播放器會自動載入。",
+            "做好之後還可以在「匯出」換別的組合。",
+        ),
+    ),
+    HelpTopic("隱私", listOf("影片用系統的檔案選擇器挑，App 只讀得到你選的檔案。")),
+)
+
+/** 使用說明：先是三個步驟和常遇到的事，詳細的一段一段收著。 */
 @Composable
-internal fun VideoHelpContent() {
-    SheetColumn {
-        SheetHeader("影片轉字幕", "選手機裡的影片或錄音，在背景辨識、翻譯，做成 .srt 字幕檔。")
-        SettingsItem(
-            "可以放著慢慢跑",
-            icon = Icons.Outlined.Notifications,
-            body = "螢幕關掉、切到別的 App 都會繼續；進度在通知列看得到，隨時可以暫停。",
-        )
-        SettingsItem(
-            "一次可以排很多部",
-            icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
-            body = "一部一部處理。處理時手機的其他 App 照常使用，這個 App 的其他功能會先停用，按「暫停」就能用。",
-        )
-        SettingsItem(
-            "手機變熱會自動放慢",
-            icon = Icons.Outlined.LocalFireDepartment,
-            body = "太熱就先停下來降溫，涼了自己繼續。電量低於 ${LOW_BATTERY}% 而且沒在充電也會先停。",
-        )
-        SettingsItem(
-            "字幕存在影片旁邊",
-            icon = Icons.Outlined.FolderCopy,
-            body = "存成和影片同名的 .srt，多數播放器會自動載入。做好之後還可以在「匯出」換別的組合。",
-        )
-        SettingsItem(
-            "只讀你選的檔案",
-            icon = Icons.Outlined.Lock,
-            body = "影片用系統的檔案選擇器挑，App 只讀得到你選的檔案。",
-        )
-    }
+internal fun VideoHelpContent(expanded: Set<Int> = emptySet()) {
+    SheetColumn { HelpGuide("影片轉字幕", VIDEO_STEPS, VIDEO_NOTES, VIDEO_TOPICS, expanded = expanded) }
 }
 
 /** 情境列：下一批影片的語言＋引擎晶片（專業模式才有）。每個工作各自記住開始時的語言，改這裡不影響清單裡的。 */

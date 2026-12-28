@@ -36,6 +36,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import tw.jptranslator.App
+import androidx.compose.runtime.CompositionLocalProvider
+import tw.jptranslator.ui.components.Messenger
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PermissionState
 import tw.jptranslator.ui.components.findActivity
@@ -62,7 +64,14 @@ private const val INSTANT_DENIAL_MS = 350L
 @Composable
 fun CameraScreen(vm: CameraViewModel) {
     val context = LocalContext.current
-    val messenger = LocalMessenger.current
+    // 這一頁的暫時訊息不用 App 共用的那一條（它浮在最下面，會蓋住快門那一排）：改成左上角的一小塊
+    var note by remember { mutableStateOf<CameraNote?>(null) }
+    val messenger = remember { Messenger { text, label, action -> note = CameraNote(text, label, action) } }
+    LaunchedEffect(note) {
+        val shown = note ?: return@LaunchedEffect
+        delay(shown.millis)
+        if (note === shown) note = null
+    }
     val nav = LocalAppNav.current
     val ui by vm.ui.collectAsState()
     val settings by App.graph.settings.state.collectAsState()
@@ -157,16 +166,20 @@ fun CameraScreen(vm: CameraViewModel) {
             sentenceInfo = vm::sentenceInfo,
         )
     }
-    CameraPage(
-        ui = ui,
-        holdMode = holdMode,
-        cloudReady = settings.cloudReady,
-        actions = actions,
-        cameraOn = cameraOn,
-        torch = torch,
-        debug = debug,
-    ) {
-        LiveCamera(vm, holdMode, torch, grabber)
+    CompositionLocalProvider(LocalMessenger provides messenger) {
+        CameraPage(
+            ui = ui,
+            holdMode = holdMode,
+            cloudReady = settings.cloudReady,
+            actions = actions,
+            cameraOn = cameraOn,
+            torch = torch,
+            debug = debug,
+            note = note,
+            onNoteDismiss = { note = null },
+        ) {
+            LiveCamera(vm, holdMode, torch, grabber)
+        }
     }
 }
 

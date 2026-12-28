@@ -52,6 +52,7 @@ import tw.jptranslator.ui.common.EngineNotices
 import tw.jptranslator.ui.common.NoticeKind
 import tw.jptranslator.ui.components.isProMode
 import tw.jptranslator.ui.nav.LocalUseCase
+import tw.jptranslator.ui.theme.OnImage
 import tw.jptranslator.ui.theme.extended
 
 /** 這一頁（[useCase]）現在的引擎狀態：會用哪個本機模型、雲端能不能用、有沒有需要提醒的事。 */
@@ -122,12 +123,14 @@ internal fun rememberEngineState(useCase: UseCase): EngineState {
  *
  * 模型載入中、剛載好、載入失敗時，晶片會換成對應的樣子；缺模型時寫「需要下載」。
  * [slots]：這一頁用得到的項目（文字頁只用翻譯模型，就只給 [ModelSlot.LLM]）。
+ * [onImage]：疊在相機畫面上的小號版本——深底白字、矮一點、字小一號，盡量不擋畫面。
  */
 @Composable
 fun EngineChip(
     modifier: Modifier = Modifier,
     useCase: UseCase = LocalUseCase.current ?: UseCase.CONVERSATION,
     slots: List<ModelSlot> = ModePlan.slots(useCase),
+    onImage: Boolean = false,
 ) {
     // 簡易模式不用認得任何一個模型的名字：不顯示晶片（缺模型時由頁面上的準備卡說明、換組合在「下載內容」）
     if (!isProMode()) return
@@ -175,15 +178,15 @@ fun EngineChip(
         state.cloudFirst -> {
             icon = Icons.Outlined.Cloud
             text = state.cloudLabel
-            bg = scheme.surfaceContainerHigh
-            fg = scheme.onSurface
+            bg = if (onImage) OnImage.scrim else scheme.surfaceContainerHigh
+            fg = if (onImage) OnImage.content else scheme.onSurface
         }
         else -> {
             icon = Icons.Outlined.Memory
             text = local?.shortName.orEmpty()
-            bg = scheme.surfaceContainerHigh
-            fg = scheme.onSurface
-            if (state.localReady) tint = ext.success
+            bg = if (onImage) OnImage.scrim else scheme.surfaceContainerHigh
+            fg = if (onImage) OnImage.content else scheme.onSurface
+            if (state.localReady && !onImage) tint = ext.success
         }
     }
     val description = buildString {
@@ -200,26 +203,27 @@ fun EngineChip(
         color = bg,
         contentColor = fg,
     ) {
+        val iconSize = if (onImage) 14.dp else 18.dp
         Row(
-            Modifier.heightIn(min = 40.dp).padding(start = 10.dp, end = 4.dp),
+            Modifier.heightIn(min = if (onImage) 28.dp else 40.dp).padding(start = if (onImage) 8.dp else 10.dp, end = if (onImage) 2.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
                 if (icon != null) {
-                    Icon(icon, null, Modifier.size(18.dp), tint = tint ?: fg)
+                    Icon(icon, null, Modifier.size(iconSize), tint = tint ?: fg)
                 } else {
-                    CircularProgressIndicator(Modifier.size(16.dp), color = fg, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(iconSize - 2.dp), color = fg, strokeWidth = 2.dp)
                 }
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(if (onImage) 4.dp else 6.dp))
             Text(
                 text,
                 Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.labelLarge,
+                style = if (onImage) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(20.dp))
+            Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(if (onImage) 16.dp else 20.dp))
         }
     }
 

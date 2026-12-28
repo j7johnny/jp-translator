@@ -47,6 +47,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
@@ -156,8 +159,24 @@ internal fun BetaBadge(modifier: Modifier = Modifier) {
     }
 }
 
+/** 「Beta」縮成一個符號：放在麥克風列最後面，不佔位置。完整的說明在第一次按麥克風時的那一頁。 */
+@Composable
+internal fun BetaMark(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.tertiaryContainer)
+            .semantics { contentDescription = "語音輸入還是 Beta" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("β", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onTertiaryContainer)
+    }
+}
+
 /**
- * 麥克風列：[langs] 每種語言一顆（自動判斷時兩顆、固定方向時一顆），右邊是「連續對話」，旁邊標 Beta。
+ * 麥克風列：[langs] 每種語言一顆（自動判斷時兩顆、固定方向時一顆），右邊是連續對話，最後面一個小小的 β。
+ * 連續對話那一顆一定寫字：兩顆麥克風時位置小，寫「自動」（自己分辨是誰在說、說完一句接著聽）；只有一顆時寫「連續對話」。
  * [hearable]：哪些語言有語音辨識可以用；沒有的那一顆是灰的，點了由外面說明並帶去下載（[onMic] 照樣會叫）。
  * [continuousReady]：連續對話能不能用（自動判斷時要有能自己分辨兩種語言的語音辨識模型）。
  */
@@ -197,32 +216,25 @@ internal fun MicRow(
                 Text(lang.label, style = MaterialTheme.typography.labelLarge.forLang(lang), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        // 連續對話：只有一顆麥克風時位置夠，把名稱寫出來；兩顆時只放圖示
-        if (langs.size == 1) {
-            FilledTonalButton(
-                onClick = onContinuous,
-                modifier = Modifier.height(48.dp).semantics { if (!continuousReady) stateDescription = "還缺語音辨識模型" },
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (continuousReady) scheme.secondaryContainer else grayContainer,
-                    contentColor = if (continuousReady) scheme.onSecondaryContainer else grayContent,
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp),
-            ) {
-                Icon(Icons.Outlined.AutoMode, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("連續對話", maxLines = 1)
-            }
-        } else {
-            FilledTonalIconButton(
-                onClick = onContinuous,
-                modifier = Modifier.size(48.dp).semantics { if (!continuousReady) stateDescription = "還缺語音辨識模型" },
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (continuousReady) scheme.secondaryContainer else grayContainer,
-                    contentColor = if (continuousReady) scheme.onSecondaryContainer else grayContent,
-                ),
-            ) { Icon(Icons.Outlined.AutoMode, "連續對話") }
+        // 連續對話：一定把名稱寫出來（只有圖示看不出來是什麼）。兩顆麥克風時位置小，寫「自動」
+        val auto = langs.size > 1
+        FilledTonalButton(
+            onClick = onContinuous,
+            modifier = Modifier.height(48.dp).semantics {
+                if (auto) contentDescription = "連續對話：自動分辨是誰在說"
+                if (!continuousReady) stateDescription = "還缺語音辨識模型"
+            },
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = if (continuousReady) scheme.secondaryContainer else grayContainer,
+                contentColor = if (continuousReady) scheme.onSecondaryContainer else grayContent,
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) {
+            Icon(Icons.Outlined.AutoMode, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (auto) "自動" else "連續對話", maxLines = 1)
         }
-        BetaBadge()
+        BetaMark()
     }
 }
 

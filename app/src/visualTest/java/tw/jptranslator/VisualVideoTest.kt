@@ -414,6 +414,9 @@ class VisualVideoTest(dark: Boolean) : VisualBase(dark) {
     @Test
     fun help() = sheet("S7-sheet-help") { VideoHelpContent() }
 
+    @Test
+    fun helpOpen() = sheet("S7-sheet-help-open") { VideoHelpContent(expanded = setOf(0)) }
+
     // ── S7 處理影片時，其他頁面 ──────────────────────────────────
 
     /** 其他功能頁換成「正在處理影片」。 */

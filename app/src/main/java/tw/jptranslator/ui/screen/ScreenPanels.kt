@@ -47,7 +47,9 @@ import tw.jptranslator.R
 import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.ui.components.ChoiceItem
+import tw.jptranslator.ui.components.HelpGuide
 import tw.jptranslator.ui.components.HelpText
+import tw.jptranslator.ui.components.HelpTopic
 import tw.jptranslator.ui.components.PagePadding
 
 /*
@@ -175,11 +177,9 @@ internal fun SpeedPanelContent(
     }
 }
 
-/** 使用說明的一段：小標題＋幾點。 */
-private class HelpSection(val title: String, val points: List<String>)
 
 private val HELP = listOf(
-    HelpSection(
+    HelpTopic(
         "翻譯方式",
         listOf(
             "${ScreenMode.LIVE.label}：畫面一停下來就自動翻，譯文蓋在原文上。適合網頁、漫畫、文章。",
@@ -189,7 +189,7 @@ private val HELP = listOf(
             "相機頁的「按住翻譯」是另外的設定，和這裡的翻譯方式分開。",
         ),
     ),
-    HelpSection(
+    HelpTopic(
         "開始和結束",
         listOf(
             "開始時系統會問是否允許擷取螢幕，請選「整個螢幕」。",
@@ -197,7 +197,7 @@ private val HELP = listOf(
             "鎖定螢幕後系統會結束螢幕擷取，要再開始一次。",
         ),
     ),
-    HelpSection(
+    HelpTopic(
         "浮動按鈕「譯」",
         listOf(
             "平常靠在螢幕左邊或右邊。可以拖曳，放開會吸到比較近的那一邊；拖曳時下方會出現 ✕，拖到上面就結束。",
@@ -207,7 +207,7 @@ private val HELP = listOf(
             "大小、吃進邊緣多少、要不要底座，在「浮動按鈕外觀」調整；那裡可以先把按鈕叫出來試試看，不用真的開始翻譯。",
         ),
     ),
-    HelpSection(
+    HelpTopic(
         "譯文",
         listOf(
             "譯文直接用原文的底色和字色蓋在原文的位置（和系統「畫圈搜尋」的翻譯一樣），不另外加框。原文是直排的（漫畫的對話框），譯文也直排。",
@@ -216,7 +216,7 @@ private val HELP = listOf(
             "角色名、地名的固定翻法可以寫在「設定 → 語言與用語」的名詞表。",
         ),
     ),
-    HelpSection(
+    HelpTopic(
         "隱私和限制",
         listOf(
             "畫面只在手機上辨識文字；只有設定使用雲端翻譯時，辨識出來的文字才會送到雲端。",
@@ -241,73 +241,8 @@ private val QUICK_NOTES = listOf(
     "畫面是黑的翻不了：那個 App 有版權保護（部分影音串流、銀行）。",
 )
 
-/**
- * 使用說明。先是簡單版：三個步驟和三件常遇到的事，看完就能用；
- * 下面是詳細版，一段一段收著，想知道哪一段再點開（全部攤開的話太長，讀起來很累）。
- * 平常收在標題列的「使用說明」裡。
- */
+/** 使用說明：先是三個步驟和常遇到的事，詳細的一段一段收著。平常收在標題列的「使用說明」裡。 */
 @Composable
 internal fun ScreenHelpContent(modifier: Modifier = Modifier, expanded: Set<Int> = emptySet()) {
-    val scheme = MaterialTheme.colorScheme
-    var open by rememberSaveable { mutableStateOf(expanded.toList()) }
-    Column(modifier.fillMaxWidth()) {
-        PanelTitle("使用說明")
-        Column(Modifier.padding(horizontal = PagePadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            QUICK_STEPS.forEachIndexed { i, step ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(24.dp).clip(CircleShape).background(scheme.primary), contentAlignment = Alignment.Center) {
-                        Text("${i + 1}", style = MaterialTheme.typography.labelMedium, color = scheme.onPrimary)
-                    }
-                    Text(step, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
-                }
-            }
-        }
-        Surface(
-            Modifier.fillMaxWidth().padding(horizontal = PagePadding).padding(top = 16.dp),
-            shape = MaterialTheme.shapes.medium,
-            color = scheme.surfaceContainerHigh,
-        ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("常遇到的事", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                QUICK_NOTES.forEach { HelpPoint(it) }
-            }
-        }
-
-        Text(
-            "詳細說明",
-            Modifier.padding(horizontal = PagePadding).padding(top = 20.dp, bottom = 4.dp),
-            style = MaterialTheme.typography.titleSmall,
-            color = scheme.primary,
-        )
-        HELP.forEachIndexed { i, section ->
-            val shown = i in open
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClickLabel = if (shown) "收起來" else "展開", role = Role.Button) { open = if (shown) open - i else open + i }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = PagePadding),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(section.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
-                Icon(if (shown) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = scheme.onSurfaceVariant)
-            }
-            if (shown) {
-                Column(
-                    Modifier.padding(horizontal = PagePadding).padding(bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) { section.points.forEach { HelpPoint(it) } }
-            }
-            if (i < HELP.lastIndex) HorizontalDivider(Modifier.padding(horizontal = PagePadding), color = scheme.outlineVariant)
-        }
-    }
-}
-
-@Composable
-private fun HelpPoint(text: String) {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Row {
-        Text("・", style = MaterialTheme.typography.bodyMedium, color = color)
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
-    }
+    HelpGuide("使用說明", QUICK_STEPS, QUICK_NOTES, HELP, modifier, expanded)
 }
