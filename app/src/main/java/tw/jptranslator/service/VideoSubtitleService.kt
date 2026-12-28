@@ -658,6 +658,9 @@ class VideoSubtitleService : LifecycleService() {
 
         /** 這麼久完全沒有進展就當作卡住了。辨識或翻譯一句再慢也只要幾十秒。 */
         private const val STALL_LIMIT_MS = 5 * 60_000L
+
+        /** 挑完一句之後等這麼久沒有再挑，才重新匯出字幕檔。 */
+        private const val EXPORT_DELAY_MS = 1500L
         private const val STALLED_MESSAGE = "超過 5 分鐘沒有進展，已經停下來（可能讀不到影片，或模型沒有回應）。按「重試」會從停下的地方再試"
 
         private const val BATTERY_CHECK_MS = 15_000L
@@ -871,15 +874,17 @@ class VideoSubtitleService : LifecycleService() {
             all: Boolean,
             /** 做不到時要說的話怎麼顯示（畫面上用下方的訊息條）；沒給就用系統的浮動訊息 */
             say: ((String) -> Unit)? = null,
+            /** 用雲端服務翻（這時 [llmModelId] 是 null） */
+            cloud: Boolean = false,
         ) {
             val app = context.applicationContext
             val work = VideoSubtitleBus.activeWork[jobId]
             App.graph.scope.launch(Dispatchers.IO) {
                 // 剛按暫停：等它真的停下來，免得還在寫舊的譯文
                 work?.join()
-                val ok = runCatching { store.retranslate(jobId, llmModelId, llmDevice, all) }
+                val ok = runCatching { store.retranslate(jobId, llmModelId, llmDevice, all, cloud) }
                     .onFailure { Log.w(TAG, "不能重翻", it) }.getOrNull() != null
-                if (ok) log.i(jobId, "換模型重翻：${llmModelId ?: "照設定"}${llmDevice?.let { "・$it" }.orEmpty()}・" + if (all) "全部重翻" else "只翻剩下的")
+                if (ok) log.i(jobId, "換模型重翻：${llmModelId ?: if (cloud) "雲端" else "照設定"}${llmDevice?.let { "・$it" }.orEmpty()}・" + if (all) "全部重翻" else "只翻剩下的")
                 withContext(Dispatchers.Main) {
                     if (ok) start(app) else tell(app, say, "現在不能換模型，請先暫停再試")
                 }
@@ -902,6 +907,70 @@ class VideoSubtitleService : LifecycleService() {
                         else -> "已換成「${job.translatorName}」這一份，還沒翻完，按「繼續」接著翻"
                     }
                     tell(app, say, message)
+                }
+            }
+        }
+
+        /** 等著重新匯出字幕檔的工作（連續挑好幾句時只在最後匯出一次）。 */
+        private val pendingExport = ConcurrentHashMap<String, Job>()
+
+        /**
+         * 這幾句改用別份的譯文（[picks]：字幕序號 → 哪一份），見 [VideoJobStore.pick]。工作要先停下來。
+         * 完成的工作，停手一下之後字幕檔會跟著更新。第一次挑的時候，原本那一份會另外留著。
+         */
+        fun pick(context: Context, jobId: String, picks: Map<Int, Int>, say: ((String) -> Unit)? = null) {
+            val app = context.applicationContext
+            val work = VideoSubtitleBus.activeWork[jobId]
+            App.graph.scope.launch(Dispatchers.IO) {
+                work?.join()
+                val before = store.get(jobId)
+                val result = runCatching { store.pick(jobId, picks) }.onFailure { Log.w(TAG, "不能挑", it) }.getOrNull()
+                val message = when {
+                    result == null -> "現在不能換，請先暫停再試"
+                    result.second == 0 -> "那一份沒有翻好這${if (picks.size > 1) "幾" else "一"}句，沒有換"
+                    before?.mixBase == null -> "開始自己挑了。原本的「${result.first.mixBase}」另外留了一份，隨時可以換回去"
+                    picks.size > 1 -> "換了 ${result.second} 句" + if (result.second < picks.size) "，另外 ${picks.size - result.second} 句那一份沒有翻好" else ""
+                    else -> null
+                }
+                if (result != null && result.second > 0) {
+                    log.i(jobId, "自己挑：${result.second} 句改用別份的譯文")
+                    if (result.first.phase == VideoJobPhase.DONE) exportSoon(app, jobId)
+                }
+                if (message != null) withContext(Dispatchers.Main) { tell(app, say, message) }
+            }
+        }
+
+        private fun exportSoon(app: Context, jobId: String) {
+            pendingExport.remove(jobId)?.cancel()
+            pendingExport[jobId] = App.graph.scope.launch(Dispatchers.IO) {
+                delay(EXPORT_DELAY_MS)
+                runCatching { reexport(app, jobId) }.onFailure { Log.w(TAG, "重新匯出失敗", it) }
+            }
+        }
+
+        /**
+         * 這幾句（字幕序號）另外請別的模型重翻，其他句子不動（見 [VideoJobStore.redo]）。工作要先停下來。要在 App 畫面開著時呼叫。
+         * [cloud]：用雲端服務翻（這時 [llmModelId] 是 null）。
+         */
+        fun redo(
+            context: Context,
+            jobId: String,
+            indices: Set<Int>,
+            llmModelId: String?,
+            llmDevice: LlmDevice?,
+            cloud: Boolean = false,
+            say: ((String) -> Unit)? = null,
+        ) {
+            val app = context.applicationContext
+            val work = VideoSubtitleBus.activeWork[jobId]
+            App.graph.scope.launch(Dispatchers.IO) {
+                work?.join()
+                pendingExport.remove(jobId)?.cancel()
+                val ok = runCatching { store.redo(jobId, indices, llmModelId, llmDevice, cloud) }
+                    .onFailure { Log.w(TAG, "不能重翻", it) }.getOrNull() != null
+                if (ok) log.i(jobId, "請別的模型重翻 ${indices.size} 句：${llmModelId ?: if (cloud) "雲端" else "照設定"}${llmDevice?.let { "・$it" }.orEmpty()}")
+                withContext(Dispatchers.Main) {
+                    if (ok) start(app) else tell(app, say, "現在不能重翻，請先暫停再試")
                 }
             }
         }

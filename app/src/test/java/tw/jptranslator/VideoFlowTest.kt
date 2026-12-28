@@ -248,6 +248,107 @@ class VideoFlowTest {
         assertEquals(back.versions, VideoJobStore(dir).get("j")!!.versions)
     }
 
+    // ── 自己挑：從別份拿、另外請別的模型翻 ──
+
+    /** 舊模型翻完（第 3 句失敗）之後換新模型全部重翻完：現在是「新模型」，以前的一份是「舊模型」。 */
+    private fun twoVersions(): Pair<VideoJobStore, Int> {
+        val (_, store) = finished()
+        val old = store.retranslate("j", "new", null, all = true)!!.versions.single()
+        val lane = TranslateLane("j", store, store.loadTranslations("j"), Fake())
+        lane.show(CueBuilder.build(store.loadRecognition("j").segments))
+        runBlocking { lane.run(complete = true) }
+        store.saveCues("j", lane.cues)
+        store.update("j") {
+            it.copy(phase = VideoJobPhase.DONE, translatorName = "新模型・NPU", elapsedMs = 500, stats = tw.jptranslator.engine.video.VideoStats(lines = 3, translateMs = 3000))
+        }
+        return store to old.id
+    }
+
+    @Test
+    fun pickingALineKeepsTheOriginalAndMarksWhereItCameFrom() {
+        val (store, old) = twoVersions()
+        val first = CueBuilder.build(store.loadRecognition("j").segments).first()
+        val (job, count) = store.pick("j", mapOf(first.index to old))!!
+        assertEquals(1, count)
+        assertEquals(VideoJobPhase.DONE, job.phase)
+        assertEquals(VideoJob.MIX_NAME, job.translatorName)
+        assertEquals("新模型・NPU", job.mixBase)
+        // 原本那一份原封不動另外留著，時間也記下來
+        assertEquals(listOf("舊模型・CPU", "新模型・NPU"), job.versions.map { it.name })
+        val base = job.versions.last()
+        assertEquals(3000L, base.translateMs)
+        assertEquals(3, base.timedLines)
+        assertEquals("中" + first.source, store.loadTranslations("j", base.id).getValue(first.index).translation)
+        // 現在這一份：第一句換成舊的，其他不動
+        val mine = store.loadTranslations("j")
+        assertEquals("舊0", mine.getValue(first.index).translation)
+        assertEquals("舊模型・CPU", mine.getValue(first.index).by)
+        assertNull(mine.getValue(first.index + 1).by)
+        assertEquals("字幕檔的內容也換了", "舊0", store.loadCues("j")!!.first().translation)
+
+        // 再挑一句：不會再多留一份；挑回原本那一份的不算換過
+        val again = store.pick("j", mapOf(first.index to base.id, first.index + 1 to old))!!
+        assertEquals(2, again.second)
+        assertEquals(2, again.first.versions.size)
+        assertEquals(1, tw.jptranslator.ui.subtitles.changedLines(store.loadTranslations("j"), again.first.mixBase))
+    }
+
+    @Test
+    fun pickingALineTheOtherVersionFailedChangesNothing() {
+        val (store, old) = twoVersions()
+        val third = CueBuilder.build(store.loadRecognition("j").segments)[2]
+        val (job, count) = store.pick("j", mapOf(third.index to old))!!
+        assertEquals(0, count)
+        assertNull("沒有換到就不算開始自己挑", job.mixBase)
+        assertEquals(1, job.versions.size)
+        store.update("j") { it.copy(phase = VideoJobPhase.TRANSLATING) }
+        assertNull("處理中不能挑", store.pick("j", mapOf(1 to old)))
+    }
+
+    @Test
+    fun redoTranslatesOnlyTheChosenLinesAndRecordsWho() = runBlocking {
+        val (store, _) = twoVersions()
+        val cues = CueBuilder.build(store.loadRecognition("j").segments)
+        val job = store.redo("j", setOf(cues[1].index, 999), "third", LlmDevice.CPU)!!
+        assertEquals(VideoJobPhase.QUEUED, job.phase)
+        assertEquals("third", job.options.llmModelId)
+        assertEquals(VideoJob.MIX_NAME, job.translatorName)
+        assertEquals("新模型・NPU", job.mixBase)
+        assertEquals("只有那一句變成還沒翻", 2, job.translatedCues)
+        assertEquals(500L, job.elapsedMs)
+
+        val fake = Fake()
+        val lane = TranslateLane("j", store, store.loadTranslations("j"), fake, by = { "第三個・CPU" })
+        lane.show(cues)
+        lane.run(complete = true)
+        assertEquals("只翻了一句", listOf(cues[1].source), fake.singles)
+        assertTrue(fake.groups.isEmpty())
+        val mine = store.loadTranslations("j")
+        assertEquals("第三個・CPU", mine.getValue(cues[1].index).by)
+        assertNull(mine.getValue(cues[0].index).by)
+        // 換回原本那一份：自己挑的這一份留著，之後換回來還是「自己挑的」
+        store.update("j") { it.copy(phase = VideoJobPhase.DONE) }
+        val base = job.versions.last()
+        val back = store.useVersion("j", base.id)!!
+        assertEquals("新模型・NPU", back.translatorName)
+        assertNull(back.mixBase)
+        assertEquals(3000L, back.stats.translateMs)
+        val mix = back.versions.last()
+        assertEquals(listOf(VideoJob.MIX_NAME, "新模型・NPU"), listOf(mix.name, mix.mixBase))
+        assertEquals("新模型・NPU", store.useVersion("j", mix.id)!!.mixBase)
+    }
+
+    @Test
+    fun retranslatingEverythingEndsTheMix() {
+        val (store, old) = twoVersions()
+        store.pick("j", mapOf(1 to old))
+        val job = store.retranslate("j", null, null, all = true, cloud = true)!!
+        assertNull(job.mixBase)
+        assertNull(job.translatorName)
+        assertTrue(job.options.llmCloud)
+        assertEquals(VideoJob.MIX_NAME, job.versions.last().name)
+    }
+
     @Test
     fun retranslateOnlyTheRestKeepsWhatIsDone() {
         val (_, store) = finished()

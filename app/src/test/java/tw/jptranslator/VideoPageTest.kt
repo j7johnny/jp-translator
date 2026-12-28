@@ -37,6 +37,8 @@ import tw.jptranslator.ui.subtitles.batteryLow
 import tw.jptranslator.ui.subtitles.batteryTitle
 import tw.jptranslator.ui.subtitles.compareRows
 import tw.jptranslator.ui.subtitles.compareVersions
+import tw.jptranslator.ui.subtitles.versionInfo
+import tw.jptranslator.ui.subtitles.versionTime
 import tw.jptranslator.ui.subtitles.detailLines
 import tw.jptranslator.ui.subtitles.exportLabels
 import tw.jptranslator.ui.subtitles.failureShort
@@ -601,6 +603,75 @@ class VideoPageTest {
 
         // 只有現在這一份
         assertEquals(listOf(CompareGroup(listOf(0), CompareGroup.Kind.TEXT, "早安")), compareRows(cues.take(1), emptyList())[0].groups)
+    }
+
+    @Test
+    fun compareRowsOfAMixSayWhichVersionEachLineUses() {
+        val cues = listOf(
+            SubtitleCue(1, 0, 1000, "おはよう", translation = "早安"),
+            SubtitleCue(2, 1000, 2000, "行こう", translation = "我們走"),
+            SubtitleCue(3, 2000, 3000, "だめだ", translation = "不可以"),
+            SubtitleCue(4, 3000, 4000, "待って"),
+        )
+        val a = mapOf(
+            1 to TranslatedLine(1, "おはよう", "早安"), 2 to TranslatedLine(2, "行こう", "走吧"),
+            3 to TranslatedLine(3, "だめだ", "不行"), 4 to TranslatedLine(4, "待って", "等等"),
+        )
+        val b = mapOf(
+            1 to TranslatedLine(1, "おはよう", "早安"), 2 to TranslatedLine(2, "行こう", "我們走"),
+            3 to TranslatedLine(3, "だめだ", "不行"), 4 to TranslatedLine(4, "待って", "等一下"),
+        )
+        val rows = compareRows(cues, listOf(a, b), mixed = true, by = mapOf(3 to "雲端・gpt-x"))
+        // 自己挑的那一份不佔字母：第一份就是 A（0）。用的那一行一定在最上面
+        assertEquals(listOf(CompareGroup(listOf(0, 1), CompareGroup.Kind.TEXT, "早安")), rows[0].groups)
+        assertEquals(
+            listOf(CompareGroup(listOf(1), CompareGroup.Kind.TEXT, "我們走"), CompareGroup(listOf(0), CompareGroup.Kind.TEXT, "走吧")),
+            rows[1].groups,
+        )
+        // 另外請別的模型翻的：自己一行，沒有字母
+        assertEquals(
+            listOf(CompareGroup(emptyList(), CompareGroup.Kind.TEXT, "不可以"), CompareGroup(listOf(0, 1), CompareGroup.Kind.TEXT, "不行")),
+            rows[2].groups,
+        )
+        assertEquals("雲端・gpt-x", rows[2].by)
+        // 等著重翻的
+        assertEquals(CompareGroup(emptyList(), CompareGroup.Kind.MISSING), rows[3].groups[0])
+        assertTrue(rows.all { it.used == 0 })
+        assertEquals(listOf(false, true, true, true), rows.map { it.differs })
+
+        val j = job(VideoJobPhase.DONE) {
+            it.copy(
+                translatorName = VideoJob.MIX_NAME, mixBase = "Sakura 14B・NPU",
+                versions = listOf(TranslationVersion(1, "Hy-MT3 1.8B・CPU"), TranslationVersion(2, "Sakura 14B・NPU")),
+            )
+        }
+        val v = compareVersions(j)
+        assertEquals(listOf("A", "B"), v.map { it.letter })
+        assertEquals(listOf(2, 1), v.map { it.versionId })
+    }
+
+    @Test
+    fun everyVersionSaysHowLongItTook() {
+        assertEquals("翻譯花了 12 分 5 秒・每句 0.7 秒", versionTime(725_000, 1005, 900_000))
+        assertEquals("翻譯花了 1 小時 35 分・每句 5.7 秒", versionTime(5_700_000 + 28_500, 1005, 0))
+        assertEquals("每句十秒以上不用小數", "翻譯花了 5 分 0 秒・每句 15 秒", versionTime(300_000, 20, 0))
+        assertEquals("舊的存檔只有整個過程的時間", "花了 1 小時 35 分", versionTime(0, 0, 5_700_000))
+        assertNull(versionTime(0, 0, 0))
+
+        val j = job(VideoJobPhase.DONE) {
+            it.copy(
+                totalCues = 1005, translatedCues = 1005, failedCues = 0, elapsedMs = 900_000,
+                translatorName = "GalTransl v4 4B・NPU", stats = it.stats.translated(1005, 725_000),
+                versions = listOf(
+                    TranslationVersion(1, "Sakura 14B・NPU", lines = 1005, elapsedMs = 5_700_000),
+                    TranslationVersion(2, VideoJob.MIX_NAME, lines = 1005, mixBase = "Sakura 14B・NPU"),
+                ),
+            )
+        }
+        val v = compareVersions(j)
+        assertEquals("使用中的那一份也看得到花多久", "翻了 1005／1005 句・翻譯花了 12 分 5 秒・每句 0.7 秒", versionInfo(j, v[0]))
+        assertEquals("翻了 1005 句・以 Sakura 14B・NPU 為底", versionInfo(j, v[1]))
+        assertEquals("翻了 1005 句・花了 1 小時 35 分", versionInfo(j, v[2]))
     }
 
     private fun tempDir(): File = Files.createTempDirectory("video-page").toFile().apply { deleteOnExit() }

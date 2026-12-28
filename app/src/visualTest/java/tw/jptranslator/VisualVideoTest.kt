@@ -286,12 +286,10 @@ class VisualVideoTest(dark: Boolean) : VisualBase(dark) {
         shot("S7-transcript-pro") { VideoTranscriptView(done().copy(versions = versions), cues(30)) }
     }
 
-    /** 專業模式：好幾份譯文對照。 */
-    @Test
-    fun compare() {
-        pro()
+    private fun compared(): Triple<VideoJob, List<SubtitleCue>, List<Map<Int, TranslatedLine>>> {
         val job = done().copy(
             translatorName = "GalTransl v4 4B（漫畫、遊戲・只會日翻中）・CPU",
+            stats = VideoStats(lines = 30, translateMs = 21_000),
             versions = versions + TranslationVersion(2, "Hy-MT3 1.8B（翻譯專用）・CPU", "hy-mt3-1.8b", lines = 318, failed = 2, elapsedMs = 4 * 60_000L),
         )
         val all = cues(30)
@@ -299,7 +297,61 @@ class VisualVideoTest(dark: Boolean) : VisualBase(dark) {
             all.associate { it.index to TranslatedLine(it.index, it.source, if (it.index % 3 == 0) it.translation else it.translation + "呢") },
             all.associate { it.index to TranslatedLine(it.index, it.source, if (it.index % 2 == 0) it.translation else "（直譯）" + it.translation, ok = it.index != 5) },
         )
+        return Triple(job, all, older)
+    }
+
+    /** 專業模式：好幾份譯文對照。 */
+    @Test
+    fun compare() {
+        pro()
+        val (job, all, older) = compared()
         shot("S7-compare") { VideoCompareView(job, compareVersions(job), compareRows(all, older)) }
+    }
+
+    /** 選了兩句：底下出現「換成別份／請別的模型翻」。 */
+    @Test
+    fun compareSelected() {
+        pro()
+        val (job, all, older) = compared()
+        shot("S7-compare-selected") { VideoCompareView(job, compareVersions(job), compareRows(all, older), selected = setOf(1, 2)) }
+    }
+
+    /** 自己挑的那一份：每一句打勾的是用的那一份；有一句是另外請別的模型翻的，有一句等著重翻。 */
+    @Test
+    fun compareMix() {
+        pro()
+        val base = "GalTransl v4 4B（漫畫、遊戲・只會日翻中）・CPU"
+        val job = done().copy(
+            translatorName = VideoJob.MIX_NAME, mixBase = base,
+            versions = versions + TranslationVersion(2, base, "galtransl-v4-4b", lines = 30, translateMs = 21_000, timedLines = 30),
+        )
+        val all = cues(30)
+        val mine = all.map {
+            when (it.index) {
+                2 -> it.copy(translation = it.translation + "呢")
+                3 -> it.copy(translation = "明明今天是平日啊")
+                4 -> it.copy(translation = "")
+                else -> it
+            }
+        }
+        val older = listOf(
+            all.associate { it.index to TranslatedLine(it.index, it.source, it.translation) },
+            all.associate { it.index to TranslatedLine(it.index, it.source, if (it.index % 3 == 0) it.translation else it.translation + "呢") },
+        )
+        shot("S7-compare-mix") {
+            VideoCompareView(
+                job, compareVersions(job), compareRows(mine, older, mixed = true, by = mapOf(3 to "雲端・gpt-x")),
+                onlyDiff = false, changed = 2,
+            )
+        }
+    }
+
+    /** 對照頁選了幾句之後的「請別的模型翻」。 */
+    @Test
+    fun redoSheet() {
+        pro()
+        val job = done().copy(versions = versions)
+        sheet("S7-sheet-redo") { RetranslateContent(job, lines = setOf(3, 4, 8)) {} }
     }
 
     /** 把逐句內容存進工作檔，匯出面板才讀得到。 */

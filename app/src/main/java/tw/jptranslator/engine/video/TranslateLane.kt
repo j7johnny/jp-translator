@@ -35,6 +35,8 @@ class TranslateLane(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     /** 翻成什麼語言；本來就是這個語言的句子不用翻。 */
     private val to: Lang = Lang.ZH,
+    /** 自己挑的那一份：每一句要記是誰翻的（見 [TranslatedLine.by]）；其他的是 null。 */
+    private val by: () -> String? = { null },
 ) {
     private val lines = ConcurrentHashMap(saved)
 
@@ -170,7 +172,7 @@ class TranslateLane(
     }
 
     private fun done(cue: SubtitleCue, text: String?) {
-        val line = TranslatedLine(cue.index, cue.source, text.orEmpty(), ok = text != null)
+        val line = TranslatedLine(cue.index, cue.source, text.orEmpty(), ok = text != null, by = by())
         store.appendTranslation(id, line)
         lines[cue.index] = line
         refill()

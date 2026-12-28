@@ -196,10 +196,14 @@ internal data class CompareVersion(val index: Int, val versionId: Int?, val name
     val current: Boolean get() = versionId == null
 }
 
-/** 這個工作的每一份譯文：現在這份是 A，再來是以前的（新的在前）。 */
+/**
+ * 這個工作的每一份譯文：現在這份是 A，再來是以前的（新的在前）。
+ * 現在這份是自己一句一句挑的（[VideoJob.mixBase]）時，它不佔字母：清單裡只有以前的那幾份，每一句再標出用的是哪一份。
+ */
 internal fun compareVersions(job: VideoJob): List<CompareVersion> {
-    val names = listOf<Pair<Int?, String>>(null to (job.translatorName?.let(::versionName) ?: "現在這份（還沒開始翻）")) +
-        job.versions.asReversed().map { it.id to versionName(it.name) }
+    val current = if (job.mixBase != null) emptyList() else
+        listOf<Pair<Int?, String>>(null to (job.translatorName?.let(::versionName) ?: "現在這份（還沒開始翻）"))
+    val names = current + job.versions.asReversed().map { it.id to versionName(it.name) }
     return names.mapIndexed { i, (id, name) -> CompareVersion(i, id, name) }
 }
 
@@ -209,28 +213,39 @@ internal fun versionName(raw: String): String {
     return shortModelName(raw.removeSuffix(device)) + device
 }
 
-/** 一句裡面翻得一樣的幾份。[versions]：是哪幾份（[CompareVersion.index]）。 */
+/** 一句裡面翻得一樣的幾份。[versions]：是哪幾份（[CompareVersion.index]）；自己挑的那一份另外請別的模型翻的句子，這裡是空的。 */
 internal data class CompareGroup(val versions: List<Int>, val kind: Kind, val text: String = "") {
     enum class Kind { TEXT, FAILED, MISSING }
 }
 
-/** 對照頁的一句：時間和原文，下面每一種譯文一行。[differs]：至少有兩份翻得不一樣。 */
-internal data class CompareRow(val cue: SubtitleCue, val groups: List<CompareGroup>) {
+/**
+ * 對照頁的一句：時間和原文，下面每一種譯文一行。[differs]：至少有兩種不一樣的譯文。
+ * [used]：字幕檔現在用的是 [groups] 的第幾個。[by]：用的那一句是誰翻的（自己挑的那一份才有）。
+ */
+internal data class CompareRow(val cue: SubtitleCue, val groups: List<CompareGroup>, val used: Int = 0, val by: String? = null) {
     val differs: Boolean get() = groups.count { it.kind == CompareGroup.Kind.TEXT } > 1
 }
 
 /**
  * 把每一句在各份譯文裡的內容排好：翻得一樣的合成一行。
- * [cues] 帶著現在這一份的譯文；[others] 是以前的每一份（順序和 [compareVersions] 去掉第一個之後一樣）。
+ * [cues] 帶著現在這一份的譯文；[others] 是以前的每一份（順序和 [compareVersions] 裡以前的那幾份一樣）。
  * 原文對不上的（重新辨識過）不算有翻。
+ *
+ * [mixed]：現在這一份是自己挑的，不佔字母（[others] 的第一份就是 A）；它用的譯文和哪一份一樣就算是那一份，
+ * 都不一樣（另外請別的模型翻的）自己排在最上面。[by]：字幕序號 → 現在這一句是誰翻的。
  */
-internal fun compareRows(cues: List<SubtitleCue>, others: List<Map<Int, TranslatedLine>>): List<CompareRow> = cues.map { cue ->
+internal fun compareRows(
+    cues: List<SubtitleCue>,
+    others: List<Map<Int, TranslatedLine>>,
+    mixed: Boolean = false,
+    by: Map<Int, String> = emptyMap(),
+): List<CompareRow> = cues.map { cue ->
     val current = when {
         cue.translation.isNotBlank() -> CompareGroup.Kind.TEXT to cue.translation.trim()
         cue.failed -> CompareGroup.Kind.FAILED to ""
         else -> CompareGroup.Kind.MISSING to ""
     }
-    val all = listOf(current) + others.map { lines ->
+    val old = others.map { lines ->
         val line = lines[cue.index]?.takeIf { it.source == cue.source }
         when {
             line == null -> CompareGroup.Kind.MISSING to ""
@@ -238,8 +253,28 @@ internal fun compareRows(cues: List<SubtitleCue>, others: List<Map<Int, Translat
             else -> CompareGroup.Kind.TEXT to line.translation.trim()
         }
     }
-    // 照第一次出現的順序分組：A 一定在最上面
+    // 照第一次出現的順序分組：現在用的一定在最上面
     val groups = LinkedHashMap<Pair<CompareGroup.Kind, String>, MutableList<Int>>()
-    all.forEachIndexed { i, key -> groups.getOrPut(key) { ArrayList() } += i }
-    CompareRow(cue, groups.map { (key, who) -> CompareGroup(who, key.first, key.second) })
+    if (mixed) groups[current] = ArrayList()
+    (if (mixed) old else listOf(current) + old).forEachIndexed { i, key -> groups.getOrPut(key) { ArrayList() } += i }
+    CompareRow(cue, groups.map { (key, who) -> CompareGroup(who, key.first, key.second) }, used = 0, by = by[cue.index])
+}
+
+/** 自己挑的那一份有幾句不是原本那一份（[base]）的：從別份拿的、另外請別的模型翻的。 */
+internal fun changedLines(lines: Map<Int, TranslatedLine>, base: String?): Int =
+    lines.values.count { it.ok && it.by != null && it.by != base }
+
+/**
+ * 一份譯文翻了多久，例如「翻譯花了 12 分 5 秒・每句 0.7 秒」；沒有記錄是 null。
+ * [translateMs]、[lines]：只算翻譯本身（不含辨識、降溫休息）的時間和那段時間翻了幾句；舊的存檔沒有，改用 [elapsedMs]（整個過程）。
+ */
+internal fun versionTime(translateMs: Long, lines: Int, elapsedMs: Long): String? = when {
+    translateMs >= 1000 && lines > 0 -> "翻譯花了 ${duration(translateMs)}・每句 ${perLine(translateMs, lines)} 秒"
+    elapsedMs >= 1000 -> "花了 ${duration(elapsedMs)}"
+    else -> null
+}
+
+private fun perLine(ms: Long, lines: Int): String {
+    val each = ms / 1000.0 / lines
+    return if (each >= 10) "%.0f".format(java.util.Locale.US, each) else "%.1f".format(java.util.Locale.US, each)
 }

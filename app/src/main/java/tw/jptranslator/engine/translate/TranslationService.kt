@@ -288,6 +288,8 @@ class TranslationService(
         early: EarlyTicket? = null,
         /** 指定的本機模型：只用它，不看翻譯模式、也不改用雲端。 */
         choice: LlmChoice? = null,
+        /** 指定用雲端服務：不看翻譯模式、也不改用本機模型（影片的某幾句另外請雲端翻）。[choice] 要是 null。 */
+        cloudOnly: Boolean = false,
         onPartial: (String) -> Unit = {},
     ): Translation {
         val input = text.trim()
@@ -296,16 +298,16 @@ class TranslationService(
         // 這句用得到的名詞表的詞
         val terms = Glossaries.relevant(glossary(), input, from)
         val s = settings.current
-        val remember = useCache && choice == null
+        val remember = useCache && choice == null && !cloudOnly
         // 這個用法最適合的本機模型（還沒決定這一句實際用哪個，見 pickLocal）
         val bestLocal = when {
             choice != null -> chosen(choice, from)
-            s.engineMode == EngineMode.CLOUD_ONLY -> null
+            cloudOnly || s.engineMode == EngineMode.CLOUD_ONLY -> null
             else -> localModel(useCase, from)
         }
         val canCloud = cloudAvailable()
         val localCan = bestLocal != null
-        val order: List<Boolean> = when (if (choice != null) EngineMode.LOCAL_ONLY else s.engineMode) {
+        val order: List<Boolean> = when (if (choice != null) EngineMode.LOCAL_ONLY else if (cloudOnly) EngineMode.CLOUD_ONLY else s.engineMode) {
             EngineMode.LOCAL_ONLY -> listOf(true)
             EngineMode.LOCAL_FIRST -> listOf(true, false)
             EngineMode.CLOUD_FIRST -> if (isOnline()) listOf(false, true) else listOf(true, false)
@@ -322,6 +324,7 @@ class TranslationService(
         val local = pick?.spec
 
         if (order.isEmpty()) {
+            if (cloudOnly) throw TranslateException("請先到「設定 → 翻譯引擎」填雲端服務的 API 金鑰")
             // 有下載翻譯模型，但都只會另一個方向（例如只有只會日翻中的 GalTransl）
             val oneWay = models.installedModels(ModelKind.LLM).firstOrNull { !canTranslateFrom(it, from) }
             if (oneWay != null && s.engineMode != EngineMode.CLOUD_ONLY) {

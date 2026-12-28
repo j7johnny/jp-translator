@@ -229,12 +229,16 @@ class VideoSubtitleRunner(
                 else -> ""
             },
         )
-        makeRoom(choice, from)
-        val translator = JobTranslator(id, choice, from)
+        val cloud = choice == null && initial.options.llmCloud
+        if (!cloud) makeRoom(choice, from)
+        // 自己挑的那一份（只重翻其中幾句）：卡片上的名稱不動，每一句各自記是誰翻的
+        val mixed = initial.mixBase != null
+        val translator = JobTranslator(id, choice, from, cloud, mixed)
         val lane = TranslateLane(
             id, store, saved, translator, alive,
             pace = { pace(id, Work.TRANSLATE, it) },
             to = initial.options.to,
+            by = { if (mixed) translator.shown else null },
         )
         clock.lane = lane
         lane.show(CueBuilder.build(checkpoint.segments))
@@ -319,18 +323,31 @@ class VideoSubtitleRunner(
         }
 
     /** [choice]：這個工作指定的翻譯模型；null 是照設定。 */
-    private inner class JobTranslator(private val id: String, private val choice: LlmChoice?, private val main: Lang) : CueTranslator {
-        private var shown: String? = null
+    private inner class JobTranslator(
+        private val id: String,
+        private val choice: LlmChoice?,
+        private val main: Lang,
+        /** 這個工作指定用雲端服務翻 */
+        private val cloud: Boolean = false,
+        private val mixed: Boolean = false,
+    ) : CueTranslator {
+        /** 實際用什麼翻的，例如「Hy-MT3 1.8B・NPU」；還沒翻過是 null。 */
+        var shown: String? = null
+            private set
 
         override suspend fun lines(texts: List<String>, context: List<ContextLine>) =
-            graph.translator.translateLines(texts, context, UseCase.VIDEO_SUBTITLE, choice)
+            if (cloud) null else graph.translator.translateLines(texts, context, UseCase.VIDEO_SUBTITLE, choice)
 
         override suspend fun one(text: String, from: Lang, context: List<ContextLine>): Translation =
             try {
-                graph.translator.translate(text, from, from.other, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE, useCache = false, choice = choice)
+                graph.translator.translate(
+                    text, from, from.other, context, Purpose.SUBTITLE, UseCase.VIDEO_SUBTITLE,
+                    useCache = false, choice = choice, cloudOnly = cloud,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (cloud) throw e
                 val spec = runCatching { modelFor(choice, main) }.getOrNull()
                 if (spec != null && graph.llmBackend.refusal(graph.models.primaryFile(spec).path) != null) throw VideoJobException(NPU_STUCK_MESSAGE)
                 throw e
@@ -344,7 +361,9 @@ class VideoSubtitleRunner(
                 // 中途換了（NPU 失敗改用 CPU、借用別的模型）也記一筆
                 if (shown != null) log.w(id, "翻譯改用 $name（原本是 $shown）")
                 shown = name
-                store.update(id) { it.copy(translatorName = name, translatingTogether = if (off) it.translatingTogether else false) }
+                store.update(id) {
+                    it.copy(translatorName = if (mixed) it.translatorName else name, translatingTogether = if (off) it.translatingTogether else false)
+                }
             }
             return off
         }
