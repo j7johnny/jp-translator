@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         }
         if (!text.isNullOrBlank()) {
             incomingText.value = text.take(2000)
-            requestedTab.value = Tab.TEXT.key
+            requestedTab.value = Tab.TRANSLATE.key
         }
         intent.getStringExtra(EXTRA_TAB)?.let { requestedTab.value = it }
         intent.getStringExtra(EXTRA_START)?.let {

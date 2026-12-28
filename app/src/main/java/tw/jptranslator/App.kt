@@ -217,6 +217,14 @@ class AppGraph(val app: Application) {
      * （[LlmDevice.AUTO]：載入失敗自動改用 CPU），下面幾種情況改用 CPU：
      * 這個模型沒在 NPU 上實測過；上次在 NPU 上被關掉；語音也用 NPU（兩個互搶，實測翻譯慢四倍）。
      */
+    /**
+     * 這支手機有沒有可能用 NPU 加速：這個版本有打包 NPU 執行環境，而且是 Qualcomm 的晶片。
+     * 只是「值得檢測」，真的能不能用要跑過「設定 → NPU 加速」的檢測才知道。
+     */
+    val npuMaybe: Boolean
+        get() = llmBackend.npuBundled &&
+            android.os.Build.SOC_MANUFACTURER.orEmpty().let { it.equals("QTI", true) || it.contains("Qualcomm", true) }
+
     fun llmDevice(useCase: UseCase, spec: ModelSpec, s: Settings = settings.current): LlmDevice {
         // NPU 沒有回應過：指定要用 NPU 的也只能用 CPU
         return if (llmBackend.npuHung) LlmDevice.CPU else plannedDevice(useCase, spec, s)

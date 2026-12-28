@@ -75,7 +75,7 @@ fun VideoBusyCard(feature: String, modifier: Modifier = Modifier) {
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = PagePadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { VideoSubtitleService.pause() }, Modifier.fillMaxWidth(), enabled = job != null) { Text("暫停影片") }
-            OutlinedButton(onClick = nav.openVideo, Modifier.fillMaxWidth()) { Text("看處理進度") }
+            OutlinedButton(onClick = { nav.openVideo() }, Modifier.fillMaxWidth()) { Text("看處理進度") }
         }
     }
 }

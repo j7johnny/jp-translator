@@ -101,6 +101,10 @@ enum class NpuCheckState(val label: String) {
     val usable: Boolean get() = this == PASSED || this == SLOWER || this == PARTIAL
 }
 
+/** 用本機翻譯過這麼多次、還沒做過 NPU 檢測，就在「更多」上方提醒一次（漫畫・動漫組合早一點）。 */
+const val NPU_NUDGE_AFTER = 20
+const val NPU_NUDGE_AFTER_MANGA = 5
+
 /** 介面的深淺色。 */
 enum class ThemeMode(val label: String) {
     SYSTEM("跟隨系統"),
@@ -255,6 +259,14 @@ data class Settings(
     }
 
     /** [useCase] 的 [slot] 指定的模型 id；null 是自動。 */
+    /**
+     * 要不要在「更多」上方提醒去做 NPU 檢測：[maybeSupported]（手機可能支援）、還沒檢測過、沒關掉提醒，
+     * 而且已經用本機翻譯過一陣子（漫畫・動漫組合在 CPU 上最吃力，早一點提醒）。
+     */
+    fun npuNudge(maybeSupported: Boolean): Boolean =
+        maybeSupported && !npuNudgeOff && npuCheck == NpuCheckState.NONE &&
+            localTranslations >= if (pack == ModelPack.MANGA) NPU_NUDGE_AFTER_MANGA else NPU_NUDGE_AFTER
+
     fun pinned(useCase: UseCase, slot: ModelSlot): String? = modeModels[ModePlan.key(useCase, slot)]
 
     /** 指定（[id] 給 null 是改回自動）。 */

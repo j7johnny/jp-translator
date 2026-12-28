@@ -145,6 +145,20 @@ class BlockTranslator(
         return old.filter { (k, _) -> k in keep || drop-- <= 0 }
     }
 
+    /** 原文 → 那一句的除錯資訊（誰翻的、在哪裡算、花多久、新翻還是拿紀錄）。只給專業模式顯示用。 */
+    private val infos = ConcurrentHashMap<String, TranslationInfo>()
+
+    /** 呼叫端在翻完一塊時記下那一句的除錯資訊（在建構時給的 translate 裡呼叫）。 */
+    fun note(text: String, info: TranslationInfo?) {
+        if (info == null) return
+        // 只是顯示用的：太多就整個清掉，還在畫面上的下一輪會再記
+        if (infos.size > MAX_ENTRIES * 2) infos.clear()
+        infos[text] = info
+    }
+
+    /** [text] 這一塊的除錯資訊；還沒翻好、或呼叫端沒有記就是 null。 */
+    fun info(text: String): TranslationInfo? = infos[text]
+
     /** 每一塊文字最後一次出現在畫面上的時間（[forget] 時用）。 */
     private val lastWanted = ConcurrentHashMap<String, Long>()
 

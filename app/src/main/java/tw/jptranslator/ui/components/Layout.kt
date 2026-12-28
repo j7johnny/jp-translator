@@ -74,17 +74,10 @@ fun AppTopBar(
     )
 }
 
-/** 標題列右上角的「設定」。 */
-@Composable
-fun SettingsAction() {
-    val nav = LocalAppNav.current
-    IconButton(onClick = { nav.openSettings() }) { Icon(Icons.Outlined.Settings, "設定") }
-}
-
 /**
  * 功能頁的骨架（放在底部導覽列上面）。
  *
- * [actions]：標題列上這一頁自己的動作（「設定」會自動加在最右邊）。
+ * [actions]：標題列上這一頁自己的動作（設定在「更多」裡，功能頁上沒有齒輪）。
  * [context]：標題列下面的情境列，通常是 [ContextBar]。
  * [bottomBar]：貼在底部的主要按鈕，通常是 [PrimaryActionBar]。
  * 內容拿到的 [PaddingValues] 要自己套用（要捲動的內容套在 contentPadding）。
@@ -102,10 +95,7 @@ fun FeaturePage(
         modifier = modifier,
         topBar = {
             Column {
-                AppTopBar(title) {
-                    actions()
-                    SettingsAction()
-                }
+                AppTopBar(title, actions = actions)
                 context?.invoke()
             }
         },

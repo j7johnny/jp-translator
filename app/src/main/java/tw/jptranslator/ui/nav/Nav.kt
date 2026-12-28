@@ -5,42 +5,56 @@ import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.vector.ImageVector
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.UseCase
 
 /**
- * 底部導覽列的五個目的地。順序：最輕的（貼字就翻）在最前面，再來是看（相機、螢幕）、聽（字幕）、說（對話）。
+ * 底部導覽列的五格。前四格是「做事」的頁面，各自只有一層：翻譯（打字、貼上、用說的）、相機、螢幕、字幕（即時字幕）；
+ * 第五格「更多」放比較少用的工具（影片轉字幕、常用句）和所有管理項目（下載內容、設定、關於）。
  * [key] 會存在設定裡（上次停留的分頁），也用在通知、捷徑、快速設定方塊的 Intent，不要改。
  */
 enum class Tab(val key: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
-    TEXT("text", "文字", Icons.Outlined.Translate, Icons.Filled.Translate),
+    TRANSLATE("translate", "翻譯", Icons.Outlined.Translate, Icons.Filled.Translate),
     CAMERA("camera", "相機", Icons.Outlined.CameraAlt, Icons.Filled.CameraAlt),
     SCREEN("screen", "螢幕", Icons.AutoMirrored.Outlined.ScreenShare, Icons.AutoMirrored.Filled.ScreenShare),
     SUBTITLES("subtitles", "字幕", Icons.Outlined.ClosedCaption, Icons.Filled.ClosedCaption),
-    CONVERSATION("conversation", "對話", Icons.Outlined.Forum, Icons.Filled.Forum);
+    MORE("more", "更多", Icons.Outlined.Widgets, Icons.Filled.Widgets);
 
     companion object {
-        /** 「video」是影片轉字幕的通知，在字幕分頁裡。舊版的「settings」「models」分頁已經不是分頁了。 */
+        /**
+         * 舊版的「text」（文字）和「conversation」（對話）合成了翻譯頁：舊的桌面捷徑、存起來的上次分頁都開到翻譯。
+         * 「video」是影片轉字幕的通知（在「更多」裡，由外殼另外把那一頁推進去）。
+         */
         fun fromKey(key: String?): Tab? = when (key) {
-            "video" -> SUBTITLES
+            "text", "conversation" -> TRANSLATE
+            "video" -> MORE
             else -> entries.firstOrNull { it.key == key }
         }
     }
 }
 
-/** 推進去的全螢幕頁面（從功能頁右上角的「設定」進來）。 */
+/** 推進去的全螢幕頁面（都從「更多」進來）。 */
 enum class Page {
     SETTINGS,
 
-    /** 模型總覽：建議組合、各功能使用的模型、模型庫。 */
+    /** 影片轉字幕：工作清單 → 逐句內容。 */
+    VIDEO,
+
+    /** 常用句。 */
+    PHRASES,
+
+    /** 下載內容：組合、各功能缺什麼、儲存空間。 */
+    DOWNLOADS,
+
+    /** 專業模式：各功能使用的模型、模型庫。 */
     MODELS,
 
     /** 模型庫的一類；[Route.arg] 是 [ModelKind] 的名稱。 */
@@ -54,8 +68,17 @@ enum class Page {
     LANGUAGE,
     SPEECH,
     APPEARANCE,
+
+    /** 記住翻過的句子。 */
+    MEMORY,
     PERFORMANCE,
+
+    /** NPU 加速：檢測與開關。 */
+    NPU,
     DIAGNOSTICS,
+
+    /** 專業模式的紀錄檔；[Route.arg] 給了是要捲到的那一行的編號。 */
+    LOG,
     ABOUT,
 }
 
@@ -72,17 +95,23 @@ data class Route(val page: Page, val arg: String = "") {
     }
 }
 
-/** 讓各頁可以跳到別的地方（例如「還沒下載模型」的提示直接帶去模型頁）。 */
+/** 讓各頁可以跳到別的地方（例如「還沒下載模型」的提示直接帶去下載內容）。 */
 class AppNav(
     val open: (Route) -> Unit = {},
     val back: () -> Unit = {},
     val openTab: (Tab) -> Unit = {},
-    /** 打開字幕分頁的「影片轉字幕」。 */
-    val openVideo: () -> Unit = {},
 ) {
     fun openSettings() = open(Route(Page.SETTINGS))
 
-    /** 模型總覽；給了 [kind] 就直接到那一類的模型庫。 */
+    /** 影片轉字幕（在「更多」裡）。 */
+    fun openVideo() = open(Route(Page.VIDEO))
+
+    fun openPhrases() = open(Route(Page.PHRASES))
+
+    /** 下載內容：換組合、補下載。 */
+    fun openDownloads() = open(Route(Page.DOWNLOADS))
+
+    /** 專業模式的模型總覽；給了 [kind] 就直接到那一類的模型庫。 */
     fun openModels(kind: ModelKind? = null) =
         if (kind == null) open(Route(Page.MODELS)) else open(Route(Page.MODEL_LIBRARY, kind.name))
 
@@ -90,6 +119,11 @@ class AppNav(
 
     /** 翻譯引擎（雲端服務與金鑰在這裡）。 */
     fun openEngine() = open(Route(Page.ENGINE))
+
+    fun openNpu() = open(Route(Page.NPU))
+
+    /** 紀錄檔；[lineId] 給了就捲到那一行（錯誤卡片的「看紀錄檔」）。 */
+    fun openLog(lineId: Long? = null) = open(Route(Page.LOG, lineId?.toString().orEmpty()))
 }
 
 val LocalAppNav = staticCompositionLocalOf { AppNav() }

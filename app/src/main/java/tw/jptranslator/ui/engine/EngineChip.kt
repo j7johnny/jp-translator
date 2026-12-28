@@ -50,6 +50,7 @@ import tw.jptranslator.ui.common.EngineInfo
 import tw.jptranslator.ui.common.EngineNotice
 import tw.jptranslator.ui.common.EngineNotices
 import tw.jptranslator.ui.common.NoticeKind
+import tw.jptranslator.ui.components.isProMode
 import tw.jptranslator.ui.nav.LocalUseCase
 import tw.jptranslator.ui.theme.extended
 
@@ -116,7 +117,7 @@ internal fun rememberEngineState(useCase: UseCase): EngineState {
 }
 
 /**
- * 引擎晶片：情境列右邊那一顆，寫這一頁現在用什麼翻（本機的模型名稱，或雲端的服務名稱）。
+ * 引擎晶片（只有專業模式有）：情境列右邊那一顆，寫這一頁現在用什麼翻（本機的模型名稱，或雲端的服務名稱）。
  * 點一下打開這個功能的引擎面板（[EngineSheet]），在那裡換翻譯來源、換模型。
  *
  * 模型載入中、剛載好、載入失敗時，晶片會換成對應的樣子；缺模型時寫「需要下載」。
@@ -128,6 +129,8 @@ fun EngineChip(
     useCase: UseCase = LocalUseCase.current ?: UseCase.CONVERSATION,
     slots: List<ModelSlot> = ModePlan.slots(useCase),
 ) {
+    // 簡易模式不用認得任何一個模型的名字：不顯示晶片（缺模型時由頁面上的準備卡說明、換組合在「下載內容」）
+    if (!isProMode()) return
     val state = rememberEngineState(useCase)
     // 處理影片時不能換模型
     val videoRunning by VideoSubtitleBus.running.collectAsState()

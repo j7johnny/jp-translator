@@ -392,7 +392,7 @@ class TranslationService(
     /** 用本機模型翻了一次：只數到夠顯示「檢測 NPU」的提醒為止（見「更多」頁）。 */
     private fun countLocal() {
         val s = settings.current
-        if (s.npuNudgeOff || s.npuCheck != tw.jptranslator.core.NpuCheckState.NONE || s.localTranslations >= NUDGE_AFTER) return
+        if (s.npuNudgeOff || s.npuCheck != tw.jptranslator.core.NpuCheckState.NONE || s.localTranslations >= tw.jptranslator.core.NPU_NUDGE_AFTER) return
         settings.update { it.copy(localTranslations = it.localTranslations + 1) }
     }
 
@@ -608,9 +608,6 @@ class TranslationService(
             val stand = ready.firstOrNull(canKeepTogether) ?: return Pick(best, standIn = false)
             return Pick(stand, standIn = true, prefetchBest = true)
         }
-
-        /** 用本機模型翻過這麼多次之後，「更多」頁才提醒可以檢測 NPU。 */
-        const val NUDGE_AFTER = 20
 
         /** 用雲端翻畫面上的多塊文字時，最多同時送幾塊。 */
         const val CLOUD_PARALLEL = 4

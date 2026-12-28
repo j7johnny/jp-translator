@@ -69,8 +69,6 @@ import tw.jptranslator.ui.camera.CameraViewModel
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.Messenger
-import tw.jptranslator.ui.conversation.ConversationScreen
-import tw.jptranslator.ui.conversation.ConversationViewModel
 import tw.jptranslator.ui.models.ModelDetailScreen
 import tw.jptranslator.ui.models.ModelLibraryScreen
 import tw.jptranslator.ui.models.ModelsScreen
@@ -91,11 +89,16 @@ import tw.jptranslator.ui.settings.LanguageSettingsScreen
 import tw.jptranslator.ui.settings.PerformanceScreen
 import tw.jptranslator.ui.settings.SettingsHome
 import tw.jptranslator.ui.settings.SpeechSettingsScreen
-import tw.jptranslator.ui.subtitles.SubtitlesPage
 import tw.jptranslator.ui.subtitles.SubtitlesScreen
+import tw.jptranslator.ui.translate.TranslateScreen
+import tw.jptranslator.ui.translate.PhrasesScreen
+import tw.jptranslator.ui.more.MoreScreen
+import tw.jptranslator.ui.models.DownloadsScreen
+import tw.jptranslator.ui.settings.MemorySettingsScreen
+import tw.jptranslator.ui.settings.NpuScreen
+import tw.jptranslator.ui.settings.LogScreen
+import tw.jptranslator.ui.subtitles.VideoSubtitleScreen
 import tw.jptranslator.ui.subtitles.VideoBusyScreen
-import tw.jptranslator.ui.text.TextScreen
-import tw.jptranslator.ui.text.TextViewModel
 
 private val RouteStackSaver = listSaver<SnapshotStateList<Route>, String>(
     save = { it.map(Route::encode) },
@@ -106,7 +109,8 @@ private val RouteStackSaver = listSaver<SnapshotStateList<Route>, String>(
 private data class Shown(val depth: Int, val route: Route?)
 
 /**
- * App 的外殼：第一次使用的導引 → 底部導覽的五個功能頁；設定、模型是推進去的全螢幕頁面。
+ * App 的外殼：第一次使用的導引 → 底部導覽的五格（翻譯、相機、螢幕、字幕、更多）；
+ * 「更多」裡的工具和管理項目（影片轉字幕、下載內容、設定…）是推進去的全螢幕頁面。
  */
 @Composable
 internal fun AppRoot(
@@ -120,12 +124,12 @@ internal fun AppRoot(
     // 打開 App 時回到上次用的分頁；如果是被指定分頁叫起來的（通知、捷徑、方塊），一開始就停在那一頁，
     // 不要先閃一下別的分頁（相機頁一出現就會要相機權限）
     var tab by rememberSaveable {
-        mutableStateOf(Tab.fromKey(requestedTab.value) ?: Tab.fromKey(g.settings.current.lastTab) ?: Tab.TEXT)
+        mutableStateOf(Tab.fromKey(requestedTab.value) ?: Tab.fromKey(g.settings.current.lastTab) ?: Tab.TRANSLATE)
     }
-    var subtitlesPage by rememberSaveable {
-        mutableStateOf(if (requestedTab.value == "video") SubtitlesPage.VIDEO else SubtitlesPage.LIVE)
+    val stack = rememberSaveable(saver = RouteStackSaver) {
+        // 影片轉字幕的通知：一開始就停在「更多」裡的那一頁
+        if (requestedTab.value == "video") mutableStateListOf(Route(Page.VIDEO)) else mutableStateListOf()
     }
-    val stack = rememberSaveable(saver = RouteStackSaver) { mutableStateListOf() }
     val requested by requestedTab.collectAsState()
     val start by requestedStart.collectAsState()
     val incomingText by incoming.collectAsState()
@@ -140,13 +144,12 @@ internal fun AppRoot(
             stack.clear()
             when (key) {
                 // 模型下載的通知
-                "models" -> stack.add(Route(Page.MODELS))
+                "models" -> stack.add(Route(Page.DOWNLOADS))
                 "settings" -> stack.add(Route(Page.SETTINGS))
-                // 影片轉字幕的通知：打開字幕分頁的那個子頁
-                "video" -> subtitlesPage = SubtitlesPage.VIDEO
-                Tab.SUBTITLES.key -> subtitlesPage = SubtitlesPage.LIVE
+                // 影片轉字幕的通知：「更多」裡的那一頁
+                "video" -> stack.add(Route(Page.VIDEO))
             }
-            Tab.fromKey(key)?.let { go(it) }
+            (Tab.fromKey(key) ?: Tab.MORE.takeIf { key == "models" || key == "settings" })?.let { go(it) }
             requestedTab.value = null
         }
     }
@@ -187,7 +190,6 @@ internal fun AppRoot(
             open = { route -> if (stack.lastOrNull() != route) stack.add(route) },
             back = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) },
             openTab = { stack.clear(); go(it) },
-            openVideo = { stack.clear(); subtitlesPage = SubtitlesPage.VIDEO; go(Tab.SUBTITLES) },
         )
     }
 
@@ -203,8 +205,6 @@ internal fun AppRoot(
     }
 
     // ViewModel 放在 Activity 層級，切換分頁時各頁的狀態不會不見
-    val textVm: TextViewModel = viewModel()
-    val conversationVm: ConversationViewModel = viewModel()
     val cameraVm: CameraViewModel = viewModel()
 
     val screenRunning by ScreenTranslateBus.running.collectAsState()
@@ -217,11 +217,12 @@ internal fun AppRoot(
         if (videoRunning && start != null) requestedStart.value = null
     }
 
-    fun useCaseOf(t: Tab): UseCase = when (t) {
-        Tab.TEXT, Tab.CONVERSATION -> UseCase.CONVERSATION
+    fun useCaseOf(t: Tab): UseCase? = when (t) {
+        Tab.TRANSLATE -> UseCase.CONVERSATION
         Tab.CAMERA -> UseCase.CAMERA
         Tab.SCREEN -> UseCase.SCREEN
-        Tab.SUBTITLES -> if (subtitlesPage == SubtitlesPage.VIDEO) UseCase.VIDEO_SUBTITLE else UseCase.LIVE_SUBTITLE
+        Tab.SUBTITLES -> UseCase.LIVE_SUBTITLE
+        Tab.MORE -> null
     }
 
     // 每一頁是哪一種功能：換頁時就在背景把那種功能的模型載好。
@@ -230,7 +231,7 @@ internal fun AppRoot(
     val inSettings = stack.isNotEmpty()
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(useCase, inSettings, lifecycleOwner) {
-        if (inSettings) return@LaunchedEffect
+        if (inSettings || useCase == null) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { g.prepare(useCase) }
     }
 
@@ -259,7 +260,8 @@ internal fun AppRoot(
                         bottomBar = {
                             NavigationBar {
                                 Tab.entries.forEach { t ->
-                                    val running = (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && (subtitlesRunning || videoRunning))
+                                    // 影片轉字幕在「更多」裡：處理中時那一格有紅點
+                                    val running = (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && subtitlesRunning) || (t == Tab.MORE && videoRunning)
                                     NavigationBarItem(
                                         selected = t == tab,
                                         onClick = { go(t) },
@@ -283,10 +285,10 @@ internal fun AppRoot(
                             CompositionLocalProvider(LocalUseCase provides useCaseOf(current)) {
                                 holder.SaveableStateProvider("tab-${current.key}") {
                                     when {
-                                        // 字幕分頁自己處理（影片轉字幕那一頁要能用）
-                                        videoRunning && current != Tab.SUBTITLES -> VideoBusyScreen(current.label)
+                                        // 字幕分頁自己處理；「更多」照常能用（影片轉字幕在裡面）
+                                        videoRunning && current != Tab.SUBTITLES && current != Tab.MORE -> VideoBusyScreen(current.label)
                                         else -> when (current) {
-                                            Tab.TEXT -> TextScreen(textVm, incomingText) { incoming.value = null }
+                                            Tab.TRANSLATE -> TranslateScreen(incomingText) { incoming.value = null }
                                             Tab.CAMERA -> CameraScreen(cameraVm)
                                             Tab.SCREEN -> ScreenTranslateScreen(
                                                 cameraVm,
@@ -296,10 +298,8 @@ internal fun AppRoot(
                                             Tab.SUBTITLES -> SubtitlesScreen(
                                                 autoStart = start == Tab.SUBTITLES.key,
                                                 onAutoStartConsumed = { requestedStart.value = null },
-                                                page = subtitlesPage,
-                                                onPage = { subtitlesPage = it },
                                             )
-                                            Tab.CONVERSATION -> ConversationScreen(conversationVm)
+                                            Tab.MORE -> MoreScreen()
                                         }
                                     }
                                 }
@@ -327,12 +327,12 @@ internal fun AppRoot(
     }
 }
 
-/** 推進去的頁面。處理影片時，會影響影片的那些頁面（模型、引擎、效能、診斷）先鎖起來。 */
+/** 推進去的頁面。處理影片時，會影響影片的那些頁面（下載內容、模型、引擎、效能、NPU、診斷）先鎖起來。 */
 @Composable
 private fun RoutePage(route: Route, videoRunning: Boolean) {
     val nav = LocalAppNav.current
     val locked = videoRunning && route.page in setOf(
-        Page.MODELS, Page.MODEL_LIBRARY, Page.MODEL_DETAIL, Page.ENGINE, Page.PERFORMANCE, Page.DIAGNOSTICS,
+        Page.DOWNLOADS, Page.MODELS, Page.MODEL_LIBRARY, Page.MODEL_DETAIL, Page.ENGINE, Page.PERFORMANCE, Page.NPU, Page.DIAGNOSTICS,
     )
     if (locked) {
         VideoBusyScreen("這一頁", onBack = nav.back)
@@ -340,6 +340,12 @@ private fun RoutePage(route: Route, videoRunning: Boolean) {
     }
     when (route.page) {
         Page.SETTINGS -> SettingsHome()
+        Page.VIDEO -> VideoSubtitleScreen()
+        Page.PHRASES -> PhrasesScreen()
+        Page.DOWNLOADS -> DownloadsScreen()
+        Page.MEMORY -> MemorySettingsScreen()
+        Page.NPU -> NpuScreen()
+        Page.LOG -> LogScreen(route.arg.toLongOrNull())
         Page.MODELS -> ModelsScreen()
         Page.MODEL_LIBRARY -> ModelLibraryScreen(ModelKind.entries.firstOrNull { it.name == route.arg } ?: ModelKind.LLM)
         Page.MODEL_DETAIL -> ModelDetailScreen(route.arg)
