@@ -1,4 +1,4 @@
-# 建置旅日翻譯 Android App（ROG Phone 9 用）
+# 建置離線蒟蒻 Android App
 # - 每次推送：跑單元測試、建置 APK，可在 Actions 頁面下載
 # - 推到 main（或手動執行）且 app/build.gradle.kts 的 versionName 還沒發佈過：
 #   建立 v<versionName> 標籤與 Release，附上簽好的 APK
@@ -146,7 +146,7 @@ jobs:
           if [ -f ".github/release-notes/$TAG.md" ]; then
             cp ".github/release-notes/$TAG.md" "$notes"
           else
-            echo "旅日翻譯 $TAG" > "$notes"
+            echo "離線蒟蒻 $TAG" > "$notes"
           fi
           printf '\nAPK SHA-256：`%s`\n' "$(sha256sum "$APK" | cut -d' ' -f1)" >> "$notes"
           # 版本名稱有「-」（例如 1.8.0-beta1）的是測試版：標成預先發行版，不會變成「最新版本」
