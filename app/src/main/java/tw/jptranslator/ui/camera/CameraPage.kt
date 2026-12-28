@@ -58,6 +58,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -204,6 +206,7 @@ internal fun CameraPage(
 
     var listOpen by rememberSaveable { mutableStateOf(false) }
     var cloudHelp by rememberSaveable { mutableStateOf(false) }
+    var help by rememberSaveable { mutableStateOf(false) }
     var big by remember { mutableStateOf<Sentence?>(null) }
 
     fun copy(text: String, what: String) {
@@ -257,6 +260,7 @@ internal fun CameraPage(
                 actions.onHoldMode(hold)
                 messenger.show(if (hold) "改成按住才翻：按住快門才辨識和翻譯，比較省電" else "改成即時翻譯：鏡頭對著字就會翻")
             },
+            onHelp = { help = true },
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
@@ -300,6 +304,11 @@ internal fun CameraPage(
             )
         }
     }
+    if (help) {
+        ModalBottomSheet(onDismissRequest = { help = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            CameraHelpContent()
+        }
+    }
     if (cloudHelp) {
         ModalBottomSheet(onDismissRequest = { cloudHelp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             CloudKeyHelpContent(
@@ -316,7 +325,7 @@ internal fun CameraPage(
 
 /**
  * 浮在影像上方的那一區：第一列左邊語言、右邊狀態；第二列左邊是專業模式的引擎晶片和除錯資訊（都是小號的，盡量不擋畫面）、
- * 再來是暫時的訊息，右邊是手電筒和「即時／按住才翻」；最下面是缺模型時的浮動提示。都是浮動的，沒有佔滿一整條。
+ * 再來是暫時的訊息，右邊是手電筒、「即時／按住才翻」和使用說明；最下面是缺模型時的浮動提示。都是浮動的，沒有佔滿一整條。
  * 訊息放在左上角而不是最下面：下面是快門那一排，蓋住了就不能操作。
  */
 @Composable
@@ -332,6 +341,7 @@ private fun CameraTop(
     onSource: (Lang) -> Unit,
     onTorch: (Boolean) -> Unit,
     onHoldMode: (Boolean) -> Unit,
+    onHelp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val (kind, label) = cameraStatus(ui.progress(), holdMode)
@@ -372,6 +382,13 @@ private fun CameraTop(
                         icon = if (holdMode) Icons.Outlined.TouchApp else Icons.Outlined.Autorenew,
                         description = if (holdMode) "現在是按住才翻。點一下改成即時翻譯" else "現在是即時翻譯。點一下改成按住才翻",
                     )
+                }
+                // 一直都在最下面：定格時上面兩顆收起來，它還在
+                FilledIconButton(
+                    onClick = onHelp,
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = OnImage.scrim, contentColor = OnImage.content),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.HelpOutline, "使用說明")
                 }
             }
         }

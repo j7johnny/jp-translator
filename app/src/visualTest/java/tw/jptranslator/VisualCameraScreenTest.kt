@@ -38,6 +38,7 @@ import tw.jptranslator.ui.camera.CameraNote
 import tw.jptranslator.ui.camera.CameraPage
 import tw.jptranslator.ui.camera.CameraUi
 import tw.jptranslator.ui.camera.CameraViewModel
+import tw.jptranslator.ui.camera.CameraHelpContent
 import tw.jptranslator.ui.camera.CloudKeyHelpContent
 import tw.jptranslator.ui.camera.CloudPhoto
 import tw.jptranslator.ui.components.SubPage
@@ -249,6 +250,12 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
     }
 
     /** 沒設定雲端金鑰時按了「雲端精翻」：說明為什麼不能用。 */
+    @Test
+    fun cameraHelp() = sheet("S3-camera-help") { CameraHelpContent() }
+
+    @Test
+    fun cameraHelpOpen() = sheet("S3-camera-help-open") { CameraHelpContent(expanded = setOf(0, 1)) }
+
     @Test
     fun cameraCloudHelp() = sheet("S3-camera-cloud-help") { CloudKeyHelpContent(onDismiss = {}, onSettings = {}) }
 
