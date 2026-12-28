@@ -1,11 +1,11 @@
 package tw.jptranslator.ui.camera
 
 import android.app.Application
-import tw.jptranslator.core.MemoryMode
-import tw.jptranslator.core.AppLog
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Rect
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,21 +19,30 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
+import tw.jptranslator.R
+import tw.jptranslator.core.AppLog
 import tw.jptranslator.core.Heat
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.MemoryMode
 import tw.jptranslator.engine.cloud.SignPhoto
 import tw.jptranslator.engine.cloud.SignResult
 import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.engine.ocr.OcrBlock
 import tw.jptranslator.engine.translate.BlockTranslator
+import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.engine.translate.TranslationInfo
 import tw.jptranslator.engine.vision.Box
+import tw.jptranslator.engine.vision.InkSampler
 import tw.jptranslator.engine.vision.LiveTextTracker
 import tw.jptranslator.engine.vision.ScreenText
-import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.engine.vision.TextInk
+import tw.jptranslator.models.UseCase
+import tw.jptranslator.service.OverlayItem
+import tw.jptranslator.service.OverlayRenderer
 import tw.jptranslator.service.ScreenTranslateBus
 import java.io.ByteArrayOutputStream
 
@@ -42,6 +51,8 @@ data class CloudPhoto(
     /** 送給雲端的影像大小（結果的座標以此為準） */
     val width: Int,
     val height: Int,
+    /** 每一項原文在照片上的樣子（和 [SignResult.items] 一一對應），疊圖用；沒取到的是 null。 */
+    val inks: List<TextInk?> = emptyList(),
 )
 
 data class CameraUi(
@@ -52,14 +63,79 @@ data class CameraUi(
     val holding: Boolean = false,
     /** 即時模式：畫面上追蹤中的每一塊字（位置會跟著畫面更新）。 */
     val liveItems: List<LiveTextTracker.Item> = emptyList(),
+    /** 即時模式：每一塊字原本的樣子（底色、字色、大小、直排、霧），和 [liveItems] 一一對應。 */
+    val liveInks: List<TextInk?> = emptyList(),
     val frozenBlocks: List<OcrBlock> = emptyList(),
+    /** 照片上每一塊字原本的樣子，和 [frozenBlocks] 一一對應（用 [photoInks] 取）。 */
+    val frozenInks: List<TextInk?> = emptyList(),
     val translations: Map<String, String> = emptyMap(),
     val analyzing: Boolean = false,
     val cloud: CloudPhoto? = null,
     val cloudBusy: Boolean = false,
     val cloudProgress: Int = 0,
     val message: String? = null,
+    /** 正在把這張照片和譯文存成圖片。 */
+    val saving: Boolean = false,
+    /** 剛存好的那張圖（畫面拿去顯示「已存到相簿」和「查看」，顯示後呼叫 consumeSaved）。 */
+    val savedPhoto: Uri? = null,
 )
+
+/**
+ * 雲端精翻的方向：送給雲端的提示目前固定是這個語言翻成另一個（見 engine/cloud 的 SignPhoto），不跟這一頁選的方向走。
+ * 清單的字形、放大後朗讀用的語言要照這個，不然會用錯語言的語音去念。
+ */
+internal val CLOUD_PHOTO_FROM = Lang.JA
+
+/**
+ * 現在畫面上要疊的譯文（影像座標）。即時、定格、雲端精翻過都從這裡拿，
+ * 畫面上畫的和「存成圖片」存的是同一份，存出來的才會和看到的一樣。
+ */
+internal fun CameraUi.overlayBlocks(): List<OverlayBlock> {
+    val photo = frozen ?: return liveOverlayBlocks(liveItems, liveInks, translations)
+    val cloud = cloud
+    if (cloud == null) {
+        return frozenBlocks.mapIndexedNotNull { i, b -> overlayBlock(b.box.toBox(), b.text, translations[b.text], frozenInks.getOrNull(i)) }
+    }
+    val sx = photo.width.toFloat() / cloud.width
+    val sy = photo.height.toFloat() / cloud.height
+    return cloud.result.items.mapIndexed { i, it ->
+        OverlayBlock(cloudBox(it.x1, it.y1, it.x2, it.y2, sx, sy), it.translation, it.original, cloud.inks.getOrNull(i), number = i + 1)
+    }
+}
+
+/** 「譯文 N 句」的 N：定格是照片上要翻的有幾塊，即時是畫面上已經有譯文的有幾塊。 */
+internal fun CameraUi.sentenceCount(): Int {
+    val cloud = cloud
+    return when {
+        cloud != null -> cloud.result.items.size
+        frozen != null -> frozenBlocks.count { it.translatable }
+        else -> liveItems.count { it.translation(translations) != null }
+    }
+}
+
+/** 狀態晶片要看的數字。 */
+internal fun CameraUi.progress(): CameraProgress {
+    if (frozen != null) {
+        val total = frozenBlocks.count { it.translatable }
+        // 雲端精翻過：畫面上是雲端的結果，本機有沒有翻完不重要了
+        val done = if (cloud != null) total else frozenBlocks.count { it.translatable && it.text in translations }
+        return CameraProgress(frozen = true, holding = holding, analyzing = analyzing, cloudBusy = cloudBusy, cloudFound = cloudProgress, total = total, done = done)
+    }
+    val done = liveItems.count { it.translation(translations) != null }
+    return CameraProgress(
+        analyzing = analyzing,
+        total = liveItems.count { it.stable || it.translation(translations) != null },
+        done = done,
+        seen = liveItems.isNotEmpty(),
+    )
+}
+
+/** 照片上每一塊字原本的樣子（疊圖要照它畫）。要看整塊的像素，在背景執行緒呼叫。 */
+internal fun photoInks(photo: Bitmap, blocks: List<OcrBlock>): List<TextInk?> = blocks.map { InkSampler.sample(photo, it) }
+
+internal fun OverlayBlock.toItem() = OverlayItem(Rect(box.left, box.top, box.right, box.bottom), label, ink)
+
+private fun Rect.toBox() = Box(left, top, right, bottom)
 
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val g = App.graph
@@ -71,18 +147,50 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<CameraUi> = _ui.asStateFlow()
 
     /** 畫面上的文字排隊翻譯（幾塊一起翻）。 */
-    private val blocks = BlockTranslator(
+    private val blocks: BlockTranslator = BlockTranslator(
         viewModelScope,
         source = _ui.value.source,
         parallel = { g.translator.blockParallel(UseCase.CAMERA, ScreenTranslateBus.source.value) },
         onError = { msg -> _ui.update { it.copy(message = msg) } },
         forget = { g.settings.current.memoryMode == MemoryMode.OFF },
     ) { text, from ->
-        g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCase = UseCase.CAMERA, useCache = true).text
+        val t = g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCase = UseCase.CAMERA, useCache = true)
+        // 專業模式的除錯資訊：這一句是誰翻的、在哪裡算、花多久、新翻還是拿紀錄
+        noteInfo(text, t.info)
+        t.text
     }
+
     /** 即時模式：把前後幾張畫面辨識到的字對起來（辨識結果稍微不同也當成同一塊）。 */
     private val tracker = LiveTextTracker()
     @Volatile private var liveBusy = false
+
+    /** 上一格即時畫面每一塊字的樣子：這一格沒看到的那幾塊沿用它（見 [carryInks]）。一次只有一格在辨識，所以只有一條執行緒會碰。 */
+    @Volatile private var lastLive: List<Pair<LiveTextTracker.Item, TextInk?>> = emptyList()
+
+    /** 即時辨識上一次失敗的原因：同樣的錯不要每一格都記一行。 */
+    private var lastLiveError: String? = null
+
+    private val _debug = MutableStateFlow(CameraDebug())
+
+    /** 專業模式顯示的除錯資訊（S14）。和 [ui] 分開：它變了不用重畫譯文。 */
+    internal val debug: StateFlow<CameraDebug> = _debug.asStateFlow()
+
+    /** 「這一次使用」什麼時候開始、結束（S13）：畫面把分頁、前景背景的事件丟給它。 */
+    internal val session = CameraSession(onEnter = ::enter, onLeave = ::leave)
+
+    private fun noteInfo(text: String, info: TranslationInfo?) {
+        if (info == null) return
+        blocks.note(text, info)
+        _debug.update { it.copy(translator = info.where) }
+    }
+
+    /** [original] 這一塊譯文自己的除錯資訊（點開放大時顯示在下面）；沒有就是 null。 */
+    internal fun sentenceInfo(original: String): String? = blocks.info(original)?.line()
+
+    /** 畫面量到的疊圖時間：把 [count] 塊譯文排好、畫上去花了 [ms] 毫秒。 */
+    internal fun reportOverlay(ms: Float, count: Int) {
+        _debug.update { it.copy(overlayMs = ms, overlayCount = count) }
+    }
 
     /** 上次因為手機變熱提醒的時間和程度（不要忽冷忽熱就一直跳）。 */
     private var heatNoticeAt = 0L
@@ -101,7 +209,23 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // PP-OCR 出了問題、改用內建的：在畫面上說一聲（不然只有設定頁看得到）
         viewModelScope.launch {
             g.ocr.paddleError.collect { reason ->
-                if (reason != null) _ui.update { it.copy(message = "PP-OCR 這次不能用，改用內建的 ML Kit（$reason）。可以到「設定 → 模型」再試一次") }
+                if (reason == null) return@collect
+                AppLog.w("相機", "文字辨識模型這次不能用，改用內建的", reason)
+                // 簡易模式不出現模型名稱；專業模式才寫是哪一個、去哪裡再試
+                val text = if (g.settings.current.proMode) {
+                    "PP-OCR 這次不能用，改用內建的 ML Kit（$reason）。可以到模型庫再試一次"
+                } else {
+                    "文字辨識模型這次不能用，先改用內建的（$reason）。直排的字可能比較不準"
+                }
+                _ui.update { it.copy(message = text) }
+            }
+        }
+        // 每翻完一輪：更新除錯資訊，紀錄檔記一行（時間和句數，不含文字）。不是每一格畫面都記
+        viewModelScope.launch {
+            blocks.lastRound.collect { round ->
+                if (round == null) return@collect
+                val d = _debug.updateAndGet { it.copy(round = round, counts = g.memory.counts(UseCase.CAMERA)) }
+                AppLog.i("相機", d.logLine())
             }
         }
         // 手機變熱：即時翻譯放慢（看 liveIntervalMs）、很熱就先暫停（看 wantsLiveFrame），並提醒一次
@@ -120,6 +244,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun consumeMessage() = _ui.update { it.copy(message = null) }
 
+    fun consumeSaved() = _ui.update { it.copy(savedPhoto = null) }
+
     /** 相機的「這一次使用」正在進行（見 [enter]、[leave]）。 */
     private var inSession = false
 
@@ -128,12 +254,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (inSession) return
         inSession = true
         g.memory.begin(UseCase.CAMERA)
+        _debug.update { it.copy(counts = g.memory.counts(UseCase.CAMERA)) }
         AppLog.i("相機", "進入・${_ui.value.source.label} → ${_ui.value.source.other.label}・紀錄：${g.settings.current.memoryMode.label}")
     }
 
     /**
      * 離開相機分頁（切到別的分頁、App 退到背景）：這一次使用結束，記憶體裡的紀錄清空。
-     * 從相簿選照片、系統的權限視窗不算離開（由畫面判斷，不會叫到這裡）。
+     * 從相簿選照片、系統的權限視窗不算離開（由 [session] 判斷，不會叫到這裡）。
      */
     fun leave() {
         if (!inSession) return
@@ -144,8 +271,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (g.settings.current.memoryMode != MemoryMode.KEEP && _ui.value.frozen == null) {
             blocks.forgetAll()
             tracker.reset()
-            _ui.update { it.copy(translations = emptyMap(), liveItems = emptyList()) }
+            lastLive = emptyList()
+            _ui.update { it.copy(translations = emptyMap(), liveItems = emptyList(), liveInks = emptyList()) }
         }
+        _debug.update { it.copy(counts = c) }
         AppLog.i("相機", "離開・${c.label()}")
     }
 
@@ -160,7 +289,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // 螢幕翻譯（另一個服務）也跟著換方向
         ScreenTranslateBus.source.value = lang
         tracker.reset()
-        _ui.update { it.copy(source = lang, translations = emptyMap(), liveItems = emptyList(), cloud = null) }
+        lastLive = emptyList()
+        _ui.update { it.copy(source = lang, translations = emptyMap(), liveItems = emptyList(), liveInks = emptyList(), cloud = null) }
         _ui.value.frozen?.let { analyzeFrozen(it) }
     }
 
@@ -173,8 +303,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.holding) unfreeze()
         // 換模式：把即時模式貼在畫面上的譯文清掉
         tracker.reset()
+        lastLive = emptyList()
         if (_ui.value.frozen == null) blocks.want(emptyList())
-        _ui.update { it.copy(liveItems = emptyList()) }
+        _ui.update { it.copy(liveItems = emptyList(), liveInks = emptyList()) }
     }
 
     /**
@@ -193,7 +324,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** 手機的溫度狀態變了：即時翻譯時提醒一次（設定可以關掉）。 */
     private fun onHeat(h: Heat) {
         if (h == Heat.NORMAL || !g.settings.current.heatReminder || g.settings.current.holdToTranslate) return
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
         // 同一級的提醒隔一陣子才再跳；變得更熱就馬上說
         if (h <= heatNoticeLevel && now - heatNoticeAt < HEAT_NOTICE_GAP_MS) return
         heatNoticeLevel = h
@@ -216,18 +347,31 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val found = g.ocr.recognize(frame, _ui.value.source, UseCase.CAMERA, g.settings.current.mergeVertical)
+                val timing = g.ocr.lastTiming.value
                 if (_ui.value.frozen != null || g.settings.current.holdToTranslate) return@launch
                 // 連續兩張都看到（位置差不多、文字大部分相同）才翻譯，避免鏡頭晃動時一直翻到辨識錯的字
-                tracker.update(
-                    found.filter { it.translatable }
-                        .map { ScreenText(Box(it.box.left, it.box.top, it.box.right, it.box.bottom), it.text) },
-                )
+                val wanted = found.filter { it.translatable }
+                tracker.update(wanted.map { ScreenText(it.box.toBox(), it.text) })
                 blocks.want(tracker.wanted(blocks.translations.value, blocks.failedTexts))
                 val items = tracker.items()
-                _ui.update { it.copy(liveItems = items) }
+                // 原文的樣子從辨識用的這一格畫面取（每一輪辨識取一次，不是每畫一格都取）：只取已經確認、會畫出來的那幾塊
+                val byBox = wanted.associateBy { it.box.toBox() }
+                val inks = carryInks(items, lastLive) { item ->
+                    if (item.stable) byBox[item.box]?.let { InkSampler.sample(frame, it) } else null
+                }
+                lastLive = items.zip(inks)
+                _ui.update { if (it.frozen != null) it else it.copy(liveItems = items, liveInks = inks) }
+                _debug.update { it.copy(ocr = timing) }
+                lastLiveError = null
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                // 下一格會再試；同樣的錯只記一次
+                val why = e.message ?: e.javaClass.simpleName
+                if (why != lastLiveError) {
+                    lastLiveError = why
+                    AppLog.e("相機", "即時辨識失敗：$why", e, where = "階段：辨識（即時）\n畫面：${frame.width}×${frame.height}")
+                }
             } finally {
                 frame.recycle()
                 liveBusy = false
@@ -240,7 +384,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // 舊照片不手動 recycle：辨識或雲端精翻可能還在用它，交給 GC 回收
         cloudJob?.cancel()
         _ui.update {
-            it.copy(frozen = bitmap, holding = false, frozenBlocks = emptyList(), liveItems = emptyList(), cloud = null)
+            it.copy(frozen = bitmap, holding = false, frozenBlocks = emptyList(), frozenInks = emptyList(), liveItems = emptyList(), liveInks = emptyList(), cloud = null)
         }
         analyzeFrozen(bitmap)
     }
@@ -250,7 +394,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (bitmap == null || _ui.value.frozen != null) return
         cloudJob?.cancel()
         _ui.update {
-            it.copy(frozen = bitmap, holding = true, frozenBlocks = emptyList(), liveItems = emptyList(), cloud = null)
+            it.copy(frozen = bitmap, holding = true, frozenBlocks = emptyList(), frozenInks = emptyList(), liveItems = emptyList(), liveInks = emptyList(), cloud = null)
         }
         analyzeFrozen(bitmap)
     }
@@ -266,13 +410,19 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         analyzeJob = viewModelScope.launch(Dispatchers.Default) {
             try {
                 val found = g.ocr.recognize(bitmap, _ui.value.source, UseCase.CAMERA, g.settings.current.mergeVertical, thorough = true)
+                val timing = g.ocr.lastTiming.value
                 // 由上而下、由左而右排好，清單比較好讀
                 val sorted = found.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
+                // 定格用完整的這張照片取原文的樣子（底色、字色、霧），譯文照它疊上去
+                val inks = photoInks(bitmap, sorted)
+                _debug.update { it.copy(ocr = timing) }
+                AppLog.i("相機", "定格・${bitmap.width}×${bitmap.height}・辨識到 ${sorted.size} 塊（要翻 ${sorted.count { it.translatable }} 塊）" + (timing?.let { "・${TranslationInfo.seconds(it.totalMs)}・${it.engine}" } ?: ""))
                 _ui.update {
                     // 已經放開按鈕（或換了照片）：這次的結果不要了
                     if (it.frozen !== bitmap) return@update it
                     it.copy(
                         frozenBlocks = sorted,
+                        frozenInks = inks,
                         analyzing = false,
                         // 按住翻譯時直接在畫面上提示，不跳訊息
                         message = if (sorted.isEmpty() && !it.holding) "沒有找到文字，可以靠近一點再拍，或用「雲端精翻」" else null,
@@ -283,7 +433,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(analyzing = false) }
                 throw e
             } catch (e: Throwable) {
-                _ui.update { it.copy(analyzing = false, message = "文字辨識失敗：${e.message}") }
+                val msg = "文字辨識失敗：${e.message ?: "原因不明"}。可以再拍一次試試"
+                AppLog.e("相機", "定格辨識失敗", e, user = msg, where = "階段：辨識（定格）\n照片：${bitmap.width}×${bitmap.height}")
+                _ui.update { it.copy(analyzing = false, message = msg) }
             }
         }
     }
@@ -314,10 +466,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         cloudJob?.cancel()
         analyzeJob?.cancel()
         _ui.update {
-            it.copy(frozen = null, holding = false, frozenBlocks = emptyList(), analyzing = false, cloud = null, cloudBusy = false)
+            it.copy(frozen = null, holding = false, frozenBlocks = emptyList(), frozenInks = emptyList(), analyzing = false, cloud = null, cloudBusy = false)
         }
         blocks.want(emptyList())
         tracker.reset()
+        lastLive = emptyList()
     }
 
     /** 把照片送給雲端 AI：一次完成辨識、翻譯與補充說明（菜單、告示特別好用）。 */
@@ -325,15 +478,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val bitmap = _ui.value.frozen ?: return
         val s = g.settings.current
         if (!s.cloudReady) {
-            _ui.update { it.copy(message = "請先到「設定 → 翻譯引擎」設定雲端服務，才能使用雲端精翻") }
+            _ui.update { it.copy(message = "雲端精翻需要你自己的 API 金鑰，還沒有設定") }
             return
         }
         val cfg = s.cloudConfig()
         cloudJob?.cancel()
         _ui.update { it.copy(cloudBusy = true, cloudProgress = 0) }
         cloudJob = viewModelScope.launch {
+            // 送出去的大小（只是算數字）；失敗時紀錄檔也要寫，所以放在 try 外面
+            val (w, h) = SignPhoto.targetSize(bitmap.width, bitmap.height)
             try {
-                val (w, h) = SignPhoto.targetSize(bitmap.width, bitmap.height)
                 val b64 = withContext(Dispatchers.Default) {
                     val scaled = if (w != bitmap.width || h != bitmap.height) Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
                     val out = ByteArrayOutputStream()
@@ -353,17 +507,67 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     result
                 }
-                _ui.update { it.copy(cloud = CloudPhoto(tw, w, h), cloudBusy = false) }
+                // 雲端回來的是每一項的框：到照片上那個位置取原文的樣子，譯文才能照同一套畫法疊上去
+                val inks = withContext(Dispatchers.Default) {
+                    val sx = bitmap.width.toFloat() / w
+                    val sy = bitmap.height.toFloat() / h
+                    tw.items.map { item ->
+                        val b = cloudBox(item.x1, item.y1, item.x2, item.y2, sx, sy)
+                        InkSampler.sample(bitmap, OcrBlock(item.original, Rect(b.left, b.top, b.right, b.bottom), emptyList(), true))
+                    }
+                }
+                AppLog.i("相機", "雲端精翻完成・${tw.items.size} 句・${s.cloudProvider.shortName}")
+                _ui.update { if (it.frozen === bitmap) it.copy(cloud = CloudPhoto(tw, w, h, inks), cloudBusy = false) else it.copy(cloudBusy = false) }
             } catch (e: CancellationException) {
                 _ui.update { it.copy(cloudBusy = false) }
                 throw e
             } catch (e: Throwable) {
-                _ui.update { it.copy(cloudBusy = false, message = e.message ?: "雲端翻譯失敗") }
+                val msg = e.message ?: "雲端翻譯失敗"
+                AppLog.e("相機", "雲端精翻失敗", e, user = msg, where = "階段：雲端精翻\n服務：${s.cloudProvider.shortName}\n照片：${w}×$h")
+                _ui.update { it.copy(cloudBusy = false, message = msg) }
             }
         }
     }
 
     fun retryFailed() = blocks.retryFailed()
+
+    /**
+     * 存成圖片：把定格的這張照片和畫面上疊好的譯文合成一張，存到相簿的「Pictures／App 名稱」（不需要權限）。
+     * 存的就是看到的那一張——同一組譯文、同一套畫法、同一個 [dp]（一個 dp 等於照片上幾個像素，由畫面照顯示的倍率算）；
+     * 雲端精翻過就是精翻後的。原圖不另外存。合成和寫檔都在背景做。
+     */
+    fun savePhoto(dp: Float) {
+        val now = _ui.value
+        val photo = now.frozen ?: return
+        if (now.saving || now.holding) return
+        val items = now.overlayBlocks().map { it.toItem() }
+        val app = getApplication<Application>()
+        val album = app.getString(R.string.app_name)
+        _ui.update { it.copy(saving = true) }
+        viewModelScope.launch {
+            try {
+                val t0 = SystemClock.elapsedRealtime()
+                val uri = withContext(Dispatchers.Default) {
+                    val image = OverlayRenderer.flatten(photo, items, dp)
+                    try {
+                        withContext(Dispatchers.IO) { PhotoSaver.save(app, image, savedPhotoName(album, System.currentTimeMillis()), album) }
+                    } finally {
+                        image.recycle()
+                    }
+                }
+                AppLog.i("相機", "存成圖片・${photo.width}×${photo.height}・${items.size} 塊譯文・${TranslationInfo.seconds(SystemClock.elapsedRealtime() - t0)}")
+                _ui.update { it.copy(saving = false, savedPhoto = uri) }
+            } catch (e: CancellationException) {
+                _ui.update { it.copy(saving = false) }
+                throw e
+            } catch (e: Throwable) {
+                // OutOfMemoryError 也接：照片很大時複製一份可能放不下，不能讓 App 整個關掉
+                val msg = "沒辦法存成圖片：${e.message ?: "原因不明"}。可以再按一次試試"
+                AppLog.e("相機", "存成圖片失敗", e, user = msg, where = "階段：存成圖片\n照片：${photo.width}×${photo.height}・${items.size} 塊譯文")
+                _ui.update { it.copy(saving = false, message = msg) }
+            }
+        }
+    }
 
     private companion object {
         /** 手機有點熱時，即時翻譯取畫面的間隔拉長幾倍、最少隔多久；同一級的提醒隔多久才再跳。 */

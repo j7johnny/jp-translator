@@ -20,6 +20,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import tw.jptranslator.core.AppLog
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -143,29 +144,41 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
             (f.size - done).coerceAtLeast(0)
         }
         if (needed + 200L * 1024 * 1024 > freeBytes()) {
-            setState(spec.id, InstallState.Failed("儲存空間不足：還需要 ${formatBytes(needed)}"))
+            val message = "儲存空間不足：還需要 ${formatBytes(needed)}"
+            AppLog.e(
+                "下載", "${spec.shortName} 沒有開始下載：$message", user = downloadFailureKey(spec, message),
+                where = "階段：下載前檢查空間\n模型：${spec.shortName}（${spec.id}）\n還要下載：${formatBytes(needed)}（另外保留 200 MB）\n手機可用：${formatBytes(freeBytes())}",
+            )
+            setState(spec.id, InstallState.Failed(message))
             return
         }
         setState(spec.id, InstallState.Downloading(0, spec.totalBytes))
+        AppLog.i("下載", "開始：${spec.shortName}・${formatBytes(spec.totalBytes)}・還要下載 ${formatBytes(needed)}")
+        // 下載到哪裡（哪個檔案、伺服器回什麼、收到多少）：失敗時寫進紀錄檔，專業模式的「詳細」看得到
+        val trace = DownloadTrace(spec.shortName, spec.id, spec.files.size)
         // 先登記再啟動（LAZY），結束時只移除自己這一筆，而且在更新狀態之前移除：
         // 下載服務看到狀態改變時，才不會以為還有下載在進行而一直不結束
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
                 var base = 0L
-                for (f in spec.files) {
-                    downloadFile(spec, f, base)
+                for ((i, f) in spec.files.withIndex()) {
+                    downloadFile(spec, f, base, i, trace)
                     base += f.size
                 }
                 jobs.remove(spec.id, self)
                 setState(spec.id, InstallState.Installed)
+                AppLog.i("下載", "完成：${spec.shortName}")
             } catch (e: CancellationException) {
                 // cancel() 已經更新過狀態；這裡只處理其他原因的取消
                 if (jobs.remove(spec.id, self)) setState(spec.id, InstallState.NotInstalled)
                 throw e
             } catch (e: Throwable) {
                 jobs.remove(spec.id, self)
-                setState(spec.id, InstallState.Failed(e.message ?: "下載失敗"))
+                // 畫面上只有一句話（不帶檔名：檔名裡有模型名稱）；完整的經過和原始錯誤在紀錄檔
+                val message = downloadFailureMessage(e)
+                AppLog.e("下載", "${spec.shortName} 下載失敗：$message", e, user = downloadFailureKey(spec, message), where = trace.describe())
+                setState(spec.id, InstallState.Failed(message))
             }
         }
         jobs[spec.id] = job
@@ -178,9 +191,13 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
         setState(id, InstallState.NotInstalled)
     }
 
-    private suspend fun downloadFile(spec: ModelSpec, f: ModelFile, progressBase: Long) {
+    private suspend fun downloadFile(spec: ModelSpec, f: ModelFile, progressBase: Long, index: Int, trace: DownloadTrace) {
         val target = fileOf(spec, f)
-        if (target.exists() && (f.size <= 0 || target.length() == f.size)) return
+        trace.begin(index, f, 0)
+        if (target.exists() && (f.size <= 0 || target.length() == f.size)) {
+            trace.alreadyThere()
+            return
+        }
         target.parentFile?.mkdirs()
         val part = File(target.path + ".part")
         var have = if (part.exists()) part.length() else 0L
@@ -188,8 +205,10 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
             part.delete()
             have = 0
         }
+        trace.begin(index, f, have)
         if (f.size > 0 && have == f.size) {
-            if (!part.renameTo(target)) throw IOException("無法儲存 ${f.path}")
+            trace.checked(true, have)
+            if (!part.renameTo(target)) throw DownloadException(CANNOT_SAVE)
             return
         }
 
@@ -200,10 +219,11 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
             .build()
 
         http.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("下載 ${f.path} 失敗（HTTP ${resp.code}）")
+            trace.responded(resp.code, resp.message, partial = resp.code == 206)
+            if (!resp.isSuccessful) throw DownloadException("伺服器沒有給檔案（HTTP ${resp.code}）。過一下再試一次")
             val append = resp.code == 206
             if (!append) have = 0
-            val body = resp.body ?: throw IOException("下載 ${f.path} 失敗（沒有內容）")
+            val body = resp.body ?: throw DownloadException("伺服器沒有給檔案（回應是空的）。過一下再試一次")
             FileOutputStream(part, append).use { out ->
                 body.byteStream().use { input ->
                     val buf = ByteArray(256 * 1024)
@@ -214,6 +234,7 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
                         if (n < 0) break
                         out.write(buf, 0, n)
                         have += n
+                        trace.progress(have)
                         val now = System.currentTimeMillis()
                         if (now - lastReport > 250) {
                             lastReport = now
@@ -223,10 +244,12 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
                 }
             }
         }
-        if (f.size > 0 && part.length() != f.size) {
-            throw IOException("${f.path} 下載不完整（${formatBytes(part.length())} / ${formatBytes(f.size)}），請再試一次")
+        val ok = f.size <= 0 || part.length() == f.size
+        trace.checked(ok, part.length())
+        if (!ok) {
+            throw DownloadException("下載下來的檔案不完整（${formatBytes(part.length())} / ${formatBytes(f.size)}）。請再試一次")
         }
-        if (!part.renameTo(target)) throw IOException("無法儲存 ${f.path}")
+        if (!part.renameTo(target)) throw DownloadException(CANNOT_SAVE)
     }
 
     // ── 刪除 ────────────────────────────────────────────────────
@@ -336,10 +359,16 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     }
 
     companion object {
+        private const val CANNOT_SAVE = "下載好了，但存不進手機。請確認儲存空間後再試一次"
+
+        /**
+         * 檔案大小給人看的寫法。用十進位（1 GB = 10 億位元組），和手機的儲存空間設定、規格裡寫的數字一致
+         * （組合合計 0.8／3.9／5.7 GB）。
+         */
         fun formatBytes(bytes: Long): String = when {
-            bytes >= 1L shl 30 -> String.format("%.2f GB", bytes / (1L shl 30).toDouble())
-            bytes >= 1L shl 20 -> String.format("%.0f MB", bytes / (1L shl 20).toDouble())
-            bytes >= 1L shl 10 -> String.format("%.0f KB", bytes / (1L shl 10).toDouble())
+            bytes >= 1_000_000_000L -> String.format("%.2f GB", bytes / 1e9)
+            bytes >= 1_000_000L -> String.format("%.0f MB", bytes / 1e6)
+            bytes >= 1_000L -> String.format("%.0f KB", bytes / 1e3)
             else -> "$bytes B"
         }
     }

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -55,7 +54,7 @@ fun VideoBusyCard(feature: String, modifier: Modifier = Modifier) {
         EmptyState(
             Icons.Outlined.Movie,
             "正在處理影片，「$feature」先停用",
-            body = "處理影片會用滿語音辨識和 NPU。先暫停影片就能用，之後會從停下來的地方接著做。",
+            body = "處理影片會把手機的運算能力用滿。先暫停影片就能用，之後會從停下來的地方接著做。",
         )
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = PagePadding),
@@ -65,9 +64,12 @@ fun VideoBusyCard(feature: String, modifier: Modifier = Modifier) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (job != null) {
                     Text(job.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    LinearProgressIndicator(progress = { job.overallProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                    Text(progressText(job), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    job.heat?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    // 和影片轉字幕那一頁同一條時間軸：淺色是辨識好的，深色是翻好的
+                    TimelineBar(timeline(job), job.durationMs, legend = false)
+                    Text(subtitleLine(job), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    heatAdvice(job.heatLevel, job.charging)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 } else {
                     Text("正在停下來，等手上這一段做完…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

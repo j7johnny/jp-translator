@@ -53,7 +53,13 @@ class DownloadService : LifecycleService() {
                 }
                 val downloaded = active.values.sumOf { (it as InstallState.Downloading).downloaded }
                 val total = active.values.sumOf { (it as InstallState.Downloading).total }
-                val names = active.keys.mapNotNull { manager.spec(it)?.name }.joinToString("、")
+                // 簡易模式不出現模型名稱：只說是哪一種（翻譯模型、語音辨識模型…）
+                val specs = active.keys.mapNotNull { manager.spec(it) }
+                val names = if (App.graph.settings.current.proMode) {
+                    specs.joinToString("、") { it.shortName }
+                } else {
+                    specs.map { kindLabel(it.kind) }.distinct().joinToString("、")
+                }
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.notify(
                     NOTIFICATION_ID,
@@ -82,7 +88,7 @@ class DownloadService : LifecycleService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(OverlayPalette.PRIMARY)
-            .setContentTitle("下載翻譯模型")
+            .setContentTitle("下載模型")
             .setContentText(text)
             .setOnlyAlertOnce(true)
             .setOngoing(true)

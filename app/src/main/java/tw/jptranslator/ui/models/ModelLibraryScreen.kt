@@ -34,6 +34,7 @@ import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.UseCase
+import tw.jptranslator.models.kindLabel
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.LocalMessenger
@@ -44,11 +45,12 @@ import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.ui.components.Tone
 import tw.jptranslator.ui.engine.DownloadButton
 import tw.jptranslator.ui.engine.optionLabel
+import tw.jptranslator.ui.engine.pageLabel
 import tw.jptranslator.ui.nav.LocalAppNav
 
 /** 「用在：相機、螢幕」；沒有在用是空字串。 */
 internal fun usageLabel(uses: List<Pair<UseCase, ModelSlot>>): String =
-    if (uses.isEmpty()) "" else "用在：" + uses.map { it.first.label }.distinct().joinToString("、")
+    if (uses.isEmpty()) "" else "用在：" + uses.map { it.first.pageLabel }.distinct().joinToString("、")
 
 /**
  * 模型庫的一類（翻譯／語音辨識／文字辨識）：已下載的、可以下載的。每一列只寫名稱、一句特點、大小；
@@ -63,6 +65,11 @@ fun ModelLibraryScreen(kind: ModelKind) {
     val models by g.models.models.collectAsState()
     val states by g.models.states.collectAsState()
     val settings by g.settings.state.collectAsState()
+    // 簡易模式沒有模型庫（不用認識模型）：別的頁面還有連到這裡的入口時，改顯示「下載內容」
+    if (!settings.proMode) {
+        DownloadsScreen()
+        return
+    }
     val llmStatus by g.llm.status.collectAsState()
     val ocrError by g.ocr.paddleError.collectAsState()
     val ocrTiming by g.ocr.lastTiming.collectAsState()

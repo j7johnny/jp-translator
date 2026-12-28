@@ -94,17 +94,32 @@ class TranslateLane(
         }
     }
 
+    /**
+     * 翻譯這一邊出過錯（不是被取消）。邊辨識邊翻時工作還在「辨識語音」階段，
+     * 失敗的紀錄要靠這個才知道錯在翻譯，不是辨識。
+     */
+    @Volatile
+    var failed = false
+        private set
+
     /** 翻 [cues] 裡還沒翻的。[complete] 是 false（還在辨識）時，只翻已經湊滿一組的（第一組只要幾句）。 */
     suspend fun run(complete: Boolean) {
-        while (complete || !stepAside) {
-            // 辨識時清單會一直變長：每一組都看最新的
-            val all = cues
-            val group = SubtitleBatch.next(
-                all, complete, { it.translation.isBlank() && !it.failed },
-                ready = if (lines.isEmpty()) SubtitleBatch.FIRST_LINES else SubtitleBatch.MAX_LINES,
-            )
-            if (group.isEmpty()) return
-            translateGroup(all, group)
+        try {
+            while (complete || !stepAside) {
+                // 辨識時清單會一直變長：每一組都看最新的
+                val all = cues
+                val group = SubtitleBatch.next(
+                    all, complete, { it.translation.isBlank() && !it.failed },
+                    ready = if (lines.isEmpty()) SubtitleBatch.FIRST_LINES else SubtitleBatch.MAX_LINES,
+                )
+                if (group.isEmpty()) return
+                translateGroup(all, group)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+            throw e
         }
     }
 
@@ -163,13 +178,15 @@ class TranslateLane(
         // 連續這麼多句都失敗就不是個別句子的問題（模型被刪了、記憶體不足…），繼續下去只會得到一份沒翻的字幕
         if (consecutiveFailures >= MAX_CONSECUTIVE_TRANSLATION_FAILURES) {
             throw VideoJobException(
-                "連續 $consecutiveFailures 句翻譯失敗（$lastError）。已經翻好的部分有保留，排除問題後按「繼續」會接著翻",
+                "連續 $consecutiveFailures 句翻譯失敗（$lastError）。已經翻好的部分有保留，排除問題後按「重試」會接著翻",
             )
         }
     }
 
     private suspend fun finished(started: Long, count: Int) {
         val took = now() - started
+        // 翻譯有多快（「詳細」裡的每秒幾句）：只算翻譯本身，不含下面的降溫休息
+        store.update(id) { it.copy(stats = it.stats.translated(count, took)) }
         pace(took)
         val each = (now() - started).toDouble() / count
         msPerCue = msPerCue * 0.9 + each * 0.1

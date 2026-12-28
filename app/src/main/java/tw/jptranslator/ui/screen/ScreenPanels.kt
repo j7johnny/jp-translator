@@ -32,19 +32,16 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import tw.jptranslator.App
 import tw.jptranslator.R
-import tw.jptranslator.core.BubblePull
-import tw.jptranslator.core.BubbleSize
-import tw.jptranslator.core.BubbleTuck
 import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.ui.components.ChoiceItem
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.PagePadding
-import tw.jptranslator.ui.components.SwitchItem
 
 /*
- * 螢幕頁收在 bottom sheet 裡的三塊內容：浮動按鈕的外觀、翻譯速度、使用說明。
+ * 螢幕頁收在 bottom sheet 裡的兩塊內容：翻譯速度（專業模式）、使用說明。
  * 這裡只有內容（一欄，自己帶左右邊距）；sheet 和捲動在 ScreenTranslateScreen.kt 包。
+ * 浮動按鈕的外觀內容比較多，是推進去的一頁，在 BubbleLook.kt。
  */
 
 /** 面板最上面的標題＋一句說明。 */
@@ -59,58 +56,12 @@ private fun PanelTitle(title: String, body: String? = null) {
     }
 }
 
-/** 浮動按鈕「譯」的樣子：大小、靠邊時吃進螢幕邊多少、拉多遠打開選單、要不要底座、拖曳時的文字提示（執行中改了馬上套用）。 */
-@Composable
-internal fun BubbleLookPanel(modifier: Modifier = Modifier) {
-    val g = App.graph
-    val settings by g.settings.state.collectAsState()
-    Column(modifier.fillMaxWidth()) {
-        PanelTitle("浮動按鈕的外觀", "螢幕翻譯執行中改了會馬上套用。")
-        ChoiceItem(
-            "大小",
-            BubbleSize.entries.map { it to it.label },
-            settings.bubbleSize,
-            { v -> g.settings.update { it.copy(bubbleSize = v) } },
-        )
-        ChoiceItem(
-            "靠邊時",
-            BubbleTuck.entries.map { it to it.label },
-            settings.bubbleTuck,
-            { v -> g.settings.update { it.copy(bubbleTuck = v) } },
-            body = "按鈕靠在螢幕邊上時，圓圈吃進邊緣多少",
-        )
-        ChoiceItem(
-            "拉多遠打開選單",
-            BubblePull.entries.map { it to it.label },
-            settings.bubblePull,
-            { v -> g.settings.update { it.copy(bubblePull = v) } },
-            body = "把按鈕從邊上往畫面內側拉出來，放開就打開選單",
-        )
-        SwitchItem(
-            "靠邊時顯示底座",
-            settings.bubbleHolder,
-            { on -> g.settings.update { it.copy(bubbleHolder = on) } },
-            body = "按鈕後面加一個貼著邊的半圓底座。吃進邊緣時不加也看得出靠在邊上，畫面比較乾淨",
-        )
-        SwitchItem(
-            "拖曳時顯示文字提示",
-            settings.bubbleHints,
-            { on -> g.settings.update { it.copy(bubbleHints = on) } },
-            body = "拉出來時的「放開打開選單」、✕ 下面的「結束」。熟悉之後可以關掉",
-        )
-    }
-}
-
-private fun seconds(ms: Long): String = "%.1f 秒".format(ms / 1000.0)
-
-/** 最近一輪翻譯的一句話摘要（「14 句 3.9 秒」）；還沒翻過是 null。 */
-internal fun speedSummary(timing: ScreenTranslateBus.Timing): String? =
-    if (timing.translated > 0) "${timing.translated} 句 ${seconds(timing.totalMs)}" else null
-
 /**
- * 「翻譯速度」：最近一次各階段花的時間，以及同時翻幾句的設定。
- * 覺得慢的時候看這裡就知道是慢在辨識還是翻譯，也可以整段複製回報。
+ * 「翻譯速度」（專業模式才有入口；設計規格 S14「螢幕（App 裡）」）：最近一次各階段花的時間、是哪個模型在哪裡算、
+ * 有沒有退回 CPU、新翻和拿紀錄各幾句，以及同時翻幾句的設定。
+ * 覺得慢的時候看這裡就知道是慢在辨識、翻譯還是疊圖，也可以整段複製回報。
  *
+ * 這一個自己去拿服務和設定的狀態；要直接畫指定的內容用 [SpeedPanelContent]。
  * [running]：螢幕翻譯是不是執行中（只影響還沒有數字時的說明）。
  */
 @Composable
@@ -120,23 +71,36 @@ internal fun SpeedPanel(running: Boolean, modifier: Modifier = Modifier) {
     val settings by g.settings.state.collectAsState()
     val timing by ScreenTranslateBus.timing.collectAsState()
     val perf by g.llm.perf.collectAsState()
-    val ocrTiming by g.ocr.lastTiming.collectAsState()
     val appName = stringResource(R.string.app_name)
-    val lines = buildList {
-        if (timing.ocrMs > 0) {
-            add("看一次畫面" to "${timing.lookMs} 毫秒")
-            val engine = ocrTiming?.let { t ->
-                if (t.detMs > 0 || t.recMs > 0) "・${t.engine}：找字 ${t.detMs}、讀字 ${t.recMs} 毫秒" else "・${t.engine}"
-            }.orEmpty()
-            add("文字辨識" to "${timing.ocrMs} 毫秒（${timing.blocks} 塊文字$engine）")
-        }
-        if (timing.translated > 0) {
-            add("翻譯" to "第一句 ${seconds(timing.firstMs)}，${timing.translated} 句共 ${seconds(timing.totalMs)}")
-        }
-        perf?.let { p ->
-            add("本機模型" to "每秒 ${"%.1f".format(p.genPerSec)} 個 token（同時最多 ${p.maxActive} 句）")
-        }
+    val lines = remember(timing, perf) {
+        speedLines(timing, perf?.let { p -> "每秒 ${"%.1f".format(p.genPerSec)} 個 token（同時最多 ${p.maxActive} 句）" })
     }
+    SpeedPanelContent(
+        lines = lines,
+        running = running,
+        parallel = settings.llmParallel,
+        onParallel = { n -> g.settings.update { it.copy(llmParallel = n) } },
+        onCopy = {
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText("螢幕翻譯速度", speedReport(appName, lines, settings.llmParallel, settings.llmThreads)))
+        },
+        modifier = modifier,
+    )
+}
+
+/**
+ * 翻譯速度面板的內容。[lines] 用 [speedLines] 算；[parallel]：同時翻幾句。
+ * 不碰服務和設定，截圖測試可以直接畫。
+ */
+@Composable
+internal fun SpeedPanelContent(
+    lines: List<Pair<String, String>>,
+    running: Boolean,
+    parallel: Int,
+    onParallel: (Int) -> Unit,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     // 面板開在 sheet 裡，Snackbar 會被蓋住，所以「已複製」直接寫在按鈕上，過兩秒換回來
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -147,7 +111,7 @@ internal fun SpeedPanel(running: Boolean, modifier: Modifier = Modifier) {
     }
 
     Column(modifier.fillMaxWidth()) {
-        PanelTitle("翻譯速度", "最近一次各階段花的時間。覺得慢的時候，看這裡就知道是慢在辨識還是翻譯。")
+        PanelTitle("翻譯速度", "最近一次每一步花的時間，和是誰翻的。覺得慢的時候，看這裡就知道慢在哪一步。")
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = PagePadding),
             shape = MaterialTheme.shapes.medium,
@@ -156,8 +120,8 @@ internal fun SpeedPanel(running: Boolean, modifier: Modifier = Modifier) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (lines.isEmpty()) {
                     Text(
-                        if (running) "還沒有資料。翻過一次畫面之後，這裡會顯示辨識和翻譯各花了多少時間。"
-                        else "開始螢幕翻譯之後，這裡會顯示辨識和翻譯各花了多少時間。",
+                        if (running) "還沒有資料。翻過一次畫面之後，這裡會顯示辨識、翻譯、疊圖各花了多少時間。"
+                        else "開始螢幕翻譯之後，這裡會顯示辨識、翻譯、疊圖各花了多少時間。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -178,10 +142,7 @@ internal fun SpeedPanel(running: Boolean, modifier: Modifier = Modifier) {
         if (lines.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = PagePadding), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = {
-                    val text = "$appName 螢幕翻譯速度\n" + lines.joinToString("\n") { "${it.first}：${it.second}" } +
-                        "\n同時翻 ${settings.llmParallel} 句・執行緒 ${settings.llmThreads}"
-                    context.getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText("螢幕翻譯速度", text))
+                    onCopy()
                     copied = true
                 }) {
                     Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, null, Modifier.size(18.dp))
@@ -193,8 +154,8 @@ internal fun SpeedPanel(running: Boolean, modifier: Modifier = Modifier) {
         ChoiceItem(
             "同時翻幾句",
             listOf(1 to "1", 2 to "2", 4 to "4", 8 to "8"),
-            settings.llmParallel,
-            { n -> g.settings.update { it.copy(llmParallel = n) } },
+            parallel,
+            onParallel,
             Modifier.padding(top = 8.dp),
             body = "本機模型幾句一起算，總速度比一句一句算快；字多的畫面（漫畫、文章）差別最明顯。" +
                 "哪個數字最快每支手機不同，可以到「設定 → 診斷與實驗」測速。",
@@ -231,7 +192,7 @@ private val HELP = listOf(
             "把「譯」從邊上往畫面內側拉出來再放開，會打開選單：換翻譯方式、結束。拉的時候會從邊上拉出一條水平的底座（像抽屜），" +
                 "拉夠遠邊框會變亮、上面寫「放開打開選單」；拉過畫面中間就是換到另一邊。即時、點一下翻譯時長按也可以。",
             "翻譯時按鈕外圈是進度：轉圈＝正在找字；一圈慢慢填滿＝翻好幾句了，旁邊的小數字是還剩幾句。",
-            "大小、吃進邊緣多少、要不要底座，在「浮動按鈕的外觀」調整。",
+            "大小、吃進邊緣多少、要不要底座，在「浮動按鈕外觀」調整；那裡可以先把按鈕叫出來試試看，不用真的開始翻譯。",
         ),
     ),
     HelpSection(

@@ -38,6 +38,7 @@ import tw.jptranslator.engine.video.SubtitleCue
 import tw.jptranslator.engine.video.SubtitleLayout
 import tw.jptranslator.engine.video.SubtitleTrack
 import tw.jptranslator.engine.video.VideoJob
+import tw.jptranslator.engine.video.langName
 import tw.jptranslator.engine.video.tracks
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.service.VideoSubtitleService
@@ -48,6 +49,7 @@ import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.SectionHeader
 import tw.jptranslator.ui.components.Tone
+import tw.jptranslator.ui.components.isProMode
 import tw.jptranslator.ui.theme.forLang
 
 /** 「匯出字幕」：用留下來的原文和每一份譯文，選組合存成字幕檔。 */
@@ -57,11 +59,29 @@ internal fun ExportSheet(job: VideoJob, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { ExportContent(job) }
 }
 
+/**
+ * 面板上每一份內容叫什麼。專業模式用模型名稱（和存出來的檔名一樣）；
+ * 簡易模式不出現模型名稱，只說是哪個語言（有好幾份譯文時加上第幾份）。
+ */
+internal fun exportLabels(tracks: List<Pair<SubtitleTrack, String>>, to: Lang, pro: Boolean): List<Pair<SubtitleTrack, String>> {
+    if (pro) return tracks
+    val translations = tracks.count { !it.first.source }
+    var n = 0
+    return tracks.map { (track, name) ->
+        when {
+            track.source -> track to name
+            translations == 1 -> track to langName(to)
+            else -> track to "${langName(to)} ${++n}"
+        }
+    }
+}
+
 @Composable
 internal fun ExportContent(job: VideoJob) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tracks = remember(job.edition, job.versions, job.translatorName) { job.tracks() }
+    val pro = isProMode()
+    val tracks = remember(job.edition, job.versions, job.translatorName, pro) { exportLabels(job.tracks(), job.options.to, pro) }
     val names = remember(tracks) { tracks.toMap() }
     val side = Modifier.padding(horizontal = PagePadding)
 
@@ -99,7 +119,7 @@ internal fun ExportContent(job: VideoJob) {
     }
 
     SheetColumn {
-        SheetHeader("匯出字幕", "辨識好的語音和每一份譯文都留著，可以隨意搭配，不用重新辨識或翻譯。")
+        SheetHeader("匯出字幕", "辨識好的原文和譯文都留著，可以換別的組合再存，不用重新辨識或翻譯。")
 
         Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             SectionHeader("上面一行", Modifier.weight(1f))
@@ -157,6 +177,7 @@ internal fun ExportContent(job: VideoJob) {
                 if (i > 0) HorizontalDivider(side, color = MaterialTheme.colorScheme.outlineVariant)
                 SavedFile(
                     o,
+                    pro,
                     onShare = {
                         val intent = VideoSubtitleService.shareIntent(context, job.id, o.fileName)
                         if (intent == null || runCatching { context.startActivity(intent) }.isFailure) {
@@ -212,13 +233,18 @@ private fun Preview(
 }
 
 @Composable
-private fun SavedFile(o: SavedSubtitle, onShare: () -> Unit, onSaveAs: () -> Unit, onDelete: (() -> Unit)?) {
+private fun SavedFile(o: SavedSubtitle, pro: Boolean, onShare: () -> Unit, onSaveAs: () -> Unit, onDelete: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val side = Modifier.padding(horizontal = PagePadding)
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         Text(o.fileName, side, style = MaterialTheme.typography.bodyLarge)
         Text(
-            listOfNotNull(o.label.ifBlank { o.kind.label }, if (o.extra) "另外多存的" else null, if (o.exportedPath == null) "只存在 App 裡" else null).joinToString("・"),
+            // 詳細的內容說明裡有模型名稱，簡易模式只說是哪一種
+            listOfNotNull(
+                if (pro) o.label.ifBlank { o.kind.label } else o.kind.label,
+                if (o.extra) "另外多存的" else null,
+                if (o.exportedPath == null) "只存在 App 裡" else null,
+            ).joinToString("・"),
             side,
             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
         )

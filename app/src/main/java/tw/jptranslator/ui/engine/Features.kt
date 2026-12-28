@@ -1,13 +1,12 @@
 package tw.jptranslator.ui.engine
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Icon
@@ -17,57 +16,60 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import tw.jptranslator.App
-import tw.jptranslator.models.InstallState
+import tw.jptranslator.core.ModelPack
 import tw.jptranslator.models.ModelManager
-import tw.jptranslator.models.ModelSlot
-import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.ui.components.CheckItem
 import tw.jptranslator.ui.theme.extended
 
 /**
- * 使用者眼中的「功能」。第一次使用時勾選要用哪些，App 就知道要下載哪些模型（[ids]）——
- * 使用者選的是功能，不用認識模型。設定 → 模型 的「建議的模型」也用同一份清單。
+ * 使用者眼中的「功能」（2.0 的分法：翻譯、相機與螢幕、即時字幕、影片轉字幕）。
+ * 第一次使用時勾選要用哪些、再選一種組合，App 就知道要下載什麼（[ids]）——使用者選的是功能和組合，不用認識模型。
+ * 「下載內容」也照這四個功能列出準備好了沒。
+ *
+ * 這個列舉本身不碰畫面（圖示另外用 [icon] 拿），單元測試可以直接用。
  */
-enum class Feature(val label: String, val blurb: String, val icon: ImageVector, private val useCases: List<UseCase>) {
-    READ("文字、相機、螢幕", "貼上文字、拍下來、或直接翻其他 App 的畫面", Icons.Outlined.Translate, listOf(UseCase.CAMERA, UseCase.SCREEN)),
-    TALK("對話", "面對面輪流說，翻好念給對方聽", Icons.Outlined.Forum, listOf(UseCase.CONVERSATION)),
-    LIVE("即時字幕", "影片、直播、現場的聲音邊聽邊翻", Icons.Outlined.ClosedCaption, listOf(UseCase.LIVE_SUBTITLE)),
-    VIDEO("影片轉字幕", "把整部影片轉成字幕檔", Icons.Outlined.Movie, listOf(UseCase.VIDEO_SUBTITLE));
+enum class Feature(val label: String, val blurb: String, val useCases: List<UseCase>) {
+    /** 翻譯頁：打字、貼上，或用說的（語音輸入要語音辨識模型）。 */
+    TRANSLATE("翻譯", "打字、貼上，或用說的", listOf(UseCase.CONVERSATION)),
+    VISION("相機與螢幕", "對著字拍、選照片，或直接翻其他 App 的畫面", listOf(UseCase.CAMERA, UseCase.SCREEN)),
+    LIVE("即時字幕", "影片、直播、現場的聲音邊聽邊翻", listOf(UseCase.LIVE_SUBTITLE)),
+    VIDEO("影片轉字幕", "把整部影片做成字幕檔", listOf(UseCase.VIDEO_SUBTITLE));
 
-    /** 這個功能建議的模型 id。 */
-    fun ids(): List<String> {
-        val base = useCases.flatMap(Recommended::ids)
-        // 文字頁用的是對話的翻譯模型
-        val text = if (this == READ) listOfNotNull(Recommended.model(UseCase.CONVERSATION, ModelSlot.LLM)) else emptyList()
-        return (base + text).distinct()
-    }
+    /** 這個功能在 [pack] 這個組合裡要的模型 id。 */
+    fun ids(pack: ModelPack = Recommended.pack): List<String> = useCases.flatMap { Recommended.ids(it, pack) }.distinct()
 
     companion object {
         /** 這些功能合起來要的模型（重複的只算一次）。 */
-        fun ids(features: Collection<Feature>): List<String> = features.flatMap { it.ids() }.distinct()
+        fun ids(features: Collection<Feature>, pack: ModelPack = Recommended.pack): List<String> =
+            features.flatMap { it.ids(pack) }.distinct()
     }
 }
 
+val Feature.icon: ImageVector
+    get() = when (this) {
+        Feature.TRANSLATE -> Icons.Outlined.Translate
+        Feature.VISION -> Icons.Outlined.CameraAlt
+        Feature.LIVE -> Icons.Outlined.ClosedCaption
+        Feature.VIDEO -> Icons.Outlined.Movie
+    }
+
 /**
- * 功能的勾選清單：每一項寫還需要下載多少（已經下載好的寫「已就緒」）。
- * [states] 是 ModelManager.states 目前的值，下載狀態變了清單會跟著更新。
+ * 功能的勾選清單（第一次使用的第二步）。[bytes]：每個功能還要下載多少；0 是已經都下載好了（顯示打勾，不用再選）。
+ * 每一項的大小是那個功能自己要的；好幾個功能共用的只下載一次，所以合計會比各項加起來小。
  */
 @Composable
-fun FeatureChecklist(
+internal fun FeatureChecklist(
     selected: Set<Feature>,
+    bytes: Map<Feature, Long>,
     onToggle: (Feature, Boolean) -> Unit,
-    states: Map<String, InstallState>,
     modifier: Modifier = Modifier,
 ) {
-    val g = App.graph
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    Column(modifier.fillMaxWidth()) {
         Feature.entries.forEach { f ->
-            // 讀 states 只是為了在下載狀態改變時重新算
-            val missing: List<ModelSpec> = states.let { g.models.missing(f.ids()) }
-            val ready = missing.isEmpty()
+            val need = bytes[f] ?: 0L
+            val ready = need == 0L
             CheckItem(
                 f.label,
                 checked = ready || f in selected,
@@ -79,7 +81,7 @@ fun FeatureChecklist(
                         Icon(Icons.Outlined.CheckCircle, "已就緒", tint = MaterialTheme.extended.success)
                     } else {
                         Text(
-                            ModelManager.formatBytes(missing.sumOf { it.totalBytes }),
+                            ModelManager.formatBytes(need),
                             Modifier.padding(start = 4.dp),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -125,7 +125,7 @@ android {
         // 不要改回 tw.jptranslator（1.9.1 以前的正式版），改了就會變成另一個 App，模型全部要重新下載。
         applicationId = "tw.jptranslator.beta"
         // 桌面、快速設定面板上的名稱（測試版加上「測試版」，才分得出來）
-        manifestPlaceholders["appLabel"] = if (betaApp) "旅日翻譯 測試版" else "@string/app_name"
+        manifestPlaceholders["appLabel"] = if (betaApp) "離線蒟蒻 測試版" else "@string/app_name"
         manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher"
         manifestPlaceholders["tileScreenLabel"] = if (betaApp) "螢幕翻譯（測試版）" else "@string/tile_screen"
         manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "即時字幕（測試版）" else "@string/tile_subtitles"

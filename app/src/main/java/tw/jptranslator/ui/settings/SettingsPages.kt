@@ -2,29 +2,46 @@ package tw.jptranslator.ui.settings
 
 import android.content.Intent
 import android.os.Build
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,18 +51,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.jptranslator.App
-import tw.jptranslator.BuildConfig
 import tw.jptranslator.R
+import tw.jptranslator.core.AppLog
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
+import tw.jptranslator.core.Settings
 import tw.jptranslator.core.ThemeMode
-import tw.jptranslator.engine.llm.LlmBudget
-import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.shortModelName
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.ChoiceItem
 import tw.jptranslator.ui.components.HelpText
+import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.RadioItem
 import tw.jptranslator.ui.components.SettingsGroup
@@ -54,81 +71,147 @@ import tw.jptranslator.ui.components.SliderItem
 import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.ui.components.SwitchItem
 import tw.jptranslator.ui.components.Tone
+import tw.jptranslator.ui.components.isProMode
 import tw.jptranslator.ui.nav.LocalAppNav
 import tw.jptranslator.ui.nav.Page
 import tw.jptranslator.ui.nav.Route
 
 /*
- * 設定：首頁是一張清單，每一項推進去一個主題的子頁。
- * 加設定時先想它屬於哪個主題；日常會調的放前面的頁，開發、除錯用的放「診斷與實驗」。
+ * 設定（設計規格 S9）：所有不屬於單一功能的設定。從「更多 → 設定」進來。
+ * 首頁是一張清單，每一項推進去一個主題的子頁；最下面是專業模式的開關。
+ * 加設定時先想它屬於哪個主題；日常會調的放前面的頁，開發、找問題用的放「診斷與實驗」。
+ *
+ * 簡易模式（預設）的原則：不需要認得任何一個模型的名字，但該有的功能都在（規格 §6）。
+ * 專業模式才有的東西用 isProMode() 包起來；它只決定看不看得到，不改變行為。
  */
+
+/** 專業模式關掉時說的那一句（設計規格 §8「關掉專業模式」，照抄）。 */
+internal const val PRO_MODE_OFF_MESSAGE = "已經指定的模型會繼續生效，只是不再顯示。"
 
 /** 設定首頁。 */
 @Composable
 fun SettingsHome() {
     val g = App.graph
     val nav = LocalAppNav.current
+    val messenger = LocalMessenger.current
     val s by g.settings.state.collectAsState()
-    val models by g.models.models.collectAsState()
-    val states by g.models.states.collectAsState()
-    val installed = models.count { !it.bundled && states[it.id] == InstallState.Installed }
-    fun open(page: Page) = nav.open(Route(page))
+    val glossaries by g.glossary.lists.collectAsState()
 
-    SubPage("設定", onBack = nav.back) {
+    SettingsHomePage(
+        s = s,
+        glossaries = glossaries.size,
+        activeGlossaries = glossaries.count { it.enabled },
+        npuMaybe = g.npuMaybe,
+        onBack = nav.back,
+        onOpen = { page ->
+            when (page) {
+                Page.NPU -> nav.openNpu()
+                Page.MODELS -> nav.openModels()
+                else -> nav.open(Route(page))
+            }
+        },
+        onProMode = { on ->
+            g.settings.update { it.copy(proMode = on) }
+            // 打開不需要確認。記這一行的同時，這次開 App 以來的紀錄會補寫進檔案（見 AppLog.flush）
+            AppLog.i("設定", "專業模式：${if (on) "開" else "關"}")
+            if (!on) messenger.show(PRO_MODE_OFF_MESSAGE)
+        },
+    )
+}
+
+/**
+ * 設定首頁的畫面（拿狀態就能畫）。每一列：圖示、標題、第二行寫現在的狀態、箭頭。
+ * [glossaries]／[activeGlossaries]：名詞表有幾份、其中幾份開著。[npuMaybe]：這支手機有可能支援 NPU。
+ * [onOpen]：點了哪個主題。專業模式（[Settings.proMode]）多一組「各功能使用的模型」。
+ */
+@Composable
+internal fun SettingsHomePage(
+    s: Settings,
+    glossaries: Int,
+    activeGlossaries: Int,
+    npuMaybe: Boolean,
+    onBack: () -> Unit,
+    onOpen: (Page) -> Unit,
+    onProMode: (Boolean) -> Unit,
+) {
+    SubPage("設定", onBack = onBack) {
         SettingsGroup {
+            SettingsItem("翻譯引擎", body = engineLine(s, s.proMode), icon = Icons.Outlined.Cloud, onClick = { onOpen(Page.ENGINE) })
+            RowDivider()
             SettingsItem(
-                "模型", icon = Icons.Outlined.Memory,
-                body = if (installed > 0) "已下載 $installed 個・各功能用哪個模型" else "還沒下載模型",
-                onClick = { open(Page.MODELS) },
+                "語言與用語",
+                body = languageLine(s, glossaries, activeGlossaries),
+                icon = Icons.Outlined.Translate,
+                onClick = { onOpen(Page.LANGUAGE) },
             )
-            SettingsItem(
-                "翻譯引擎", icon = Icons.AutoMirrored.Outlined.AltRoute,
-                body = s.engineMode.label + if (s.cloudReady) "・雲端：${s.cloudLabel}" else "・未設定雲端",
-                onClick = { open(Page.ENGINE) },
-            )
-            SettingsItem("語言與用語", icon = Icons.Outlined.Language, body = "台灣用語、名詞表", onClick = { open(Page.LANGUAGE) })
-            SettingsItem(
-                "朗讀", icon = Icons.AutoMirrored.Outlined.VolumeUp,
-                body = (if (s.autoSpeak) "自動朗讀" else "不自動朗讀") + "・語速 ${"%.1f".format(s.speechRate)}×",
-                onClick = { open(Page.SPEECH) },
-            )
+            RowDivider()
+            SettingsItem("記住翻過的句子", body = s.memoryMode.label, icon = Icons.Outlined.History, onClick = { onOpen(Page.MEMORY) })
+            RowDivider()
+            SettingsItem("朗讀", body = speechLine(s), icon = Icons.AutoMirrored.Outlined.VolumeUp, onClick = { onOpen(Page.SPEECH) })
+            RowDivider()
+            SettingsItem("外觀", body = appearanceLine(s), icon = Icons.Outlined.Palette, onClick = { onOpen(Page.APPEARANCE) })
+            RowDivider()
+            SettingsItem("效能", body = performanceLine(s), icon = Icons.Outlined.Speed, onClick = { onOpen(Page.PERFORMANCE) })
+            RowDivider()
+            // 第二行永遠寫現在的狀態：這是讓人之後自己找到 NPU 的其中一條路（規格 S10 的引導）
+            SettingsItem("NPU 加速", body = npuLine(s, npuMaybe), icon = Icons.Outlined.Memory, onClick = { onOpen(Page.NPU) })
+            RowDivider()
+            SettingsItem("診斷與實驗", body = diagnosticsLine(s), icon = Icons.Outlined.BugReport, onClick = { onOpen(Page.DIAGNOSTICS) })
         }
-        SettingsGroup {
-            SettingsItem(
-                "外觀", icon = Icons.Outlined.Palette,
-                body = s.themeMode.label + if (s.dynamicColor) "・跟隨系統色彩" else "",
-                onClick = { open(Page.APPEARANCE) },
-            )
-            SettingsItem("效能", icon = Icons.Outlined.Speed, body = "執行緒、記憶體、過熱提醒", onClick = { open(Page.PERFORMANCE) })
-            SettingsItem("診斷與實驗", icon = Icons.Outlined.BugReport, body = "測速、自我測試、實驗功能、當機紀錄", onClick = { open(Page.DIAGNOSTICS) })
-            SettingsItem("關於", icon = Icons.Outlined.Info, body = "版本 ${BuildConfig.VERSION_NAME}", onClick = { open(Page.ABOUT) })
+        SettingsGroup(
+            footer = if (s.proMode) {
+                "顯示模型名稱、每個功能可以各自選模型，並顯示找問題用的資訊。關掉之後，$PRO_MODE_OFF_MESSAGE"
+            } else {
+                "一般使用不用打開：模型照「下載內容」選的組合自動挑。"
+            },
+        ) {
+            SwitchItem("專業模式", s.proMode, onProMode, body = "選模型、看除錯資訊", icon = Icons.Outlined.Tune)
+        }
+        if (s.proMode) {
+            SettingsGroup {
+                SettingsItem("各功能使用的模型", body = pinnedLine(s), icon = Icons.Outlined.Layers, onClick = { onOpen(Page.MODELS) })
+            }
         }
     }
 }
 
-/** 翻譯引擎：本機和雲端誰先用、雲端服務與金鑰、雲端語音辨識。 */
+/** 清單裡兩列之間的線（從文字開始，圖示那一欄不畫）。 */
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(Modifier.padding(start = 56.dp))
+}
+
+/** 翻譯引擎：本機和雲端誰先用、雲端服務與金鑰、雲端模型、雲端語音辨識。簡易模式也是完整的。 */
 @Composable
 fun EngineSettingsScreen() {
     val g = App.graph
     val nav = LocalAppNav.current
     val s by g.settings.state.collectAsState()
     val npuError by g.llmBackend.npuError.collectAsState()
+    val pro = isProMode()
     SubPage("翻譯引擎", onBack = nav.back) {
-        SettingsGroup("翻譯來源", footer = "所有功能共用。每個功能用哪個本機模型，在那一頁上方的引擎晶片裡換。") {
+        SettingsGroup(
+            "翻譯來源",
+            // 引擎晶片只有專業模式看得到；簡易模式不提
+            footer = if (pro) "所有功能共用。每個功能用哪個本機模型，在那一頁上方的引擎晶片裡換。" else "所有功能共用。",
+        ) {
             EngineMode.entries.forEach { mode ->
                 RadioItem(mode.label, s.engineMode == mode, { g.settings.update { it.copy(engineMode = mode) } }, body = mode.description)
             }
         }
-        if (g.npuCrashedLastTime) {
-            Banner(
-                "剛載入不久就出事的模型，這次先改用 CPU；已經順利翻了很多次才發生的，照樣用 NPU。",
-                Modifier.padding(horizontal = PagePadding),
-                tone = Tone.WARNING,
-                title = "上次在 NPU 上翻譯時 App 被關閉",
-            )
-        }
-        npuError?.let {
-            Banner(it, Modifier.padding(horizontal = PagePadding), tone = Tone.WARNING, title = "NPU 最近一次的錯誤（已改用 CPU）")
+        // 退回 CPU 對使用者來說照常能用，簡易模式不顯示（規格 S14）；NPU 的狀態在「NPU 加速」那一頁
+        if (pro && s.npuEnabled) {
+            if (g.npuCrashedLastTime) {
+                Banner(
+                    "剛載入不久就出事的模型，這次先改用 CPU；已經順利翻了很多次才發生的，照樣用 NPU。",
+                    Modifier.padding(horizontal = PagePadding),
+                    tone = Tone.WARNING,
+                    title = "上次在 NPU 上翻譯時 App 被關閉",
+                )
+            }
+            npuError?.let {
+                Banner(it, Modifier.padding(horizontal = PagePadding), tone = Tone.WARNING, title = "NPU 最近一次的錯誤（已改用 CPU）")
+            }
         }
         CloudSection(s)
         CloudAsrSection(s)
@@ -154,7 +237,7 @@ fun LanguageSettingsScreen() {
     }
 }
 
-/** 朗讀。 */
+/** 朗讀：自動朗讀、語速。 */
 @Composable
 fun SpeechSettingsScreen() {
     val g = App.graph
@@ -164,17 +247,17 @@ fun SpeechSettingsScreen() {
     SubPage("朗讀", onBack = nav.back) {
         SettingsGroup {
             SwitchItem(
-                "對話時自動朗讀譯文",
+                "用說的時自動朗讀譯文",
                 s.autoSpeak,
                 { v -> g.settings.update { it.copy(autoSpeak = v) } },
-                body = "你說完之後，把翻好的外語念給對方聽",
+                body = "在翻譯頁用說的，說完之後把翻好的那一句念給對方聽",
             )
             SliderItem(
                 "語速",
                 s.speechRate,
                 { v -> g.settings.update { it.copy(speechRate = (v * 10).toInt() / 10f) } },
                 0.5f..1.5f,
-                valueLabel = "${"%.1f".format(s.speechRate)}×",
+                valueLabel = rate(s.speechRate),
                 steps = 9,
             )
         }
@@ -188,7 +271,7 @@ fun SpeechSettingsScreen() {
     }
 }
 
-/** 外觀。 */
+/** 外觀：深淺色、跟隨系統色彩。 */
 @Composable
 fun AppearanceScreen() {
     val g = App.graph
@@ -218,14 +301,14 @@ fun AppearanceScreen() {
     }
 }
 
-/** 效能：執行緒、同時翻幾句、記憶體、過熱提醒。 */
+/** 效能：執行緒、同時翻幾句、記憶體、過熱提醒。簡易模式也有（不需要認得模型，調的是數字）。 */
 @Composable
 fun PerformanceScreen() {
     val g = App.graph
     val nav = LocalAppNav.current
     val s by g.settings.state.collectAsState()
     val loaded by g.llm.loaded.collectAsState()
-    val auto = remember { LlmBudget.forDevice(g.totalMemBytes) }
+    val pro = isProMode()
     val gb = g.totalMemBytes / (1L shl 30).toDouble()
     SubPage("效能", onBack = nav.back) {
         SettingsGroup("發熱") {
@@ -239,7 +322,8 @@ fun PerformanceScreen() {
         SettingsGroup(
             "記憶體",
             footer = "留越多個，換功能時越不用等，但其他 App 可以用的記憶體越少。系統記憶體不夠時會自動只留一個。" +
-                if (loaded.isNotEmpty()) "\n現在記憶體裡：${loaded.joinToString("、") { shortModelName(it) }}" else "",
+                // 現在載入了哪幾個模型是名稱：專業模式才寫
+                if (pro && loaded.isNotEmpty()) "\n現在記憶體裡：${loaded.joinToString("、") { shortModelName(it) }}" else "",
         ) {
             ChoiceItem(
                 "同時留在記憶體裡的翻譯模型",
@@ -249,10 +333,10 @@ fun PerformanceScreen() {
                 body = "這支手機約 ${"%.0f".format(gb)} GB",
             )
             SwitchItem(
-                "換模型時不用等",
+                "換功能時不用等",
                 s.llmBackgroundLoad,
                 { on -> g.settings.update { it.copy(llmBackgroundLoad = on) } },
-                body = "要用的模型還沒載入時，先用已經載入的翻，同時在背景載入",
+                body = "要用的翻譯模型還沒載入時，先用已經載入的翻，同時在背景載入",
             )
         }
         SettingsGroup("運算", footer = "不確定就先到「診斷與實驗」跑一次測速，再照結果調整。改了之後下次翻譯時生效。") {
@@ -269,7 +353,7 @@ fun PerformanceScreen() {
                 listOf(1 to "1", 2 to "2", 4 to "4", 8 to "8"),
                 s.llmParallel,
                 { n -> g.settings.update { it.copy(llmParallel = n) } },
-                body = "畫面上有很多句時整頁比較快翻完；對話和字幕一次一句，不受影響",
+                body = "畫面上有很多句時整頁比較快翻完；用說的和字幕一次一句，不受影響",
             )
             SliderItem(
                 "語音辨識執行緒",
@@ -284,22 +368,76 @@ fun PerformanceScreen() {
                 listOf(2048 to "2048", 4096 to "4096", 8192 to "8192"),
                 s.llmContext,
                 { n -> g.settings.update { it.copy(llmContext = n) } },
-                body = "上下文長度（token）。越長越吃記憶體",
+                // 簡易模式的畫面不出現「token」這類用語（規格 §8）
+                body = if (pro) "上下文長度（token）。越長越吃記憶體" else "越長越吃記憶體，一般不用改",
             )
         }
     }
 }
 
-/** 診斷與實驗：測速、自我測試、實驗功能、當機紀錄。平常用不到。 */
+/**
+ * 診斷與實驗：測速、自我測試、實驗功能、當機紀錄（簡易模式也有）。平常用不到。
+ * 專業模式最上面多一組找問題用的：紀錄檔、匯出診斷資料、兩個開關（設計規格 S14）；簡易模式完全沒有這一組。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiagnosticsScreen() {
+    val g = App.graph
     val nav = LocalAppNav.current
     val context = LocalContext.current
+    val messenger = LocalMessenger.current
     val scope = rememberCoroutineScope()
+    val appName = stringResource(R.string.app_name)
+    val s by g.settings.state.collectAsState()
     var showCrashes by remember { mutableStateOf(false) }
     var crashes by remember { mutableStateOf<List<CrashReporter.Report>>(emptyList()) }
+    var exportOpen by rememberSaveable { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+
+    // 收集資料、寫成檔案，再交給系統的分享（[save] 是 false）或存到下載資料夾
+    fun export(save: Boolean) {
+        exporting = true
+        scope.launch {
+            val name = DiagnosticsFiles.fileName("jptranslator-diagnostics")
+            val text = runCatching { DiagnosticsFiles.collect(context, appName) }
+                .onFailure { AppLog.e("診斷", "匯出診斷資料失敗", it) }.getOrNull()
+            val problem = when {
+                text == null -> "匯出不了，原因記在紀錄檔裡"
+                save -> if (DiagnosticsFiles.saveToDownloads(context, name, text)) null else "存不進下載資料夾，請改用分享"
+                else -> {
+                    val file = runCatching { DiagnosticsFiles.write(context, name, text) }.getOrNull()
+                    if (file != null && DiagnosticsFiles.share(context, file, "$appName 診斷資料")) null else "分享不了，請改存到下載資料夾"
+                }
+            }
+            exporting = false
+            if (problem == null) {
+                exportOpen = false
+                if (save) messenger.show("已存到下載資料夾：$name")
+            } else {
+                messenger.show(problem)
+            }
+        }
+    }
+
     SubPage("診斷與實驗", onBack = nav.back) {
         HelpText("平常用不到。用來比較速度、確認辨識和翻譯正常，或回報問題。", Modifier.padding(horizontal = PagePadding + 8.dp))
+        if (s.proMode) {
+            val version by AppLog.version.collectAsState()
+            val lines = remember(version) { AppLog.snapshot() }
+            DiagnosticsProGroup(
+                logLines = lines.size,
+                logErrors = lines.count { it.level == AppLog.Level.ERROR },
+                debugOverlay = s.debugOverlay,
+                logText = s.logText,
+                onOpenLog = { nav.openLog() },
+                onExport = { exportOpen = true },
+                onDebugOverlay = { v -> g.settings.update { it.copy(debugOverlay = v) } },
+                onLogText = { v ->
+                    g.settings.update { it.copy(logText = v) }
+                    AppLog.i("設定", "紀錄檔包含原文和譯文：${if (v) "開" else "關"}")
+                },
+            )
+        }
         SpeedTestSection()
         SelfTestSection()
         ExperimentSection()
@@ -328,57 +466,101 @@ fun DiagnosticsScreen() {
             CrashReportDialog(crashes, title = "當機紀錄（${crashes.size} 筆）") { showCrashes = false }
         }
     }
-}
-
-/** 關於：版本、授權。 */
-@Composable
-fun AboutScreen() {
-    val g = App.graph
-    val nav = LocalAppNav.current
-    // 第一次呼叫會載入 llama.cpp 的原生函式庫，放到背景執行緒，避免卡住畫面
-    val systemInfo by produceState("") { value = withContext(Dispatchers.IO) { g.llm.systemInfo() } }
-    SubPage("關於", onBack = nav.back) {
-        SettingsGroup {
-            SettingsItem(stringResource(R.string.app_name), body = "版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
-            if (systemInfo.isNotBlank()) SettingsItem("推論引擎", body = systemInfo)
-        }
-        SettingsGroup("開放原始碼與模型授權") {
-            Text(
-                LICENSES,
-                Modifier.fillMaxWidth().padding(horizontal = PagePadding, vertical = 12.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    // 專業模式關掉了（從別的地方）就不留著面板
+    if (exportOpen && s.proMode) {
+        ModalBottomSheet(
+            onDismissRequest = { if (!exporting) exportOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            ExportDiagnosticsContent(withText = s.logText, busy = exporting, onShare = { export(save = false) }, onSave = { export(save = true) })
         }
     }
 }
 
-private val LICENSES = """
-    • llama.cpp（MIT License）— 本機翻譯模型推論
-    • Qualcomm GenieX（BSD-3-Clause＋Qualcomm 條款）— NPU 上的翻譯模型推論（內含 llama.cpp Hexagon 版）
-    • sherpa-onnx（Apache License 2.0）— 本機語音辨識與 VAD
-    • ONNX Runtime（MIT License）— 含 QNN 執行方式（NPU／GPU 語音辨識）
-    • Qualcomm AI Engine Direct（QNN）執行函式庫（Qualcomm 條款）— NPU／GPU 語音辨識
-    • Silero VAD（MIT License）、FireRedVAD（Apache License 2.0，小紅書）— 判斷有沒有人在說話
-    • OpenCC（Apache License 2.0）— 簡繁與台灣用語轉換字典
-    • Google ML Kit Text Recognition — 離線文字辨識（內建）
-    • PP-OCRv6（Apache License 2.0，百度 PaddlePaddle／PaddleOCR）— 離線文字辨識（另外下載）
-    • Anthropic Java SDK（MIT License）— Claude 雲端備援
-    • OkHttp（Apache License 2.0）— 其他雲端 AI（Gemini、OpenAI…）
-    • Kotlin、Jetpack Compose、CameraX（Apache License 2.0）
-    • 測速用的日文錄音：Mozilla Common Voice（CC0）
-    模型：
-    • Tencent Hy-MT3（Apache License 2.0）
-    • PLaMo 3 Translate（PLaMo Community License：個人、非商業使用免費）
-    • Index-Translate、Qwen3.5、Qwen3-ASR（Apache License 2.0）
-    • Gemma 4（Apache License 2.0）
-    • TranslateGemma（Gemma Terms of Use）
-    • SakuraLLM GalTransl v4、GalTransl 7B v3.7、Sakura 14B v2（CC BY-NC-SA 4.0：限非商業使用）
-    • SenseVoice（FunASR Model License）
-    • NVIDIA Parakeet TDT-CTC 0.6B ja（CC BY 4.0）
-    • Haas-ja v1.5、v1.0（Third Intelligence）、v1.0 對話版（DeNA）（Apache License 2.0）
-    • FireRedASR2、X-ASR、Cohere Transcribe、Cohere Transcribe 2.0 nano（Apache License 2.0）
-    • OpenAI Whisper（MIT License）
-    • ReazonSpeech k2 v2（Apache License 2.0）
-    • Moonshine 日文模型（Moonshine Community License：限非商業使用）
-""".trimIndent()
+/**
+ * 「診斷與實驗」最上面、專業模式才有的一組：紀錄檔、匯出診斷資料、在各頁顯示除錯資訊、紀錄檔包含原文和譯文。
+ * [logLines]、[logErrors]：這一次開 App 的紀錄有幾行、其中幾個錯誤（「紀錄檔」那一列的第二行）。
+ */
+@Composable
+internal fun DiagnosticsProGroup(
+    logLines: Int,
+    logErrors: Int,
+    debugOverlay: Boolean,
+    logText: Boolean,
+    onOpenLog: () -> Unit,
+    onExport: () -> Unit,
+    onDebugOverlay: (Boolean) -> Unit,
+    onLogText: (Boolean) -> Unit,
+) {
+    SettingsGroup("找問題") {
+        SettingsItem("紀錄檔", body = "這一次：${logSummary(logLines, logErrors)}", icon = Icons.Outlined.Description, onClick = onOpenLog)
+        RowDivider()
+        SettingsItem(
+            "匯出診斷資料",
+            body = "手機、設定、模型、紀錄檔整理成一個文字檔。不含 API 金鑰",
+            icon = Icons.Outlined.IosShare,
+            onClick = onExport,
+        )
+        RowDivider()
+        SwitchItem(
+            "在各頁顯示除錯資訊",
+            debugOverlay,
+            onDebugOverlay,
+            body = "每一句用的模型、在哪裡算、花多久。關掉後畫面和簡易模式一樣乾淨，選模型的功能還在",
+            icon = Icons.Outlined.Visibility,
+        )
+        RowDivider()
+        SwitchItem(
+            "紀錄檔包含原文和譯文",
+            logText,
+            onLogText,
+            body = if (logText) {
+                "開著：紀錄檔和匯出的診斷資料裡，會有你看過、聽過的內容。傳給別人之前先想一下"
+            } else {
+                "預設只記長度（例如「41 字」）。打開後，紀錄檔和匯出的診斷資料裡會有你看過、聽過的內容"
+            },
+            icon = Icons.Outlined.TextFields,
+        )
+    }
+}
+
+/**
+ * 匯出診斷資料的面板：先說清楚檔案裡有什麼、沒有什麼，再選要分享還是存到下載資料夾。
+ * [withText]：紀錄檔現在有沒有記原文和譯文。[busy]：正在整理資料。
+ */
+@Composable
+internal fun ExportDiagnosticsContent(withText: Boolean, busy: Boolean, onShare: () -> Unit, onSave: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = PagePadding)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("匯出診斷資料", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "把找問題需要的資料整理成一個文字檔：\n" +
+                "• 手機型號、晶片、記憶體、Android 版本\n" +
+                "• App 版本和所有設定\n" +
+                "• 已下載的模型、現在的組合、NPU 檢測結果\n" +
+                "• 最近一次測速和自我測試\n" +
+                "• 當機紀錄和紀錄檔",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (withText) {
+            Banner(
+                "「紀錄檔包含原文和譯文」開著：檔案裡會有你看過、聽過的內容。不想給別人看到的話，先關掉那個開關、清除紀錄檔再匯出。",
+                tone = Tone.WARNING,
+                title = "不含 API 金鑰，但有原文和譯文",
+            )
+        } else {
+            Banner("原文和譯文只記長度，名詞表和記住的句子也不會放進去。", title = "不含 API 金鑰，也沒有原文和譯文")
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onSave, Modifier.weight(1f), enabled = !busy) { Text("存到下載") }
+            Button(onClick = onShare, Modifier.weight(1f), enabled = !busy) { Text("分享") }
+        }
+    }
+}

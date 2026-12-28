@@ -8,14 +8,30 @@ import kotlin.math.max
  *
  * 只存很小的一張圖（一格 [cell] 個像素），畫的時候放大、平滑內插就是模糊的樣子，不用真的對整塊做大範圍的模糊。
  * [box] 是它蓋住的範圍（畫面座標；最右、最下的一格可能超出去一點），[colors] 一列一列排、每列 [cols] 格，都是不透明的 ARGB。
+ *
+ * 霧要濃到底下的原文和花紋看不出來（設計規格 §9）：模糊的範圍是一開始的兩倍（[RADIUS]），
+ * 模糊完再往那一塊的底色靠四成（[TOWARD_BASE]）。相機和螢幕翻譯共用，要調只調這裡。
  */
 class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
     val rows: Int get() = colors.size / cols
 
+    /** 同一塊霧搬到別的位置（相機晃了一下、那一塊字跟著移動時，霧跟著框走，不用重做）。 */
+    fun moved(dx: Int, dy: Int): Fog =
+        if (dx == 0 && dy == 0) this else Fog(Box(box.left + dx, box.top + dy, box.right + dx, box.bottom + dy), cell, cols, colors)
+
     companion object {
-        /** 模糊幾次、每次看左右幾格：三次的平均很接近高斯模糊。 */
+        /**
+         * 模糊幾次、每次看左右幾格：三次的平均很接近高斯模糊。
+         * 一格大約是四分之一個字，左右各兩格、做三次，等於看到一個半字以外：漫畫的網點、招牌的紋路都糊成一片。
+         */
         private const val PASSES = 3
-        private const val RADIUS = 1
+        private const val RADIUS = 2
+
+        /**
+         * 模糊完再往底色靠多少。只靠模糊的話，筆畫粗、背景花的地方還是隱約看得到原文的形狀；
+         * 往底色靠四成之後看不出來，又還留著背景原本的明暗和顏色，不像另外貼了一塊色塊。
+         */
+        const val TOWARD_BASE = 0.4f
 
         /** 筆畫往外多算幾個像素。 */
         private const val EDGE = 2
@@ -64,7 +80,7 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
             val colors = IntArray(cols * rows) { i ->
                 val n = acc[3][i]
                 // 附近全是筆畫：不知道背景是什麼，用底色
-                val c = if (n < 0.02f) ink.background else rgb(acc[0][i] / n, acc[1][i] / n, acc[2][i] / n)
+                val c = if (n < 0.02f) ink.background else mix(rgb(acc[0][i] / n, acc[1][i] / n, acc[2][i] / n), ink.background, TOWARD_BASE)
                 readable(c, ink).also { if (delta(it, ink.background) > FLAT) flat = false }
             }
             return if (flat) null else Fog(box, cell, cols, colors)

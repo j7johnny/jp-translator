@@ -45,6 +45,9 @@ enum class Tab(val key: String, val label: String, val icon: ImageVector, val se
 enum class Page {
     SETTINGS,
 
+    /** 螢幕翻譯的浮動按鈕外觀（從螢幕頁進來）。 */
+    BUBBLE_LOOK,
+
     /** 影片轉字幕：工作清單 → 逐句內容。 */
     VIDEO,
 

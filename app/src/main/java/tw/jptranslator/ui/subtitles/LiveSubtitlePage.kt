@@ -9,18 +9,17 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,27 +30,30 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.FormatSize
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,17 +61,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import kotlin.math.roundToInt
 import tw.jptranslator.App
+import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
-import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.QuickTiles
 import tw.jptranslator.service.SubtitleBus
@@ -77,31 +80,36 @@ import tw.jptranslator.service.SubtitleLine
 import tw.jptranslator.service.SubtitleService
 import tw.jptranslator.service.SubtitleSource
 import tw.jptranslator.ui.components.Banner
-import tw.jptranslator.ui.components.ChoiceCard
 import tw.jptranslator.ui.components.ContextBar
+import tw.jptranslator.ui.components.ContextEnd
+import tw.jptranslator.ui.components.DebugLine
+import tw.jptranslator.ui.components.FailureCard
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.LanguagePair
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PagePadding
+import tw.jptranslator.ui.components.PermissionGuide
+import tw.jptranslator.ui.components.PermissionNeed
 import tw.jptranslator.ui.components.PrimaryActionBar
 import tw.jptranslator.ui.components.SectionHeader
-import tw.jptranslator.ui.components.SliderItem
 import tw.jptranslator.ui.components.StatusChip
 import tw.jptranslator.ui.components.StatusKind
-import tw.jptranslator.ui.components.SwitchItem
 import tw.jptranslator.ui.components.Tone
 import tw.jptranslator.ui.components.findActivity
+import tw.jptranslator.ui.components.rememberResumeTick
 import tw.jptranslator.ui.engine.EngineChip
 import tw.jptranslator.ui.engine.SetupCard
 import tw.jptranslator.ui.nav.LocalAppNav
 import tw.jptranslator.ui.theme.forLang
 
 /*
- * 「字幕 → 即時字幕」：擷取手機播放的聲音（或麥克風），邊聽邊翻，字幕浮在其他 App 上面。
- * 真正的工作在 SubtitleService；這裡負責選來源和語言、要權限、開始和停止，以及在頁面上顯示同一份字幕。
+ * 「字幕」頁（設計規格 S5）：擷取手機播放的聲音（或麥克風），邊聽邊翻，字幕浮在其他 App 上面。
+ * 真正的工作在 SubtitleService；這裡負責選來源和語言、權限、開始和停止，以及在頁面上顯示最近的字幕。
  *
- * 這一頁的東西分散在骨架的四個位置（標題列的動作、情境列、內容、貼底的按鈕），
- * 所以狀態先收在 [LiveSubtitleState]，再由 [SubtitlesScreen] 放到各個位置。
+ * 分三層：
+ * - [rememberLiveSubtitleState]：碰 Android 的部分（權限、系統的擷取詢問、服務），整理成 [LiveUi]＋[LiveCalls]。
+ * - [LiveContextBar]、[LiveContent]、[LiveActionBar]、[LivePermissionGuide]：拿狀態就能畫，放在頁面骨架的各個位置。
+ * - [SubtitlesScreen]：把上面兩層接起來。
  */
 
 /**
@@ -109,34 +117,65 @@ import tw.jptranslator.ui.theme.forLang
  */
 private val FIXED_LANG = Lang.JA
 
-/** 按了開始卻被擋下來的原因：留在頁面上，帶一顆處理的按鈕。 */
-internal enum class LiveIssue {
-    /** 沒有錄音權限（擷取手機播放的聲音也需要） */
-    MIC_DENIED,
+/** 這一頁要畫的東西。 */
+internal data class LiveUi(
+    val running: Boolean = false,
+    /** 聲音來源是麥克風。還沒開始時是選的那一個；執行中是實際在聽的（中途可能改用麥克風）。 */
+    val useMic: Boolean = false,
+    /** 聽哪一種語言；null 是自動偵測。 */
+    val lang: Lang? = Lang.JA,
+    /** 語音辨識模型和翻譯模型都有了，可以開始。缺什麼由上面的準備卡說明。 */
+    val ready: Boolean = true,
+    /** 還不能開始時，主要按鈕先處理的那件事；[ready] 時是 null。 */
+    val fix: LiveFix? = null,
+    /** 正在等系統的擷取詢問：按鈕先停用，免得連按兩次。 */
+    val asking: Boolean = false,
+    /** 服務留下的狀態文字：正常聆聽中的說明，或出了什麼事（見 [isLiveProblem]）。 */
+    val status: String = "",
+    /** 按了開始，但沒有同意系統的擷取詢問。 */
+    val captureDenied: Boolean = false,
+    /** 聽的是手機播放的聲音，已經連續 10 秒收不到任何聲音。 */
+    val silent: Boolean = false,
+    val lines: List<SubtitleLine> = emptyList(),
+    /** 還沒說完的那一句（辨識到一半）。 */
+    val partial: String = "",
+    val showOriginal: Boolean = true,
+    /** 顯示「加到快速設定面板」的小提示。 */
+    val tileHint: Boolean = false,
+    /** 專業模式：這一次用了幾次紀錄（「新翻 3・這一次 1・跨次 0」）。 */
+    val memory: String? = null,
+)
 
-    /** 沒有同意「螢幕錄製／投放」，拿不到手機播放的聲音 */
-    CAPTURE_DENIED,
-}
+/** 這一頁上的操作。 */
+internal class LiveCalls(
+    val onStart: () -> Unit = {},
+    val onStop: () -> Unit = {},
+    /** 還不能開始時按主要按鈕（[LiveUi.fix]）：下載、設定雲端，或去下載內容。 */
+    val onFix: (LiveFix) -> Unit = {},
+    /** 還沒開始時選聲音來源（true＝麥克風）。 */
+    val onUseMic: (Boolean) -> Unit = {},
+    /** 執行中直接改用麥克風（和浮動字幕上那一顆做同一件事）。 */
+    val onSwitchToMic: () -> Unit = {},
+    val onLang: (Lang?) -> Unit = {},
+    val onClear: () -> Unit = {},
+    val onAddTile: () -> Unit = {},
+    val onDismissTile: () -> Unit = {},
+    /** 專業模式：點沒翻成那一句的除錯資訊，跳到紀錄檔的那一行。 */
+    val onOpenLog: (Long) -> Unit = {},
+)
 
 internal class LiveSubtitleState(
-    val running: Boolean,
-    val useMic: Boolean,
-    /** 聽哪一種語言；null 是自動偵測 */
-    val lang: Lang?,
-    val hasAsr: Boolean,
-    val canOverlay: Boolean,
-    val issue: LiveIssue?,
+    val ui: LiveUi,
+    val calls: LiveCalls,
+    val perms: LivePerms,
     val listState: LazyListState,
-    val start: () -> Unit,
-    val stop: () -> Unit,
-    val setUseMic: (Boolean) -> Unit,
-    val setLang: (Lang?) -> Unit,
-    val openOverlaySettings: () -> Unit,
     val grantMic: () -> Unit,
+    val grantOverlay: () -> Unit,
+    val grantNotify: () -> Unit,
 )
 
 /**
- * [autoStart]：從捷徑或快速設定方塊進來時，打開這一頁就直接開始。
+ * [autoStart]：從捷徑或快速設定方塊進來時，打開這一頁就直接開始（權限、模型都齊了才會）。
  */
 @Composable
 internal fun rememberLiveSubtitleState(autoStart: Boolean, onAutoStartConsumed: () -> Unit): LiveSubtitleState {
@@ -145,50 +184,84 @@ internal fun rememberLiveSubtitleState(autoStart: Boolean, onAutoStartConsumed: 
     val nav = LocalAppNav.current
     val messenger = LocalMessenger.current
     val running by SubtitleBus.running.collectAsState()
+    val status by SubtitleBus.status.collectAsState()
     val lines by SubtitleBus.lines.collectAsState()
     val partial by SubtitleBus.partial.collectAsState()
+    val liveSource by SubtitleBus.source.collectAsState()
+    val silent by SubtitleBus.silent.collectAsState()
     val settings by g.settings.state.collectAsState()
     val states by g.models.states.collectAsState()
 
     // 來源和語言記在設定裡：下次、或從快速設定方塊開始時，用的是上次的選擇
     val source = if (settings.subtitleUseMic) SubtitleSource.MIC else SubtitleSource.PLAYBACK
     val autoLang = settings.subtitleAutoLang
-    var issue by remember { mutableStateOf<LiveIssue?>(null) }
+    val lang: Lang? = if (autoLang) null else FIXED_LANG
+
+    // ── 權限：從系統設定、系統的詢問視窗回來時重新檢查 ──
+    val resumed = rememberResumeTick()
+    var answered by remember { mutableIntStateOf(0) }
+    val perms = remember(resumed, answered) {
+        LivePerms(
+            mic = context.granted(Manifest.permission.RECORD_AUDIO),
+            overlay = Settings.canDrawOverlays(context),
+            notify = context.granted(Manifest.permission.POST_NOTIFICATIONS),
+        )
+    }
+    val grantMic = rememberAsk(Manifest.permission.RECORD_AUDIO) { answered++ }
+    val grantNotify = rememberAsk(Manifest.permission.POST_NOTIFICATIONS) { answered++ }
+
+    // ── 模型：語音辨識和翻譯都要有 ──
+    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang, UseCase.LIVE_SUBTITLE) || settings.cloudAsrEnabled }
+    val canTranslate = remember(states, settings) {
+        val local = g.translator.localModel(UseCase.LIVE_SUBTITLE) != null
+        when (settings.engineMode) {
+            EngineMode.CLOUD_ONLY -> settings.cloudReady
+            EngineMode.LOCAL_ONLY -> local
+            else -> local || settings.cloudReady
+        }
+    }
+    val ready = hasAsr && canTranslate
+    // 還不能開始時，主要按鈕先處理哪件事
+    val recommended = remember(settings.pack) { Recommended.ids(UseCase.LIVE_SUBTITLE) }
+    val fix = remember(ready, states, settings, recommended) {
+        val missing = g.models.missing(recommended)
+        liveFix(
+            ready = ready,
+            cloudBlocked = settings.engineMode == EngineMode.CLOUD_ONLY && !settings.cloudReady,
+            missing = missing.isNotEmpty(),
+            downloading = missing.any { states[it.id] is InstallState.Downloading },
+        )
+    }
+
+    var captureDenied by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
     // 從捷徑、快速設定方塊開始的：開始之後自動退到背景，回到原本在看的 App
     var leaveAfterStart by remember { mutableStateOf(false) }
     fun started() {
-        issue = null
+        captureDenied = false
         if (leaveAfterStart) {
             leaveAfterStart = false
             context.findActivity()?.moveTaskToBack(true)
         }
     }
-    var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-
-    // 從系統設定回來時重新檢查懸浮視窗權限
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            canOverlay = Settings.canDrawOverlays(context)
-            // 在系統設定裡補了錄音權限：提醒不用留著
-            if (issue == LiveIssue.MIC_DENIED && context.granted(Manifest.permission.RECORD_AUDIO)) issue = null
-        }
-    }
-
-    val lang: Lang? = if (autoLang) null else FIXED_LANG
-    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang, UseCase.LIVE_SUBTITLE) || settings.cloudAsrEnabled }
 
     val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        asking = false
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             SubtitleService.start(context, SubtitleSource.PLAYBACK, lang, result.resultCode, result.data)
             started()
         } else {
             leaveAfterStart = false
-            issue = LiveIssue.CAPTURE_DENIED
+            captureDenied = true
         }
     }
 
-    fun launch() {
+    fun start() {
+        // 缺權限時整頁是引導、缺模型時按鈕是停用的；這裡再擋一次是給「打開就直接開始」用
+        if (!ready || !perms.allGranted || asking || SubtitleBus.running.value) {
+            leaveAfterStart = false
+            return
+        }
         if (source == SubtitleSource.PLAYBACK) {
             val mpm = context.getSystemService(MediaProjectionManager::class.java)
             val intent = if (Build.VERSION.SDK_INT >= 34) {
@@ -196,6 +269,7 @@ internal fun rememberLiveSubtitleState(autoStart: Boolean, onAutoStartConsumed: 
             } else {
                 mpm.createScreenCaptureIntent()
             }
+            asking = true
             projectionLauncher.launch(intent)
         } else {
             SubtitleService.start(context, SubtitleSource.MIC, lang)
@@ -203,36 +277,11 @@ internal fun rememberLiveSubtitleState(autoStart: Boolean, onAutoStartConsumed: 
         }
     }
 
-    // 通知只是用來顯示「字幕執行中」；沒給也照樣開始
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { launch() }
-    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) {
-            leaveAfterStart = false
-            issue = LiveIssue.MIC_DENIED
-        } else if (!context.granted(Manifest.permission.POST_NOTIFICATIONS)) {
-            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            launch()
-        }
-    }
-
-    fun start() {
-        when {
-            !hasAsr -> nav.openModels(ModelKind.ASR)
-            !context.granted(Manifest.permission.RECORD_AUDIO) -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
-            !context.granted(Manifest.permission.POST_NOTIFICATIONS) -> notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else -> launch()
-        }
-    }
-
     LaunchedEffect(autoStart) {
         if (autoStart) {
             onAutoStartConsumed()
-            if (!SubtitleBus.running.value) {
-                // 沒有懸浮視窗權限時字幕只會顯示在這一頁，那就留在 App 裡
-                leaveAfterStart = hasAsr && Settings.canDrawOverlays(context)
-                start()
-            }
+            leaveAfterStart = true
+            start()
         }
     }
 
@@ -254,215 +303,263 @@ internal fun rememberLiveSubtitleState(autoStart: Boolean, onAutoStartConsumed: 
         if (running && follow && count > 0) listState.animateScrollToItem(count - 1)
     }
 
-    return LiveSubtitleState(
+    // 每多一句就重新讀一次計數（計數在記憶體裡，讀一下很便宜）
+    val memory = remember(running, lines, settings.showDebug) {
+        if (running && settings.showDebug) g.memory.counts(UseCase.LIVE_SUBTITLE).label() else null
+    }
+
+    val ui = LiveUi(
         running = running,
-        useMic = settings.subtitleUseMic,
+        useMic = if (running) (liveSource ?: source) == SubtitleSource.MIC else settings.subtitleUseMic,
         lang = lang,
-        hasAsr = hasAsr,
-        canOverlay = canOverlay,
-        issue = issue,
-        listState = listState,
-        start = { start() },
-        stop = { SubtitleService.stop(context) },
-        setUseMic = { mic ->
-            issue = null
+        ready = ready,
+        fix = fix,
+        asking = asking,
+        status = status,
+        captureDenied = captureDenied,
+        silent = silent,
+        lines = lines,
+        partial = partial,
+        showOriginal = settings.subtitleShowOriginal,
+        // 小提示只在沒有別的事要處理時出現：一次只講一件事
+        tileHint = !running && !settings.subtitleTileAdded && ready && !captureDenied && !isLiveProblem(status),
+        memory = memory,
+    )
+    val calls = LiveCalls(
+        onStart = { start() },
+        onStop = { SubtitleService.stop(context) },
+        onFix = { what ->
+            when (what) {
+                LiveFix.DOWNLOAD -> g.models.downloadAll(recommended)
+                LiveFix.CLOUD -> nav.openEngine()
+                LiveFix.MANAGE -> nav.openDownloads()
+                LiveFix.DOWNLOADING -> {}
+            }
+        },
+        onUseMic = { mic ->
+            captureDenied = false
             g.settings.update { it.copy(subtitleUseMic = mic) }
         },
-        setLang = { picked ->
+        onSwitchToMic = { SubtitleService.useMic(context) },
+        onLang = { picked ->
             g.settings.update { it.copy(subtitleAutoLang = picked != FIXED_LANG) }
             if (picked != null && picked != FIXED_LANG) {
                 messenger.show("${picked.label}的聲音要用「自動偵測」才聽得懂，已經切換")
             }
         },
-        openOverlaySettings = {
+        onClear = { SubtitleBus.clear() },
+        onAddTile = {
+            QuickTiles.requestAdd(context, screen = false) {
+                g.settings.update { it.copy(subtitleTileAdded = true) }
+            }
+        },
+        onDismissTile = { g.settings.update { it.copy(subtitleTileAdded = true) } },
+        onOpenLog = { nav.openLog(it) },
+    )
+    return LiveSubtitleState(
+        ui = ui,
+        calls = calls,
+        perms = perms,
+        listState = listState,
+        grantMic = grantMic,
+        grantOverlay = {
             runCatching {
                 context.startActivity(
                     Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
                 )
             }
         },
-        grantMic = {
-            // 拒絕過兩次之後系統不會再問，只能到系統設定裡開
-            val activity = context.findActivity()
-            if (activity != null && ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)) {
-                start()
-            } else {
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
-                    )
-                }
-            }
-        },
+        grantNotify = grantNotify,
     )
 }
 
 private fun Context.granted(permission: String): Boolean =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
-/** 標題列上的動作：字幕樣式。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 〔去允許〕：先請系統跳出詢問。拒絕過兩次之後系統不會再問、馬上就回「不允許」——
+ * 那種情況直接帶去系統設定的 App 頁面，不然按了什麼都沒發生。[onAnswer]：有結果了（重新檢查權限）。
+ */
 @Composable
-internal fun LiveActions() {
-    var showStyle by rememberSaveable { mutableStateOf(false) }
-    IconButton(onClick = { showStyle = true }) { Icon(Icons.Outlined.FormatSize, "字幕樣式") }
-    if (showStyle) {
-        ModalBottomSheet(onDismissRequest = { showStyle = false }) { SubtitleStyleContent() }
-    }
-}
-
-/** 浮動字幕的樣子。字幕顯示中也可以調整，馬上看得到效果。 */
-@Composable
-internal fun SubtitleStyleContent() {
-    val g = App.graph
-    val settings by g.settings.state.collectAsState()
-    SheetColumn {
-        SheetHeader("字幕樣式", "字幕顯示中也可以調整，馬上看得到效果。")
-        SliderItem(
-            "字幕大小",
-            value = settings.subtitleFontSp.toFloat(),
-            onValueChange = { v -> g.settings.update { it.copy(subtitleFontSp = v.roundToInt()) } },
-            valueRange = 14f..40f,
-            valueLabel = "${settings.subtitleFontSp} sp",
-            steps = 25,
-        )
-        SliderItem(
-            "背景不透明度",
-            value = settings.subtitleOpacity,
-            onValueChange = { v -> g.settings.update { it.copy(subtitleOpacity = v) } },
-            valueRange = 0.2f..1f,
-            valueLabel = "${(settings.subtitleOpacity * 100).toInt()}%",
-        )
-        SwitchItem(
-            "同時顯示原文",
-            checked = settings.subtitleShowOriginal,
-            onCheckedChange = { v -> g.settings.update { it.copy(subtitleShowOriginal = v) } },
-            body = "譯文上面多一行聽到的原文。",
-        )
-    }
-}
-
-/** 情境列：聽哪一種語言（或自動偵測）＋引擎晶片。字幕顯示中不能換語言。 */
-@Composable
-internal fun LiveContextBar(state: LiveSubtitleState, modifier: Modifier = Modifier) {
-    ContextBar(modifier) {
-        LanguagePair(state.lang, state.setLang, allowAuto = true, enabled = !state.running, swappable = false)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { EngineChip() }
-    }
-}
-
-@Composable
-internal fun LiveContent(state: LiveSubtitleState, padding: PaddingValues) {
+private fun rememberAsk(permission: String, onAnswer: () -> Unit): () -> Unit {
     val context = LocalContext.current
-    val g = App.graph
-    val settings by g.settings.state.collectAsState()
-    val status by SubtitleBus.status.collectAsState()
-    val lines by SubtitleBus.lines.collectAsState()
-    val partial by SubtitleBus.partial.collectAsState()
-    val running = state.running
-    // 現在的狀態：聆聽中、出錯，或是還沒開始。停止的原因（沒有授權、模型載入失敗…）服務會留在 status 裡
-    val listening = running && (status.isBlank() || status.startsWith("正在聽"))
+    var askedAt by remember { mutableLongStateOf(0L) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onAnswer()
+        // 系統的詢問視窗有出現的話，人按得再快也要半秒以上
+        if (!granted && SystemClock.elapsedRealtime() - askedAt < 500) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+                )
+            }
+        }
+    }
+    return {
+        askedAt = SystemClock.elapsedRealtime()
+        launcher.launch(permission)
+    }
+}
+
+/**
+ * 權限引導（設計規格 S12）：麥克風、顯示在其他 App 上層、通知還沒給齊時，整頁只有它。
+ * 擷取螢幕沒辦法事先允許，列出來說明、標「開始時詢問」。
+ */
+@Composable
+internal fun LivePermissionGuide(
+    perms: LivePerms,
+    onMic: () -> Unit,
+    onOverlay: () -> Unit,
+    onNotify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val needs = LivePermission.entries.map { p ->
+        PermissionNeed(
+            icon = when (p) {
+                LivePermission.MIC -> Icons.Outlined.Mic
+                LivePermission.OVERLAY -> Icons.Outlined.Layers
+                LivePermission.NOTIFY -> Icons.Outlined.Notifications
+                LivePermission.CAPTURE -> Icons.AutoMirrored.Outlined.ScreenShare
+            },
+            name = p.title,
+            why = p.why,
+            state = perms.state(p),
+            onGrant = when (p) {
+                LivePermission.MIC -> onMic
+                LivePermission.OVERLAY -> onOverlay
+                LivePermission.NOTIFY -> onNotify
+                LivePermission.CAPTURE -> ({})
+            },
+        )
+    }
+    PermissionGuide(LiveText.PERMISSION_LEAD, needs, LiveText.PERMISSION_FOOTER, modifier)
+}
+
+/** 情境列：聽哪一種語言（或自動偵測）；專業模式右邊多引擎晶片。字幕顯示中不能換語言。 */
+@Composable
+internal fun LiveContextBar(ui: LiveUi, onLang: (Lang?) -> Unit, modifier: Modifier = Modifier) {
+    ContextBar(modifier) {
+        LanguagePair(ui.lang, onLang, allowAuto = true, enabled = !ui.running, swappable = false)
+        ContextEnd { EngineChip(useCase = UseCase.LIVE_SUBTITLE) }
+    }
+}
+
+/**
+ * 缺模型時最上面的卡片：準備卡（翻譯模型、建議的模型）和「還缺語音辨識模型」。
+ * 兩張都是「沒事就什麼都不畫」，所以不另外包一層：包了的話沒事時也會多佔一格間距。
+ */
+@Composable
+internal fun LiveSetup(modifier: Modifier = Modifier) {
+    SetupCard(modifier, useCase = UseCase.LIVE_SUBTITLE)
+    AsrMissingBanner(UseCase.LIVE_SUBTITLE, modifier)
+}
+
+/**
+ * 這一頁的內容。還沒開始：聲音來源兩張卡＋Netflix 的說明；執行中：狀態＋最近兩句字幕。
+ * [setup]：缺模型時最上面的卡片（[LiveSetup]）；畫面測試可以換成別的或不給。
+ */
+@Composable
+internal fun LiveContent(
+    ui: LiveUi,
+    calls: LiveCalls,
+    padding: PaddingValues,
+    listState: LazyListState = rememberLazyListState(),
+    setup: @Composable (Modifier) -> Unit = {},
+) {
     val side = Modifier.padding(horizontal = PagePadding)
+    val problem = isLiveProblem(ui.status)
+    // 預設只顯示最近兩句；想回頭看可以展開成全部
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val shown = recentLines(ui.lines, showAll)
 
     LazyColumn(
-        state = state.listState,
+        state = listState,
         modifier = Modifier.fillMaxSize().padding(padding),
         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 要處理的事和選項放在同一個項目裡：沒有東西要顯示的卡片（例如準備卡）才不會留下空隙
-        item(key = "setup") {
+        item(key = "top") {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SetupCard(side)
-                if (!state.hasAsr) AsrMissingBanner(UseCase.LIVE_SUBTITLE, side)
-
-                if (!running) {
-                    SourceChoice(state.useMic, state.setUseMic)
-                    Text(
-                        "開始之後，播放影音時畫面上會浮出翻譯字幕；字幕可以拖曳，點一下切換顯示原文。",
-                        side,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    when (state.issue) {
-                        LiveIssue.MIC_DENIED -> Banner(
-                            "要有錄音權限才能擷取聲音；手機播放的聲音也一樣。",
-                            side,
-                            title = "需要錄音權限",
-                            actionLabel = "授權",
-                            onAction = state.grantMic,
-                        )
-                        LiveIssue.CAPTURE_DENIED -> Banner(
-                            "要允許「螢幕錄製／投放」才能擷取手機播放的聲音。只會錄聲音，不會錄畫面。",
-                            side,
-                            title = "還沒有允許擷取聲音",
-                            actionLabel = "再試一次",
-                            onAction = state.start,
-                            secondaryLabel = "改用麥克風",
-                            onSecondary = { state.setUseMic(true) },
-                        )
-                        null -> {}
-                    }
-                    if (!state.canOverlay) {
+                setup(side)
+                if (ui.running) {
+                    StatusChip(StatusKind.LIVE, "聆聽中・" + (if (ui.useMic) SubtitleSource.MIC else SubtitleSource.PLAYBACK).label, side)
+                    if (problem) FailureCard(ui.status, side)
+                    if (ui.silent && !ui.useMic) {
                         Banner(
-                            "開啟「顯示在其他應用程式上層」，字幕才能浮在其他 App 上面；沒開的話只會顯示在這一頁。",
+                            LiveText.SILENT_BODY,
                             side,
-                            title = "還缺一個權限",
-                            actionLabel = "去開啟",
-                            onAction = state.openOverlaySettings,
+                            tone = Tone.WARNING,
+                            title = LiveText.SILENT_TITLE,
+                            actionLabel = LiveText.USE_MIC,
+                            onAction = calls.onSwitchToMic,
                         )
                     }
-                }
-
-                when {
-                    listening -> {
-                        StatusChip(StatusKind.LIVE, "聆聽中・" + if (state.useMic) "麥克風" else "手機聲音", side)
-                        HelpText(
-                            if (state.canOverlay) {
-                                "切到其他 App 也會顯示字幕；字幕可以拖曳，點一下切換顯示原文。"
-                            } else {
-                                "還沒開啟「顯示在其他應用程式上層」，字幕只會顯示在這一頁。"
-                            },
+                    HelpText(LiveText.WHILE_RUNNING, side)
+                } else {
+                    // 上一次為什麼停下來、為什麼沒開始成功
+                    if (problem) FailureCard(ui.status, side, onRetry = if (ui.ready) calls.onStart else null)
+                    if (ui.captureDenied) {
+                        Banner(
+                            "按開始時系統會問要不要擷取，同意了才收得到手機播放的聲音。只取聲音，不看畫面。",
                             side,
+                            title = "還沒有允許擷取",
+                            actionLabel = "再試一次",
+                            onAction = calls.onStart,
+                            secondaryLabel = LiveText.USE_MIC,
+                            onSecondary = { calls.onUseMic(true) },
                         )
                     }
-                    status.isNotBlank() -> Banner(status, side, tone = Tone.ERROR)
-                }
-
-                // 小提示排在最後面：還有權限、模型要處理時先不出現，一次只講一件事
-                if (!running && !settings.subtitleTileAdded && state.hasAsr && state.canOverlay && state.issue == null) {
-                    Banner(
-                        "加到快速設定面板：看影片時從上方往下拉，點一下就能開始或停止字幕。",
-                        side,
-                        title = "更快開始",
-                        actionLabel = "加入",
-                        onAction = {
-                            QuickTiles.requestAdd(context, screen = false) {
-                                g.settings.update { it.copy(subtitleTileAdded = true) }
-                            }
-                        },
-                        onDismiss = { g.settings.update { it.copy(subtitleTileAdded = true) } },
-                    )
+                    SourceChoice(ui.useMic, calls.onUseMic)
+                    // 固定放在聲音來源下面：不用等收不到聲音才看到
+                    Banner(LiveText.NETFLIX_BODY, side, title = LiveText.NETFLIX_TITLE)
+                    HelpText(LiveText.AFTER_START, side)
+                    if (ui.tileHint) {
+                        Banner(
+                            "加到快速設定面板：看影片時從上方往下拉，點一下就能開始或停止字幕。",
+                            side,
+                            title = "更快開始",
+                            actionLabel = "加入",
+                            onAction = calls.onAddTile,
+                            onDismiss = calls.onDismissTile,
+                        )
+                    }
                 }
             }
         }
 
-        if (lines.isNotEmpty()) {
+        if (ui.running || ui.lines.isNotEmpty()) {
             item(key = "header") {
-                Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SectionHeader(if (running) "字幕內容" else "上次的字幕", Modifier.weight(1f))
-                    TextButton(onClick = { SubtitleBus.clear() }) { Text("清除") }
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SectionHeader(if (ui.running) "最近的字幕" else "上次的字幕", Modifier.weight(1f))
+                        if (ui.lines.size > RECENT_LINES) {
+                            TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "只看最近 $RECENT_LINES 句" else "全部 ${ui.lines.size} 句") }
+                        }
+                        if (ui.lines.isNotEmpty()) TextButton(onClick = calls.onClear) { Text("清除") }
+                    }
+                    DebugLine(ui.memory?.let { "記住翻過的句子：$it" }, side)
                 }
             }
         }
-        items(lines, key = { it.id }) { line -> SubtitleRow(line, settings.subtitleShowOriginal, side) }
-        if (running && partial.isNotBlank()) {
+        if (ui.running && ui.lines.isEmpty() && ui.partial.isBlank()) {
+            item(key = "waiting") {
+                Text(
+                    "聽到的話翻好之後會出現在這裡。",
+                    side,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+        }
+        items(shown, key = { it.id }) { line -> SubtitleRow(line, ui.showOriginal, large = !showAll, calls.onOpenLog, side) }
+        if (ui.running && ui.partial.isNotBlank()) {
             item(key = "partial") {
                 // 還沒說完的那一句（辨識到一半）
                 Text(
-                    partial,
+                    ui.partial,
                     side,
-                    style = MaterialTheme.typography.bodyMedium.forLang(state.lang ?: FIXED_LANG),
+                    style = MaterialTheme.typography.bodyMedium.forLang(ui.lang ?: FIXED_LANG),
                     color = MaterialTheme.colorScheme.outline,
                 )
             }
@@ -471,72 +568,120 @@ internal fun LiveContent(state: LiveSubtitleState, padding: PaddingValues) {
     }
 }
 
-/** 聲音來源：兩張並排的卡片，一樣高。 */
+/** 聲音來源：兩張上下排的選項卡，選一個。 */
 @Composable
 private fun SourceChoice(useMic: Boolean, onUseMic: (Boolean) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionHeader("聲音來源")
-        Row(Modifier.padding(horizontal = PagePadding).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ChoiceCard(
-                "手機聲音",
-                selected = !useMic,
-                onClick = { onUseMic(false) },
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                body = "影片、直播、Podcast 等任何 App 播放的聲音。",
-                icon = Icons.Outlined.Smartphone,
-            )
-            ChoiceCard(
-                "麥克風",
-                selected = useMic,
-                onClick = { onUseMic(true) },
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                body = "現場的廣播、電視、談話；不讓擷取聲音的 App 也用這個。",
-                icon = Icons.Outlined.Mic,
-            )
+        SourceCard(
+            SubtitleSource.PLAYBACK.label,
+            "影片、直播、Podcast；字幕浮在畫面上",
+            Icons.Outlined.ClosedCaption,
+            selected = !useMic,
+            onClick = { onUseMic(false) },
+        )
+        SourceCard(
+            SubtitleSource.MIC.label,
+            "現場的聲音：電視、廣播、對方說的話",
+            Icons.Outlined.Mic,
+            selected = useMic,
+            onClick = { onUseMic(true) },
+        )
+    }
+}
+
+/**
+ * 選項卡（設計規格 §7）：單選；選中的有主色框和淺底。圓鈕在左、圖示在右，整張都可以點。
+ * 共用的 ChoiceCard 是並排用的直式卡片、選中沒有主色框，這裡要整列寬的橫式，所以先寫在這一頁。
+ */
+@Composable
+private fun SourceCard(title: String, body: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding).semantics { role = Role.RadioButton },
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) scheme.primaryContainer else scheme.surface,
+        contentColor = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+        border = if (selected) BorderStroke(2.dp, scheme.primary) else BorderStroke(1.dp, scheme.outlineVariant),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = selected, onClick = null)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(body, style = MaterialTheme.typography.bodySmall, color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(12.dp))
+            Icon(icon, null, Modifier.size(24.dp), tint = if (selected) scheme.primary else scheme.onSurfaceVariant)
         }
     }
 }
 
-/** 一句字幕：譯文是重點，原文退一階。 */
+/**
+ * 一句字幕：譯文是重點，原文退一階。專業模式下面多一行除錯資訊（語音、翻譯各用什麼、花多久、延遲、新翻或紀錄）；
+ * 沒翻成的那一句，點那一行直接看紀錄檔裡的原因。
+ * [large]：只顯示最近兩句時字大一點；展開成全部時用一般大小。
+ */
 @Composable
-private fun SubtitleRow(line: SubtitleLine, showOriginal: Boolean, modifier: Modifier = Modifier) {
+private fun SubtitleRow(line: SubtitleLine, showOriginal: Boolean, large: Boolean, onOpenLog: (Long) -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (showOriginal) {
-            Text(line.source, style = MaterialTheme.typography.bodyMedium.forLang(line.from), color = scheme.onSurfaceVariant)
+            Text(line.source, style = type.bodyMedium.forLang(line.from), color = scheme.onSurfaceVariant)
         }
         Text(
             line.translation.ifEmpty { "翻譯中…" },
-            style = MaterialTheme.typography.titleMedium.forLang(line.from.other),
+            style = when {
+                line.error -> type.bodyMedium
+                large -> type.titleLarge
+                else -> type.titleMedium
+            }.forLang(line.from.other),
             color = when {
                 line.error -> scheme.error
                 line.translation.isEmpty() -> scheme.outline
                 else -> scheme.onSurface
             },
         )
+        val errorId = line.trace?.errorId
+        DebugLine(line.trace?.line(), maxLines = 2, onClick = if (errorId != null) ({ onOpenLog(errorId) }) else null)
     }
 }
 
-/** 貼底的主要按鈕：開始／停止。還沒有語音模型時先帶去下載。 */
+/**
+ * 貼底的主要按鈕：「開始字幕」／執行中「停止」。
+ * 模型還沒齊時先變成處理那件事的按鈕（[LiveFix]）；缺的是什麼由內容最上面的準備卡說明。
+ */
 @Composable
-internal fun LiveActionBar(state: LiveSubtitleState) {
+internal fun LiveActionBar(ui: LiveUi, calls: LiveCalls) {
     val scheme = MaterialTheme.colorScheme
     PrimaryActionBar {
-        if (state.running) {
+        if (ui.running) {
             FilledTonalButton(
-                onClick = state.stop,
+                onClick = calls.onStop,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = scheme.errorContainer, contentColor = scheme.onErrorContainer),
             ) {
                 Icon(Icons.Outlined.Stop, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("停止字幕")
+                Text("停止")
+            }
+        } else if (!ui.ready && ui.fix != null) {
+            val fix = ui.fix
+            Button(onClick = { calls.onFix(fix) }, modifier = Modifier.weight(1f), enabled = fix != LiveFix.DOWNLOADING) {
+                if (fix == LiveFix.DOWNLOAD) {
+                    Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(fix.label)
             }
         } else {
-            Button(onClick = state.start, modifier = Modifier.weight(1f)) {
-                Icon(if (state.hasAsr) Icons.Outlined.ClosedCaption else Icons.Outlined.Download, null, Modifier.size(18.dp))
+            Button(onClick = calls.onStart, modifier = Modifier.weight(1f), enabled = ui.ready && !ui.asking) {
+                Icon(Icons.Outlined.ClosedCaption, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(if (state.hasAsr) "開始字幕" else "下載語音辨識模型")
+                Text("開始字幕")
             }
         }
     }

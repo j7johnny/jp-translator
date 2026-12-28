@@ -191,7 +191,7 @@ object CrashReporter {
         }.getOrNull() ?: "?"
         val soc = if (Build.VERSION.SDK_INT >= 31) " ${Build.SOC_MODEL}" else ""
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(time))
-        return "旅日翻譯 $version｜${Build.MANUFACTURER} ${Build.MODEL}$soc｜Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）\n時間：$date\n"
+        return "離線蒟蒻 $version｜${Build.MANUFACTURER} ${Build.MODEL}$soc｜Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）\n時間：$date\n"
     }
 
     private fun prune(d: File) {

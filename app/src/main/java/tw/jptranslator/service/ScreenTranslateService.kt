@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -62,6 +63,8 @@ import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.engine.ocr.OcrBlock
 import tw.jptranslator.engine.translate.BlockTranslator
 import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.engine.translate.TranslationInfo
+import tw.jptranslator.engine.translate.TranslationMemory
 import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.ScreenLive
 import tw.jptranslator.engine.vision.ScreenLiveTracker
@@ -70,7 +73,6 @@ import tw.jptranslator.engine.vision.ScreenTapSession
 import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.engine.vision.InkSampler
 import tw.jptranslator.engine.vision.TextInk
-import tw.jptranslator.engine.vision.VerticalText
 import tw.jptranslator.ui.MainActivity
 
 /** 螢幕翻譯服務的狀態，給 App 內的「螢幕」分頁顯示。 */
@@ -95,6 +97,25 @@ object ScreenTranslateBus {
         val translated: Int = 0,
         val firstMs: Long = 0,
         val totalMs: Long = 0,
+        // ── 以下是專業模式找問題用的（設計規格 S14）──
+        /** 文字辨識用哪一套引擎、在哪裡算（「PP-OCRv6 漫畫版・CPU」）；找字、讀字各花的毫秒（引擎沒有分開算就是 0）。 */
+        val ocrEngine: String = "",
+        val detMs: Long = 0,
+        val recMs: Long = 0,
+        /** 最近一次把譯文疊到螢幕上花的毫秒（排版，加上等它真的畫出來）。 */
+        val drawMs: Long = 0,
+        /**
+         * 最近一輪是誰翻的：模型（雲端是服務和模型）、在哪裡算（CPU／NPU；雲端和跨次的紀錄是 null）、
+         * 本來要用 NPU 卻在 CPU 上算的原因（沒有退回就是 null）。
+         */
+        val model: String = "",
+        val device: String? = null,
+        val fellBack: String? = null,
+        /** 這次開始以來翻了幾輪。 */
+        val rounds: Int = 0,
+        /** 新翻、拿這一次的紀錄、拿跨次的紀錄各幾句：最近一輪（[round]）和這次開始以來（[total]）。 */
+        val round: TranslationMemory.Counts = TranslationMemory.Counts(),
+        val total: TranslationMemory.Counts = TranslationMemory.Counts(),
     )
 
     internal val _timing = MutableStateFlow(Timing())
@@ -125,6 +146,9 @@ class ScreenTranslateService : LifecycleService() {
     private var capture: ScreenCapture? = null
     private var windowContext: Context? = null
     private var bubble: ScreenBubble? = null
+
+    /** 專業模式的「顯示除錯資訊」：貼在螢幕最上緣的一行（打開了才會加到螢幕上）。 */
+    private var debugBar: ScreenDebugBar? = null
     private var liveWindow: ScreenOverlayWindow? = null
     private var frozenWindow: ScreenOverlayWindow? = null
     private var translator: BlockTranslator? = null
@@ -194,6 +218,23 @@ class ScreenTranslateService : LifecycleService() {
     private var lastError: String? = null
     private var lastErrorToastAt = 0L
 
+    // ── 找問題用的資訊（專業模式才顯示；紀錄檔照樣記）──
+
+    /** 這一輪是誰翻的：優先記剛翻出來的那一句（從紀錄拿的不一定有運算位置）。一輪結束時寫進 [ScreenTranslateBus.Timing]。 */
+    @Volatile
+    private var roundInfo: TranslationInfo? = null
+
+    /** 上一輪結束時，這次開始以來新翻、拿紀錄各幾句（相減就是這一輪的）。 */
+    private var countsBefore = TranslationMemory.Counts()
+
+    /** 上次把辨識失敗記進紀錄檔的時間：即時翻譯每一輪都會再試，同一個原因不要洗版。 */
+    @Volatile
+    private var lastOcrErrorLogAt = 0L
+
+    /** 看畫面、辨識失敗時留在螢幕頁上的那一句；下一次成功就收掉。 */
+    @Volatile
+    private var lookError: String? = null
+
     private val maskPaint = Paint().apply { color = Color.rgb(128, 128, 128) }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -205,13 +246,17 @@ class ScreenTranslateService : LifecycleService() {
         if (capture != null) return START_NOT_STICKY
 
         ScreenTranslateBus._status.value = ""
+        // 上一次留下來的速度、句數不算在這一次裡
+        ScreenTranslateBus._timing.value = ScreenTranslateBus.Timing()
+        countsBefore = TranslationMemory.Counts()
+        roundInfo = null
         ensureChannel(this)
         try {
             ServiceCompat.startForeground(
                 this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
             )
         } catch (e: Exception) {
-            return fail("無法啟動螢幕翻譯：${e.message}")
+            return fail("無法啟動螢幕翻譯：${e.message}", e)
         }
         // 影片轉字幕處理中：其他功能先停用
         VideoSubtitleBus.busyMessage()?.let { return fail(it) }
@@ -228,6 +273,7 @@ class ScreenTranslateService : LifecycleService() {
             override fun onStop() {
                 // 鎖定螢幕、或開始了另一個螢幕擷取時，系統會把我們的擷取停掉
                 stoppedBySystem = true
+                AppLog.w("螢幕", "系統結束了螢幕擷取（鎖定螢幕、或開始了其他螢幕擷取）")
                 ScreenTranslateBus._status.value =
                     "螢幕翻譯已停止：系統結束了螢幕擷取（鎖定螢幕、或開始其他螢幕擷取時會這樣）。需要時請再開始一次。"
                 stopSelf()
@@ -257,7 +303,7 @@ class ScreenTranslateService : LifecycleService() {
             cap.start(size.width(), size.height(), wc.resources.configuration.densityDpi)
         } catch (e: Exception) {
             cap.close()
-            return fail("無法擷取螢幕畫面：${e.message}")
+            return fail("無法擷取螢幕畫面：${e.message}", e)
         }
         capture = cap
 
@@ -276,7 +322,12 @@ class ScreenTranslateService : LifecycleService() {
             },
             forget = { g.settings.current.memoryMode == MemoryMode.OFF },
         ) { text, from ->
-            g.translator.translate(text, from, from.other, purpose = Purpose.SCREEN, useCase = UseCase.SCREEN).text
+            // 翻譯失敗的完整原因 TranslationService 已經記進紀錄檔了（畫面上顯示的就是同一句話），這裡不用再記一次
+            val t = g.translator.translate(text, from, from.other, purpose = Purpose.SCREEN, useCase = UseCase.SCREEN)
+            // 這一句是誰翻的、在哪裡算、新翻還是拿紀錄
+            translator?.note(text, t.info)
+            t.info?.let { info -> if (!info.origin.remembered || roundInfo == null) roundInfo = info }
+            t.text
         }
         translator = tr
 
@@ -291,8 +342,9 @@ class ScreenTranslateService : LifecycleService() {
             // 設定一改，下面觀察 screenMode 的地方就會套用新的方式
             onModeChosen = { m -> g.settings.update { it.copy(screenMode = m) } },
             onClose = { stopSelf() },
+            onDebugToggle = { g.settings.update { it.copy(screenDebugLine = !it.screenDebugLine) } },
         )
-        b.setStyle(bubbleStyle(g.settings.current))
+        b.setStyle(BubbleStyle.from(g.settings.current))
         if (!b.show()) {
             // 拖曳提示的那層可能已經加上去了
             b.remove()
@@ -325,8 +377,22 @@ class ScreenTranslateService : LifecycleService() {
         }
         // 浮動按鈕的大小、靠邊的方式、底座：設定一改就套用
         lifecycleScope.launch {
-            g.settings.state.map { bubbleStyle(it) }.distinctUntilChanged().collect { bubble?.setStyle(it) }
+            g.settings.state.map { BubbleStyle.from(it) }.distinctUntilChanged().collect { bubble?.setStyle(it) }
         }
+        // 專業模式：選單多一項「顯示除錯資訊」，打開了就在螢幕最上緣多一行。簡易模式（或關掉除錯資訊）兩個都沒有
+        debugBar = ScreenDebugBar(wc)
+        lifecycleScope.launch {
+            g.settings.state.map { if (it.showDebug) it.screenDebugLine else null }.distinctUntilChanged().collect { on ->
+                bubble?.setDebug(on)
+                if (on == true) {
+                    debugBar?.setText(ScreenDebug.line(ScreenTranslateBus.timing.value))
+                    debugBar?.show()
+                } else {
+                    debugBar?.hide()
+                }
+            }
+        }
+        lifecycleScope.launch { ScreenTranslateBus.timing.collect { debugBar?.setText(ScreenDebug.line(it)) } }
         // PP-OCR 出了問題、改用內建的：說一聲（不然只有設定頁看得到）
         lifecycleScope.launch {
             g.ocr.paddleError.collect { reason ->
@@ -357,20 +423,33 @@ class ScreenTranslateService : LifecycleService() {
         lifecycleScope.launch {
             tr.lastRound.collect { r ->
                 if (r != null) {
-                    ScreenTranslateBus._timing.update {
-                        it.copy(translated = r.count, firstMs = r.firstMs, totalMs = r.totalMs)
+                    // 這一輪新翻、拿紀錄各幾句：這次開始以來的數字減掉上一輪結束時的
+                    val total = g.memory.counts(UseCase.SCREEN)
+                    val before = countsBefore
+                    countsBefore = total
+                    val round = TranslationMemory.Counts(
+                        (total.fresh - before.fresh).coerceAtLeast(0),
+                        (total.session - before.session).coerceAtLeast(0),
+                        (total.kept - before.kept).coerceAtLeast(0),
+                    )
+                    val info = roundInfo
+                    roundInfo = null
+                    val t = ScreenTranslateBus._timing.updateAndGet {
+                        it.copy(
+                            translated = r.count, firstMs = r.firstMs, totalMs = r.totalMs,
+                            model = info?.model ?: it.model,
+                            device = if (info != null) info.device else it.device,
+                            fellBack = if (info != null) info.fellBack else it.fellBack,
+                            rounds = it.rounds + 1, round = round, total = total,
+                        )
                     }
+                    // 每一輪記一行（沒有原文和譯文）：之後覺得慢，回頭看得出慢在哪一步
+                    AppLog.i("螢幕", ScreenDebug.roundLog(mode, t))
                 }
             }
         }
         return START_NOT_STICKY
     }
-
-    private fun bubbleStyle(s: tw.jptranslator.core.Settings) =
-        BubbleStyle(
-            sealDp = s.bubbleSize.sealDp, tuck = s.bubbleTuck, holder = s.bubbleHolder, pullDp = s.bubblePull.dp,
-            hints = s.bubbleHints,
-        )
 
     /** 前幾次開始時說一下浮動按鈕怎麼用（換方式、結束都收在選單裡）。 */
     private fun showBubbleHint() {
@@ -394,7 +473,9 @@ class ScreenTranslateService : LifecycleService() {
     }
 
     /** 開始失敗：原因留在螢幕頁上；使用者這時可能已經回到別的 App，所以也跳一則短訊息。 */
-    private fun fail(message: String): Int {
+    private fun fail(message: String, error: Throwable? = null): Int {
+        // 螢幕頁會顯示同一句話；專業模式可以從那裡展開看完整原因
+        AppLog.e("螢幕", "沒有開始：$message", error, user = message, where = "階段：啟動螢幕翻譯")
         ScreenTranslateBus._status.value = message
         Toast.makeText(this, "螢幕翻譯：$message", Toast.LENGTH_LONG).show()
         stopSelf()
@@ -616,10 +697,12 @@ class ScreenTranslateService : LifecycleService() {
                 if (canPlace && tracker.place(translations, SystemClock.uptimeMillis())) pushLive()
                 // 這一輪途中被暫停或關閉：不要再排新的翻譯
                 publish({ liveJob }, tracker.wanted(translations, tr.failedTexts), liveProgress(translations, tr.failedTexts))
+                clearLookError()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.w(TAG, "即時翻譯這一輪失敗", e)
+                logOcrError("即時翻譯出了問題：${e.message}（會自動再試）", e, tr.source, stage = "看畫面、文字辨識")
             }
         }
     }
@@ -697,7 +780,7 @@ class ScreenTranslateService : LifecycleService() {
         frame.recycle()
         progress.update { it.copy(ocr = false) }
         val t2 = SystemClock.elapsedRealtime()
-        ScreenTranslateBus._timing.update { it.copy(lookMs = t1 - t0, ocrMs = t2 - t1, blocks = texts.size) }
+        noteOcr(lookMs = t1 - t0, ocrMs = t2 - t1, blocks = texts.size)
         live.onOcr(now, why, texts, extra)
         return Looked(seq, stale = true)
     }
@@ -748,7 +831,7 @@ class ScreenTranslateService : LifecycleService() {
             val wasAttached = win.attached
             // 沒有譯文要顯示時把視窗整個拿掉：只要有別的 App 的視窗蓋在上面，
             // 有些 App 的付款、確認按鈕會基於安全考量不接受點擊
-            if (items.isEmpty()) win.hide() else if (win.show()) win.view.setContent(null, items)
+            if (items.isEmpty()) win.hide() else if (win.show()) timedDraw(win) { win.view.setContent(null, items) }
             win.attached && !wasAttached
         }
         // 視窗剛加上去時，第一次畫出來比較慢，多等一下
@@ -836,13 +919,16 @@ class ScreenTranslateService : LifecycleService() {
         } catch (e: Throwable) {
             frame.recycle()
             Log.w(TAG, "點一下翻譯：文字辨識失敗", e)
-            toast("文字辨識失敗：${e.message}")
+            val message = "文字辨識失敗：${e.message}"
+            logOcrError(message, e, source, always = true)
+            toast(message)
             return
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
             .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it, ignore)) }
         frame.recycle()
-        ScreenTranslateBus._timing.update { it.copy(ocrMs = SystemClock.elapsedRealtime() - t1, blocks = texts.size) }
+        // 點一下翻譯沒有「看畫面」這一步（不用等畫面停下來）
+        noteOcr(lookMs = 0, ocrMs = SystemClock.elapsedRealtime() - t1, blocks = texts.size)
         currentCoroutineContext().ensureActive()
         session.start(thumb, thumbWidth, texts, extra)
         val tracker = session.tracker
@@ -970,11 +1056,15 @@ class ScreenTranslateService : LifecycleService() {
             try {
                 val blocks = withContext(Dispatchers.Default) {
                     try {
+                        val t1 = SystemClock.elapsedRealtime()
                         val found = g.ocr.recognize(forOcr, source, UseCase.SCREEN, g.settings.current.mergeVertical, thorough = true)
                         // 原文的底色和字色，趁複本還在時取
                         found.filter { wantsTranslation(it, source) }
                             .map { HoldBlock(it, inkOf(forOcr, it, masked)) }
-                            .also { forOcr.recycle() }
+                            .also {
+                                forOcr.recycle()
+                                noteOcr(lookMs = 0, ocrMs = SystemClock.elapsedRealtime() - t1, blocks = it.size)
+                            }
                     } catch (e: CancellationException) {
                         // 辨識途中放開了按鈕：ML Kit 可能還在讀這張圖，不回收，交給 GC
                         throw e
@@ -1006,7 +1096,9 @@ class ScreenTranslateService : LifecycleService() {
                 // 已經放開（或換了一張畫面）：這次的結果不要了
                 if (frozenBitmap !== frame) return@launch
                 holdBlocks = emptyList()
-                lastError = "文字辨識失敗：${e.message}"
+                val message = "文字辨識失敗：${e.message}"
+                logOcrError(message, e, source, always = true)
+                lastError = message
                 renderHold()
             }
         }
@@ -1027,7 +1119,9 @@ class ScreenTranslateService : LifecycleService() {
             error != null -> "已翻譯 ${items.size}/${blocks.size}（$error）"
             else -> "翻譯中 ${items.size}/${blocks.size}…"
         }
-        frozenWindow?.view?.setContent(frame, items, hint)
+        val win = frozenWindow ?: return
+        // 還沒有譯文時只是把暫停的畫面和提示畫上去，不算疊圖
+        if (items.isEmpty()) win.view.setContent(frame, items, hint) else timedDraw(win) { win.view.setContent(frame, items, hint) }
     }
 
     /**
@@ -1056,6 +1150,68 @@ class ScreenTranslateService : LifecycleService() {
         translator?.want(emptyList())
     }
 
+    // ── 找問題用的資訊 ─────────────────────────────────────────
+
+    /** 記下這一次辨識花的時間、用哪一套引擎（任何執行緒）。 */
+    private fun noteOcr(lookMs: Long, ocrMs: Long, blocks: Int) {
+        // 辨識引擎自己記的最近一次：哪一套、在哪裡算、找字和讀字各多久
+        val o = g.ocr.lastTiming.value
+        ScreenTranslateBus._timing.update {
+            it.copy(
+                lookMs = lookMs, ocrMs = ocrMs, blocks = blocks,
+                ocrEngine = o?.engine ?: it.ocrEngine, detMs = o?.detMs ?: 0, recMs = o?.recMs ?: 0,
+            )
+        }
+        clearLookError()
+    }
+
+    /**
+     * 把譯文疊到螢幕上（[draw] 裡呼叫 setContent），順便量花了多久（主執行緒）。
+     * 先記排版的時間；等這一格真的畫出來，再改成包含畫的時間——從翻好到看得到，就是這麼久。
+     */
+    private fun timedDraw(win: ScreenOverlayWindow, draw: () -> Unit) {
+        val t0 = SystemClock.elapsedRealtime()
+        draw()
+        ScreenTranslateBus._timing.update { it.copy(drawMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1)) }
+        if (!win.attached) return
+        runCatching {
+            win.view.viewTreeObserver.registerFrameCommitCallback {
+                val ms = SystemClock.elapsedRealtime() - t0
+                // 視窗被收起來、很久之後才又畫的不算
+                if (ms < DRAW_MAX_MS) ScreenTranslateBus._timing.update { it.copy(drawMs = ms.coerceAtLeast(1)) }
+            }
+        }
+    }
+
+    /**
+     * 看畫面、文字辨識失敗（[message] 是給使用者看的那一句）：記進紀錄檔，並留在螢幕頁上——
+     * 專業模式可以從那裡展開看完整原因。下一次成功時由 [clearLookError] 收掉。可以從任何執行緒呼叫。
+     * 即時翻譯每一輪都會再試，除非 [always]，同樣的事隔一段時間才再記一次。
+     */
+    private fun logOcrError(message: String, error: Throwable, source: Lang, always: Boolean = false, stage: String = "文字辨識") {
+        val now = SystemClock.uptimeMillis()
+        if (!always && now - lastOcrErrorLogAt < ERROR_LOG_GAP_MS) return
+        lastOcrErrorLogAt = now
+        val engine = runCatching { g.ocr.active(UseCase.SCREEN).name }.getOrDefault("")
+        AppLog.e(
+            "螢幕", message, error, user = message,
+            where = "階段：$stage（${mode.label}，${source.label}）\n模型：$engine",
+        )
+        lookError = message
+        ScreenTranslateBus._status.value = message
+    }
+
+    /** 又看得到、辨識得出來了：把螢幕頁上那一句失敗收掉，換回平常的說明。可以從任何執行緒呼叫。 */
+    private fun clearLookError() {
+        if (lookError == null) return
+        mainHandler.post {
+            val shown = lookError ?: return@post
+            lookError = null
+            // 這段時間裡換成別的訊息了（例如翻譯失敗）就不要動它
+            if (ScreenTranslateBus._status.value == shown && capture != null) updateStatus()
+        }
+    }
+
     // ── 影像處理的小工具 ─────────────────────────────────────────
 
     /** 這塊文字要不要翻：要有日文或中文字（英數、時間、電量之類的不翻）。 */
@@ -1078,6 +1234,8 @@ class ScreenTranslateService : LifecycleService() {
     private fun ownBoxes(): List<Box> = listOfNotNull(
         bubbleBox(),
         bubble?.noticeBounds?.let { Box(it.left, it.top, it.right, it.bottom).inflate(6) },
+        // 除錯資訊那一行也是我們自己的字，而且每一輪都在變
+        debugBar?.bounds()?.let { Box(it.left, it.top, it.right, it.bottom).inflate(6) },
     )
 
     private fun bubbleBox(): Box? =
@@ -1140,6 +1298,8 @@ class ScreenTranslateService : LifecycleService() {
         frozenWindow?.hide()
         bubble?.remove()
         bubble = null
+        debugBar?.hide()
+        debugBar = null
         capture?.close()
         capture = null
         // 先取消通知，我們自己停止擷取時才不會被當成「被系統停掉」
@@ -1221,6 +1381,12 @@ class ScreenTranslateService : LifecycleService() {
         private const val KEY_BUBBLE_HINTS_V2 = "bubbleHints3"
         private const val BUBBLE_HINTS = 3
         private const val ERROR_TOAST_GAP_MS = 20_000L
+
+        /** 同樣的辨識失敗隔多久才再記進紀錄檔一次。 */
+        private const val ERROR_LOG_GAP_MS = 30_000L
+
+        /** 疊圖從排版到畫出來，超過這麼久就不是在量同一次了。 */
+        private const val DRAW_MAX_MS = 2_000L
         private const val THUMB_FACTOR = 4
         private const val MAX_REF_PIXELS = 160_000
         private const val MIN_BOX_W = 24

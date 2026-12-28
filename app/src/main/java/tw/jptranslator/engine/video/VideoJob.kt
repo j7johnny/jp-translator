@@ -160,6 +160,25 @@ data class VideoJob(
     val edition: Int = 0,
     val createdAt: Long = 0,
     val finishedAt: Long? = null,
+    // ── 2.0 加的；都有預設值，舊的存檔讀得回來 ──
+    /** 影片的聲音讀得出來了（步驟的第一格「取出聲音」） */
+    val audioReady: Boolean = false,
+    /** 現在的溫度等級和電池溫度（溫度量表用）；還沒量到是 null。只有處理中的才有意義 */
+    val heatLevel: HeatLevel? = null,
+    val batteryC: Float? = null,
+    /** 現在的電量（百分比）、是不是在充電（電量量表用）；還沒讀到是 null。只有處理中的才有意義 */
+    val batteryPercent: Int? = null,
+    val charging: Boolean? = null,
+    /** 停在「已暫停」的原因 */
+    val pauseReason: PauseReason? = null,
+    /** 語音辨識在哪裡算（CPU／NPU／GPU／雲端）；還沒開始辨識是 null */
+    val asrDevice: String? = null,
+    /** 放慢和暫停的次數、辨識和翻譯的速度 */
+    val stats: VideoStats = VideoStats(),
+    /** 失敗的時候做到哪裡；沒失敗是 null */
+    val failure: VideoFailure? = null,
+    /** 這個工作自己的紀錄（開始、每個步驟、放慢、暫停、失敗），一行一件事，不含原文和譯文 */
+    val log: List<String> = emptyList(),
 ) {
     /** 目前這個階段的進度 0～1。 */
     val progress: Float
@@ -182,6 +201,11 @@ data class VideoJob(
     /** 可以換一個翻譯模型：停著的、已經有辨識好的內容。 */
     val canRetranslate: Boolean
         get() = !phase.active && recognizedCount > 0
+
+    companion object {
+        /** 每個工作自己的紀錄最多留幾行。 */
+        const val MAX_LOG = 80
+    }
 }
 
 /** 辨識階段的中斷點。 */
@@ -309,6 +333,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
                     error = INTERRUPTED_MESSAGE,
                     etaMs = null,
                     heat = null,
+                    failure = job.failureNow(),
                     finishedAt = job.finishedAt ?: now(),
                 )
             } else {
@@ -373,7 +398,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         return update(id, save = true) {
             val base = if (!all) it else it.copy(
                 translationProgress = 0f, translatedCues = 0, failedCues = 0,
-                elapsedMs = 0, restMs = 0, maxBatteryC = null,
+                elapsedMs = 0, restMs = 0, maxBatteryC = null, stats = it.stats.retranslated(),
                 translatorName = null,
                 preview = it.preview.map { p -> p.copy(translation = "") },
                 versions = versions,
@@ -383,6 +408,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
                 options = it.options.copy(llmModelId = llmModelId, llmDevice = llmDevice),
                 phase = VideoJobPhase.QUEUED, translatingTogether = null,
                 error = null, note = null, etaMs = null, heat = null, finishedAt = null,
+                failure = null, pauseReason = null,
             )
         }
     }
@@ -410,8 +436,10 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
                 translationProgress = if (cues.isEmpty()) 0f else done.toFloat() / cues.size,
                 totalCues = cues.size, translatedCues = done, failedCues = cues.count { c -> c.failed },
                 elapsedMs = wanted.elapsedMs, restMs = wanted.restMs, maxBatteryC = wanted.maxBatteryC,
+                // 那一份當時的速度、放慢了幾次沒有留下來
+                stats = it.stats.retranslated(),
                 translatorName = wanted.name, translatingTogether = null,
-                error = null, note = null, etaMs = null, heat = null,
+                error = null, note = null, etaMs = null, heat = null, failure = null, pauseReason = null,
                 versions = versions,
                 edition = it.edition + 1,
             )
@@ -517,7 +545,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         /** 換模型重翻時，最多留幾份以前的譯文。 */
         const val MAX_VERSIONS = 5
 
-        const val INTERRUPTED_MESSAGE = "上次還沒處理完 App 就被關閉了，可以按「繼續」從中斷的地方接著做"
+        const val INTERRUPTED_MESSAGE = "上次還沒處理完 App 就被關閉了。按「重試」會從中斷的地方接著做"
 
         private val ID = Regex("[A-Za-z0-9_-]{1,64}")
 

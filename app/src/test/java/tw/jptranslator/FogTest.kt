@@ -59,13 +59,50 @@ class FogTest {
     fun followsTheBackgroundWithoutTheText() {
         // 由左到右變亮的藍色，上面白字
         fun bg(x: Int) = (0xFF shl 24) or ((20 + x / 4) shl 16) or (40 shl 8) or (60 + x / 3)
-        val fog = Fog.make(pixels { x, y -> if (stroke(x, y)) white else bg(x) }, box, TextInk(bg(120), white, 40))
+        val base = bg(120)
+        val fog = Fog.make(pixels { x, y -> if (stroke(x, y)) white else bg(x) }, box, TextInk(base, white, 40))
         assertNotNull(fog)
         for (cy in 0 until fog!!.rows) for (cx in 0 until fog.cols) {
             val at = ((cx + 0.5f) * fog.cell).toInt()
-            val d = ScreenDiff.delta(fog.colors[cy * fog.cols + cx], bg(at))
+            // 霧比較濃：模糊完的背景再往底色靠四成
+            val d = ScreenDiff.delta(fog.colors[cy * fog.cols + cx], toward(bg(at), base, Fog.TOWARD_BASE))
             assertTrue("($cx,$cy) 差 $d：不能有字的白色留下來", d <= 12)
         }
+        // 還是跟著背景：左邊比右邊暗
+        assertTrue(blue(fog.colors[0]) + 20 < blue(fog.colors[fog.cols - 1]))
+    }
+
+    private fun blue(c: Int) = c and 0xFF
+
+    private fun toward(a: Int, b: Int, t: Float): Int {
+        fun ch(s: Int) = (((a shr s) and 0xFF) * (1 - t) + ((b shr s) and 0xFF) * t).toInt()
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** 霧要濃到看不出底下的花紋（設計規格 §9）：很花的背景，霧上相鄰兩格的顏色幾乎一樣，而且比原本的背景更靠近底色。 */
+    @Test
+    fun busyBackgroundTurnsIntoAnEvenHaze() {
+        val base = 0xFF606060.toInt()
+        // 棋盤格：一格 10 個像素，深淺差很多
+        fun bg(x: Int, y: Int) = if ((x / 10 + y / 10) % 2 == 0) 0xFF202020.toInt() else 0xFFA0A0A0.toInt()
+        val fog = Fog.make(pixels { x, y -> bg(x, y) }, box, TextInk(base, white, 40))!!
+        for (cy in 0 until fog.rows) for (cx in 1 until fog.cols) {
+            val d = ScreenDiff.delta(fog.colors[cy * fog.cols + cx], fog.colors[cy * fog.cols + cx - 1])
+            assertTrue("($cx,$cy) 和左邊差 $d：花紋還看得出來", d <= 16)
+        }
+        assertTrue(fog.colors.all { ScreenDiff.delta(it, base) <= 40 })
+    }
+
+    @Test
+    fun movedFogKeepsItsColors() {
+        fun bg(x: Int) = (0xFF shl 24) or ((20 + x / 4) shl 16) or (40 shl 8) or (60 + x / 3)
+        val fog = Fog.make(pixels { x, _ -> bg(x) }, box, TextInk(bg(120), white, 40))!!
+        val moved = fog.moved(7, -5)
+        assertEquals(Box(107, 195, 347, 255), moved.box)
+        assertTrue(fog.colors.contentEquals(moved.colors))
+        assertEquals(fog.cell, moved.cell)
+        assertEquals(fog.cols, moved.cols)
+        assertTrue(fog.moved(0, 0) === fog)
     }
 
     @Test

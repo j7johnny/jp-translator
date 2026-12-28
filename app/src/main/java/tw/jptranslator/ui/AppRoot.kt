@@ -80,7 +80,9 @@ import tw.jptranslator.ui.nav.Route
 import tw.jptranslator.ui.nav.Tab
 import tw.jptranslator.ui.onboarding.OnboardingScreen
 import tw.jptranslator.ui.onboarding.WhatsNewDialog
+import tw.jptranslator.ui.screen.BubbleLookPanel
 import tw.jptranslator.ui.screen.ScreenTranslateScreen
+import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.ui.settings.AboutScreen
 import tw.jptranslator.ui.settings.AppearanceScreen
 import tw.jptranslator.ui.settings.DiagnosticsScreen
@@ -201,7 +203,10 @@ internal fun AppRoot(
         return
     }
     if (!settings.whatsNewSeen) {
-        WhatsNewDialog(onDismiss = { g.settings.update { it.copy(whatsNewSeen = true) } })
+        // 裡面的「去檢測」要能跳頁：要拿得到導覽
+        CompositionLocalProvider(LocalAppNav provides nav, LocalMessenger provides messenger) {
+            WhatsNewDialog(onDismiss = { g.settings.update { it.copy(whatsNewSeen = true) } })
+        }
     }
 
     // ViewModel 放在 Activity 層級，切換分頁時各頁的狀態不會不見
@@ -340,6 +345,7 @@ private fun RoutePage(route: Route, videoRunning: Boolean) {
     }
     when (route.page) {
         Page.SETTINGS -> SettingsHome()
+        Page.BUBBLE_LOOK -> SubPage("浮動按鈕外觀", onBack = nav.back) { BubbleLookPanel() }
         Page.VIDEO -> VideoSubtitleScreen()
         Page.PHRASES -> PhrasesScreen()
         Page.DOWNLOADS -> DownloadsScreen()

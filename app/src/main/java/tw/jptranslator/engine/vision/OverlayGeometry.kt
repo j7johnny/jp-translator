@@ -1,0 +1,80 @@
+package tw.jptranslator.engine.vision
+
+/**
+ * 譯文疊圖的排版計算（設計規格 §9；螢幕翻譯和相機共用），純邏輯，不碰 Android。
+ * 真正畫圖在 service/OverlayRenderer：它只管畫，尺寸、位置、淡出的程度都從這裡拿，兩邊才會一模一樣。
+ *
+ * 單位：框和字的大小都是「影像的像素」（螢幕翻譯是螢幕像素，相機是那張畫面或照片的像素）。
+ * [dp] 是一個 dp 等於幾個這樣的像素：螢幕翻譯就是螢幕的密度；相機的照片縮小顯示時，是密度除以縮小的倍率，
+ * 這樣「最小的字」在畫面上看起來一樣大，存成圖片時也用同一個數字，存出來的圖才會和畫面上看到的一樣。
+ */
+object OverlayGeometry {
+    /** 不知道原文多大時，譯文最大的字級（dp）。 */
+    const val MAX_SIZE_DP = 36f
+
+    /** 譯文最小的字級（dp）：再小就看不清楚了，寧可超出去被切掉。 */
+    const val MIN_SIZE_DP = 7f
+
+    /** 原文一行的高度裡，字本身大約佔多少（辨識到的框比字大一點點）。 */
+    const val ORIGINAL_SIZE_RATIO = 0.85f
+
+    /** 字和框的邊緣留多少（dp）。 */
+    const val PAD_DP = 2f
+
+    /** 霧的角有多圓（dp）。沒有外框，圓一點點只是讓淡出的邊緣不要有尖角。 */
+    const val CORNER_DP = 3f
+
+    /** 霧完全蓋住的範圍比辨識到的框大幾個像素（蓋掉字的邊緣）。 */
+    const val COVER = ScreenLiveTracker.MASK_MARGIN - 1
+
+    /**
+     * 譯文最大可以多大：原文的字有多大（[glyph]，像素），譯文最大就到差不多那麼大——短的譯文不會放得比原文大很多。
+     * 不知道原文多大（0）就用 [MAX_SIZE_DP]。
+     */
+    fun maxTextSize(glyph: Int, dp: Float): Float =
+        if (glyph > 0) (glyph * ORIGINAL_SIZE_RATIO).toInt().toFloat() else (MAX_SIZE_DP * dp).toInt().toFloat()
+
+    /** 霧往框外淡出幾個像素：跟著字的大小（和比對畫面時避開的範圍是同一個數字，見 [ScreenLiveTracker.edge]）。 */
+    fun fade(ink: TextInk?): Int = ScreenLiveTracker.edge(ink) - ScreenLiveTracker.MASK_MARGIN
+
+    /**
+     * 淡出的邊緣，離完全蓋住的範圍 [d] 個像素（1 = 最裡面那一圈）的地方有多不透明（0～255）。
+     * 兩頭平、中間陡（smoothstep）：靠裡面幾乎全蓋住，往外很快變淡，看不到一條生硬的邊，也不像加了框。
+     */
+    fun fadeAlpha(d: Int, fade: Int): Int {
+        if (fade <= 0 || d > fade) return 0
+        if (d <= 0) return 255
+        val t = 1f - d / (fade + 1f)
+        return (255 * t * t * (3 - 2 * t)).toInt()
+    }
+
+    /** 直排的整組欄放在框裡的哪裡：[right] 是最右邊那一欄的右緣，[top] 是第一格的上緣。 */
+    data class Origin(val right: Float, val top: Float)
+
+    /**
+     * 直排：整組欄在框裡左右置中、最長的那一欄（[longest] 格）上下置中。
+     * 放不下時（用最小的字還是太寬）靠右對齊：直排從右邊開始讀，開頭不能被切掉。
+     */
+    fun verticalOrigin(box: Box, pad: Float, grid: VerticalText.Grid, longest: Int): Origin {
+        val w = (box.width - pad * 2).coerceAtLeast(8f)
+        val h = (box.height - pad * 2).coerceAtLeast(8f)
+        val right = minOf(box.left + pad + (w + grid.width) / 2f, box.right - pad)
+        val top = box.top + pad + ((h - longest * grid.advance) / 2f).coerceAtLeast(0f)
+        return Origin(right, top)
+    }
+
+    /**
+     * 一張影像等比例放進畫面、置中之後的位置：影像的 (x, y) 畫在畫面的 (dx + x × scale, dy + y × scale)。
+     * 相機的即時畫面和拍下來的那一格本來就和畫面一樣大（scale 是 1）；相簿的照片才會縮放、四周留黑。
+     */
+    data class Fit(val scale: Float = 1f, val dx: Float = 0f, val dy: Float = 0f) {
+        fun x(imageX: Int): Float = dx + imageX * scale
+        fun y(imageY: Int): Float = dy + imageY * scale
+    }
+
+    fun fit(imageW: Int, imageH: Int, viewW: Float, viewH: Float): Fit {
+        if (imageW <= 0 || imageH <= 0 || viewW <= 0f || viewH <= 0f) return Fit()
+        val scale = minOf(viewW / imageW, viewH / imageH)
+        return Fit(scale, (viewW - imageW * scale) / 2f, (viewH - imageH * scale) / 2f)
+    }
+}

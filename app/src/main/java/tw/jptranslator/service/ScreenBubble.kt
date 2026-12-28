@@ -35,10 +35,10 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import tw.jptranslator.core.BubbleTuck
 import tw.jptranslator.core.ScreenMode
+import tw.jptranslator.core.Settings
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.hypot
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -83,6 +83,12 @@ data class BubbleStyle(
     companion object {
         /** 底座比圓圈大多少。 */
         const val HOLDER_EXTRA_DP = 4f
+
+        /** 設定裡選的樣子（真的按鈕、外觀頁的預覽和試用都從這裡拿）。 */
+        fun from(s: Settings) = BubbleStyle(
+            sealDp = s.bubbleSize.sealDp, tuck = s.bubbleTuck, holder = s.bubbleHolder, pullDp = s.bubblePull.dp,
+            hints = s.bubbleHints,
+        )
     }
 }
 
@@ -99,6 +105,10 @@ data class BubbleStyle(
  * - 外圈是進度：轉圈＝正在辨識文字；慢慢填滿＝這一輪翻好幾句了，旁邊的小數字是還剩幾句。閒著時沒有外圈。
  *
  * 按鈕的範圍不讓系統的「返回」手勢用：從螢幕邊往內拉，本來就是返回的手勢，不排除的話系統會把手指搶走。
+ *
+ * [trial]：外觀頁的「在螢幕上試試看」（見 [ScreenBubbleTrial]）。按鈕、拖曳、選單都是真的，只是後面沒有螢幕翻譯：
+ * 選單寫明是試用，最後一項從「結束螢幕翻譯」換成「收起」，也沒有「顯示除錯資訊」。
+ * [onDebugToggle]：選單的「顯示除錯資訊」被點了（有沒有這一項、現在開著還是關著由 [setDebug] 決定）。
  */
 @SuppressLint("ClickableViewAccessibility")
 class ScreenBubble(
@@ -109,6 +119,8 @@ class ScreenBubble(
     private val onTap: () -> Unit,
     private val onModeChosen: (ScreenMode) -> Unit,
     private val onClose: () -> Unit,
+    private val trial: Boolean = false,
+    private val onDebugToggle: () -> Unit = {},
 ) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val density = context.resources.displayMetrics.density
@@ -119,6 +131,9 @@ class ScreenBubble(
     private var mode = ScreenMode.LIVE
     private var paused = false
     private var attached = false
+
+    /** 選單的「顯示除錯資訊」：null＝沒有這一項（簡易模式、或關掉了除錯資訊）；否則是現在開著還是關著。 */
+    private var debug: Boolean? = null
 
     /** 按鈕靠在右邊。 */
     private var onRight = true
@@ -180,7 +195,10 @@ class ScreenBubble(
 
     // ── 拖曳時的提示（拉長的底座、要吸過去的位置、下方的 ✕）：放在按鈕底下的一層，平常隱藏 ──
 
-    private val layer = DragLayerView(context, density).apply { visibility = View.INVISIBLE }
+    private val layer = DragLayerView(context, density).apply {
+        visibility = View.INVISIBLE
+        if (trial) closeLabel = "收起"
+    }
     private var layerAttached = false
     private val layerParams = WindowManager.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -207,7 +225,7 @@ class ScreenBubble(
 
     init {
         ViewCompat.addAccessibilityAction(seal, "選擇翻譯方式") { _, _ -> showMenu(); true }
-        ViewCompat.addAccessibilityAction(seal, "結束螢幕翻譯") { _, _ -> onClose(); true }
+        ViewCompat.addAccessibilityAction(seal, if (trial) "收起試用的按鈕" else "結束螢幕翻譯") { _, _ -> onClose(); true }
         refresh()
     }
 
@@ -223,6 +241,8 @@ class ScreenBubble(
         val b = metrics.bounds
         return Rect(nav.left, bars.top, b.width() - nav.right, b.height() - bars.bottom)
     }
+
+    private fun Rect.area() = BubbleSnap.Area(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
 
     fun show(): Boolean {
         if (attached) return true
@@ -384,7 +404,7 @@ class ScreenBubble(
             val half = size / 2f
             val cx = params.x + half
             val cy = params.y + half
-            val right = cx > (safe.left + safe.right) / 2f
+            val right = BubbleSnap.towardRight(cx, safe.area())
             val anchorX = dockCenterX(safe, onRight)
             val anchorY = startY + half
             // 從原本那一邊往內拉了多遠、上下偏了多少
@@ -410,8 +430,7 @@ class ScreenBubble(
     }
 
     /** 靠在左邊或右邊時按鈕中心的 x（離螢幕邊 [BubbleStyle.dockDp]）。 */
-    private fun dockCenterX(safe: Rect, right: Boolean): Float =
-        if (right) safe.right - dp(style.dockDp) else safe.left + dp(style.dockDp)
+    private fun dockCenterX(safe: Rect, right: Boolean): Float = BubbleSnap.dockCenterX(safe.area(), right, dp(style.dockDp))
 
     /** 換大小、靠邊的方式、要不要底座（設定一改就套用）。 */
     fun setStyle(value: BubbleStyle) {
@@ -426,29 +445,28 @@ class ScreenBubble(
         if (attached) snapToEdge(animate = false, keepSide = true) else moveTo(params.x, params.y)
     }
 
-    private fun edgeX(safe: Rect, right: Boolean): Int = (dockCenterX(safe, right) - size / 2f).roundToInt()
+    private fun edgeX(safe: Rect, right: Boolean): Int = BubbleSnap.edgeX(safe.area(), right, dp(style.dockDp), size)
 
     /** [bounce]：彈回去的動畫可以稍微超過靠邊的位置（再往螢幕外面一點點）。 */
     private fun moveTo(x: Int, y: Int, bounce: Boolean = false) {
         val safe = safeArea()
-        val extra = if (bounce) dp(BOUNCE_DP).toInt() else 0
-        val minX = edgeX(safe, false) - extra
-        params.x = x.coerceIn(minX, (edgeX(safe, true) + extra).coerceAtLeast(minX))
-        params.y = y.coerceIn(safe.top, (safe.bottom - size).coerceAtLeast(safe.top))
+        val area = safe.area()
+        params.x = BubbleSnap.clampX(x, area, dp(style.dockDp), size, if (bounce) dp(BOUNCE_DP).toInt() else 0)
+        params.y = BubbleSnap.clampY(y, area, size)
         if (attached) runCatching { wm.updateViewLayout(seal, params) }
         // 按鈕離哪一邊的螢幕邊比較近、多近：吃進螢幕邊時，外圈的進度只畫看得到的那一段
         val cx = params.x + size / 2f
-        val right = cx > (safe.left + safe.right) / 2f
+        val right = BubbleSnap.towardRight(cx, area)
         seal.setEdge(right, if (right) safe.right - cx else cx - safe.left)
         updateBounds()
     }
 
     /** 吸到比較近的左邊或右邊。[keepSide] 時留在原本那一邊（螢幕旋轉）。 */
     private fun snapToEdge(animate: Boolean, keepSide: Boolean = false) {
-        val safe = safeArea()
-        if (!keepSide) onRight = params.x + size / 2 > (safe.left + safe.right) / 2
+        val rest = BubbleSnap.rest(params.x, params.y, safeArea().area(), dp(style.dockDp), size, if (keepSide) onRight else null)
+        onRight = rest.right
         refresh()
-        animateTo(edgeX(safe, onRight), params.y, animate, SNAP_MS, DecelerateInterpolator())
+        animateTo(rest.x, rest.y, animate, SNAP_MS, DecelerateInterpolator())
     }
 
     /** 拉出來放開：在 [y] 這個高度推回邊上（稍微彈一下）。 */
@@ -595,7 +613,15 @@ class ScreenBubble(
         val screen = wm.maximumWindowMetrics.bounds
         val gap = dp(8)
         // 寬度固定（窄的螢幕、字放大時縮一點），說明太長就換行
-        val card = menuCard(context, density, mode, maxWidth = screen.width() - gap * 2) { choice ->
+        val card = menuCard(
+            context, density, mode, maxWidth = screen.width() - gap * 2,
+            debug = if (trial) null else debug,
+            trial = trial,
+            onDebug = {
+                dismissMenu()
+                onDebugToggle()
+            },
+        ) { choice ->
             dismissMenu()
             if (choice == null) onClose() else if (choice != mode) onModeChosen(choice)
         }
@@ -676,6 +702,13 @@ class ScreenBubble(
         refresh()
     }
 
+    /** 選單要不要有「顯示除錯資訊」（null＝沒有這一項），以及現在開著還是關著。 */
+    fun setDebug(value: Boolean?) {
+        if (value == debug) return
+        debug = value
+        if (menu != null) dismissMenu()
+    }
+
     /** 即時翻譯暫停中（按鈕退成深灰、字換成「暫停」）。 */
     fun setPaused(value: Boolean) {
         paused = value
@@ -696,7 +729,7 @@ class ScreenBubble(
         } else {
             "長按、或從邊上往畫面內側拉出來再放開，可以換翻譯方式或結束；拖曳可以移動"
         }
-        seal.contentDescription = when (mode) {
+        seal.contentDescription = if (trial) "試用的浮動按鈕，不會真的翻譯。$more" else when (mode) {
             ScreenMode.LIVE -> if (pausedNow) "即時翻譯已暫停，點一下繼續。$more" else "即時翻譯中，點一下暫停。$more"
             ScreenMode.TAP -> "點一下翻譯目前的畫面，再點一下收起譯文。$more"
             ScreenMode.HOLD -> "按住翻譯畫面，放開收起。$more"
@@ -952,6 +985,9 @@ class ScreenBubble(
 
         var style = BubbleStyle()
 
+        /** ✕ 下面的文字提示（試用時拖到 ✕ 只是把按鈕收起來）。 */
+        var closeLabel = "結束"
+
         private var safe = Rect()
         private var cx = 0f
         private var cy = 0f
@@ -1033,7 +1069,7 @@ class ScreenBubble(
             val s = r * 0.36f
             canvas.drawLine(closeX - s, closeY - s, closeX + s, closeY + s, cross)
             canvas.drawLine(closeX - s, closeY + s, closeX + s, closeY - s, cross)
-            if (style.hints) drawHint(canvas, "結束", closeX, closeY + r + px(24f), closeColor)
+            if (style.hints) drawHint(canvas, closeLabel, closeX, closeY + r + px(24f), closeColor)
             canvas.restore()
         }
 
@@ -1151,12 +1187,18 @@ class ScreenBubble(
         /**
          * 選單的卡片：四種翻譯方式（[current] 是現在用的）和「結束螢幕翻譯」。
          * 選了一種方式就呼叫 [onPick]（結束是 null）。
+         *
+         * [debug] 不是 null 時多一項「顯示除錯資訊」（專業模式才有；true＝現在顯示中），點了呼叫 [onDebug]。
+         * [trial]：外觀頁的試用。標題寫明是試用，最後一項換成「收起」（一樣是 [onPick] 的 null）。
          */
         internal fun menuCard(
             context: Context,
             density: Float,
             current: ScreenMode,
             maxWidth: Int = Int.MAX_VALUE,
+            debug: Boolean? = null,
+            trial: Boolean = false,
+            onDebug: () -> Unit = {},
             onPick: (ScreenMode?) -> Unit,
         ): View {
             fun dp(v: Int) = (v * density).toInt()
@@ -1171,13 +1213,16 @@ class ScreenBubble(
                 elevation = dp(8).toFloat()
             }
             card.addView(TextView(context).apply {
-                text = "翻譯方式"
+                text = if (trial) "翻譯方式（試用中，不會真的翻譯）" else "翻譯方式"
                 setTextColor(OverlayPalette.ON_SURFACE_VARIANT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setPadding(dp(12), 0, dp(12), dp(6))
             })
 
-            fun row(badge: String, title: String, blurb: String?, selected: Boolean, danger: Boolean, onClick: () -> Unit): View {
+            fun row(
+                badge: String, title: String, blurb: String?, selected: Boolean, danger: Boolean,
+                tag: String = "使用中", onClick: () -> Unit,
+            ): View {
                 val mark = TextView(context).apply {
                     text = badge
                     gravity = Gravity.CENTER
@@ -1223,14 +1268,14 @@ class ScreenBubble(
                         setColor(OverlayPalette.SECONDARY_CONTAINER)
                     }
                     isClickable = true
-                    contentDescription = if (selected) "$title（使用中）" else title
+                    contentDescription = if (selected) "$title（$tag）" else title
                     setOnClickListener { onClick() }
                     addView(mark, LinearLayout.LayoutParams(dp(34), dp(34)))
                     addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         leftMargin = dp(12)
                     })
                     if (selected) addView(TextView(context).apply {
-                        text = "使用中"
+                        text = tag
                         setTextColor(OverlayPalette.PRIMARY)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1246,7 +1291,21 @@ class ScreenBubble(
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
                     topMargin = dp(4); bottomMargin = dp(4); leftMargin = dp(10); rightMargin = dp(10)
                 })
-            card.addView(row("✕", "結束螢幕翻譯", null, selected = false, danger = true) { onPick(null) })
+            if (debug != null) {
+                // 專業模式找問題用：螢幕最上面多一行這一輪的辨識、翻譯、疊圖時間（預設不顯示，免得擋住畫面）
+                card.addView(
+                    row("i", "顯示除錯資訊", "螢幕最上面多一行：辨識、翻譯、疊圖各花多久", selected = debug, danger = false, tag = "顯示中") { onDebug() },
+                )
+                card.addView(View(context).apply { setBackgroundColor(OverlayPalette.OUTLINE_VARIANT) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                        topMargin = dp(4); bottomMargin = dp(4); leftMargin = dp(10); rightMargin = dp(10)
+                    })
+            }
+            if (trial) {
+                card.addView(row("✕", "收起試用的按鈕", null, selected = false, danger = false) { onPick(null) })
+            } else {
+                card.addView(row("✕", "結束螢幕翻譯", null, selected = false, danger = true) { onPick(null) })
+            }
             val width = min(dp(MENU_WIDTH_DP), maxWidth)
             card.layoutParams = ViewGroup.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
             card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SubtitleFileProvider 可以分享的範圍：只有 files/subtitles/（影片字幕的工作資料夾） -->
+<!-- SubtitleFileProvider 可以分享的範圍：files/subtitles/（影片字幕的工作資料夾），和下面那個匯出用的資料夾 -->
 <paths>
     <files-path name="subtitles" path="subtitles/" />
+    <!-- 專業模式匯出的診斷資料、紀錄檔（cache/diagnostics/，見 ui/settings/DiagnosticsFiles.kt） -->
+    <cache-path name="diagnostics" path="diagnostics/" />
 </paths>

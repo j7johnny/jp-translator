@@ -36,9 +36,11 @@ import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.PromptStyle
 import tw.jptranslator.models.UseCase
+import tw.jptranslator.models.downloadFailureKey
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.ChipChoice
 import tw.jptranslator.ui.components.EmptyState
+import tw.jptranslator.ui.components.FailureCard
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.SettingsGroup
@@ -49,6 +51,7 @@ import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.ui.components.SwitchItem
 import tw.jptranslator.ui.components.Tone
 import tw.jptranslator.ui.engine.optionLabel
+import tw.jptranslator.ui.engine.pageLabel
 import tw.jptranslator.ui.nav.LocalAppNav
 
 /**
@@ -97,9 +100,12 @@ fun ModelDetailScreen(id: String) {
                         TextButton(onClick = { g.models.cancel(spec.id) }) { Text("取消") }
                     }
                 }
-                is InstallState.Failed -> Banner(
-                    state.message, tone = Tone.ERROR, title = "下載失敗",
-                    actionLabel = "再試一次", onAction = { g.models.download(spec) },
+                // 這一句帶模型名稱，紀錄檔裡找得到這一次失敗的完整經過（哪個檔案、伺服器回什麼、斷在哪裡）
+                is InstallState.Failed -> FailureCard(
+                    downloadFailureKey(spec, state.message),
+                    title = "下載失敗",
+                    retryLabel = "再試一次",
+                    onRetry = { g.models.download(spec) },
                 )
                 InstallState.NotInstalled -> if (!spec.bundled && !spec.retired) {
                     Button(onClick = { g.models.download(spec) }, Modifier.fillMaxWidth()) {
@@ -163,18 +169,7 @@ fun ModelDetailScreen(id: String) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    scope.launch {
-                        // 先刪檔案再卸載：反過來的話，排隊中的翻譯會在刪除之前又把它載回來。
-                        // 已經載入的模型在卸載之前還能照常用（檔案的內容要等沒人用了才真的消失）。
-                        val file = if (spec.kind == ModelKind.LLM) g.models.primaryFile(spec) else null
-                        g.models.delete(spec)
-                        // 指定給它的功能不用改：沒下載的模型會自動跳過，重新下載後又會用它
-                        when (spec.kind) {
-                            ModelKind.ASR -> g.asr.releaseAll()
-                            ModelKind.LLM -> file?.let { g.llm.unload(it) }
-                            ModelKind.OCR -> g.ocr.release()
-                        }
-                    }
+                    scope.launch { deleteModel(spec) }
                     if (spec.custom) nav.back()
                 }) { Text("刪除") }
             },
@@ -221,7 +216,7 @@ private fun UsageGroup(spec: ModelSpec) {
         rows.forEach { (u, slot) ->
             val choice = remember(settings, states, u, slot) { g.chooser.choose(u, slot) }
             val pinnedHere = settings.pinned(u, slot) == spec.id
-            val title = if (spec.kind == ModelKind.ASR) "${u.label}・${slot.label}" else u.label
+            val title = if (spec.kind == ModelKind.ASR) "${u.pageLabel}・${slot.label}" else u.pageLabel
             SwitchItem(
                 title,
                 checked = pinnedHere,

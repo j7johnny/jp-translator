@@ -82,7 +82,7 @@ data class BenchState(
 
     /** 可以複製給開發者看的文字報告。 */
     fun report(): String = buildString {
-        appendLine("旅日翻譯 本機模型測速")
+        appendLine("離線蒟蒻 本機模型測速")
         appendLine("模型：$model")
         for (r in rows) {
             val p = r.perf
@@ -157,7 +157,8 @@ class Benchmark(
                     _state.update { it.copy(rows = it.rows + row) }
                 }
                 val best = _state.value.best
-                if (npuBundled && best != null) {
+                // NPU 加速沒開（還沒通過檢測）就不碰 NPU：只測 CPU
+                if (npuBundled && settings.current.npuEnabled && best != null) {
                     _state.update { it.copy(current = null, comparing = true) }
                     val page = comparePage(best)
                     _state.update { it.copy(page = page) }

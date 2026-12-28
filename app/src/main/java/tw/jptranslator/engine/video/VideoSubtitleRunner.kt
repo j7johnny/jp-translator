@@ -21,6 +21,7 @@ import tw.jptranslator.engine.translate.LlmChoice
 import tw.jptranslator.engine.translate.Purpose
 import tw.jptranslator.engine.audio.FireRedVad
 import tw.jptranslator.engine.translate.Translation
+import tw.jptranslator.models.AsrArch
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelSpec
 import java.io.File
@@ -29,8 +30,11 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
 
-/** 工作無法繼續的原因（訊息直接顯示給使用者）。 */
-class VideoJobException(message: String) : Exception(message)
+/**
+ * 工作無法繼續的原因（訊息直接顯示給使用者）。
+ * [pause]：不是出錯，只是現在不適合做（電量太低）：工作停在「已暫停」而不是「失敗」。
+ */
+class VideoJobException(message: String, val pause: PauseReason? = null) : Exception(message)
 
 /**
  * 執行一個「影片 → 字幕檔」工作：
@@ -58,6 +62,7 @@ class VideoSubtitleRunner(
     enum class Work { RECOGNIZE, TRANSLATE }
 
     private val exporter = SubtitleExporter(context)
+    private val log = VideoLog(store)
     private val recognizer = VideoRecognizer(context.assets, graph.asr) { FireRedVad.create(context) }
 
     /** 計算已用時間與粗估的剩餘時間。 */
@@ -73,6 +78,10 @@ class VideoSubtitleRunner(
         /** 辨識的同時也在翻譯。 */
         @Volatile
         var together = false
+
+        /** 這次執行的翻譯（失敗時要看錯是不是出在翻譯那一邊）。 */
+        @Volatile
+        var lane: TranslateLane? = null
 
         fun elapsed(): Long = baseElapsedMs + SystemClock.elapsedRealtime() - runStart
 
@@ -129,22 +138,52 @@ class VideoSubtitleRunner(
                 }
             }
         } catch (e: CancellationException) {
-            finish(jobId, clock, VideoJobPhase.CANCELLED, CANCELLED_MESSAGE)
+            // 使用者按暫停時狀態已經先改成「已暫停」了，這裡不會動到它
+            if (finish(jobId, clock, VideoJobPhase.CANCELLED, CANCELLED_MESSAGE)) log.i(jobId, "已取消")
             throw e
+        } catch (e: VideoJobException) {
+            val reason = e.pause
+            val message = e.message ?: "發生錯誤"
+            if (reason == null) {
+                fail(jobId, clock, message, e)
+            } else if (finish(jobId, clock, VideoJobPhase.PAUSED, message, pause = reason)) {
+                log.w(jobId, "暫停：$message")
+            }
         } catch (e: Exception) {
             Log.w(TAG, "工作 $jobId 失敗", e)
-            finish(jobId, clock, VideoJobPhase.FAILED, e.message ?: "發生錯誤（${e.javaClass.simpleName}）")
+            fail(jobId, clock, e.message ?: "發生錯誤（${e.javaClass.simpleName}）", e)
         } catch (e: LinkageError) {
             // 原生函式庫載入失敗是 Error，不是 Exception
             Log.e(TAG, "工作 $jobId 失敗", e)
-            finish(jobId, clock, VideoJobPhase.FAILED, "無法載入語音或翻譯元件（${e.javaClass.simpleName}）")
+            fail(jobId, clock, "無法載入語音或翻譯元件（${e.javaClass.simpleName}）", e)
         }
     }
 
-    /** 已經做完的工作不會被改成失敗或取消（例如剛存好檔才收到取消）。 */
-    private fun finish(jobId: String, clock: Clock, phase: VideoJobPhase, message: String) {
+    /** 失敗：記下停在哪一步、哪一段，完整的原因寫進紀錄檔（畫面上那一句 [message] 找得回來）。 */
+    private fun fail(jobId: String, clock: Clock, message: String, error: Throwable) {
+        val before = store.get(jobId) ?: return
+        val failure = before.failureNow(translating = clock.lane?.failed == true)
+        if (finish(jobId, clock, VideoJobPhase.FAILED, message, failure)) {
+            log.e(jobId, "失敗：$message", error, user = message, where = before.failureWhere(failure))
+        }
+    }
+
+    /**
+     * 已經做完的工作不會被改成失敗或取消（例如剛存好檔才收到取消）。
+     * @return 有沒有真的改到
+     */
+    private fun finish(
+        jobId: String,
+        clock: Clock,
+        phase: VideoJobPhase,
+        message: String,
+        failure: VideoFailure? = null,
+        pause: PauseReason? = null,
+    ): Boolean {
+        var changed = false
         store.update(jobId, save = true) {
-            if (!it.phase.running) {
+            changed = it.phase.running
+            if (!changed) {
                 it
             } else {
                 it.copy(
@@ -152,11 +191,14 @@ class VideoSubtitleRunner(
                     error = message,
                     etaMs = null,
                     heat = null,
+                    failure = failure,
+                    pauseReason = pause,
                     elapsedMs = clock.elapsed(),
                     finishedAt = System.currentTimeMillis(),
                 )
             }
         }
+        return changed
     }
 
     /** 換到下一個階段。已經被暫停或取消的工作不會又變回處理中，而是在這裡停下來。 */
@@ -178,13 +220,23 @@ class VideoSubtitleRunner(
         var checkpoint = withContext(Dispatchers.IO) { store.loadRecognition(id) }
         val choice = initial.options.llmModelId?.let { LlmChoice(it, initial.options.llmDevice) }
         val from = initial.options.from
+        val saved = withContext(Dispatchers.IO) { store.loadTranslations(id) }
+        log.i(
+            id,
+            "開始：${sourceName(lang)}→${langName(initial.options.to)}・${initial.options.outputMode.name}" + when {
+                checkpoint.complete -> "，語音已經辨識完（${checkpoint.segments.size} 段），已翻 ${saved.size} 句"
+                checkpoint.resumeMs > 0 -> "，從 ${timeLabel(checkpoint.resumeMs)} 接著辨識，已翻 ${saved.size} 句"
+                else -> ""
+            },
+        )
         makeRoom(choice, from)
         val translator = JobTranslator(id, choice, from)
         val lane = TranslateLane(
-            id, store, withContext(Dispatchers.IO) { store.loadTranslations(id) }, translator, alive,
+            id, store, saved, translator, alive,
             pace = { pace(id, Work.TRANSLATE, it) },
             to = initial.options.to,
         )
+        clock.lane = lane
         lane.show(CueBuilder.build(checkpoint.segments))
         if (!checkpoint.complete) {
             // 已經辨識完的（換模型重翻）用不到語音模型，刪掉了也沒關係
@@ -193,6 +245,7 @@ class VideoSubtitleRunner(
             val together = checkTranslator(translator, from)
             store.update(id) { it.copy(translatingTogether = together) }
             clock.together = together
+            log.i(id, "翻譯可以用：${store.get(id)?.translatorName ?: "？"}，" + if (together) "和辨識同時進行" else "等辨識完才翻（兩邊都要用 CPU）")
             val start = checkpoint
             checkpoint = if (together) {
                 lane.alongside(
@@ -210,9 +263,10 @@ class VideoSubtitleRunner(
         if (cues.isEmpty()) {
             // 把辨識結果丟掉：之後按「繼續」會重新辨識一次，而不是馬上又得到同樣的錯誤
             withContext(Dispatchers.IO) { store.resetRecognition(id) }
-            throw VideoJobException("這部影片沒有辨識到任何語音（可能沒有人說話，或說的不是所選的語言）。按「繼續」會重新辨識一次")
+            throw VideoJobException("這部影片沒有辨識到任何語音（可能沒有人說話，或說的不是所選的語言）。按「重試」會重新辨識一次")
         }
-        store.update(id) { it.copy(recognitionProgress = 1f, recognizedCount = checkpoint.segments.size) }
+        // 換模型重翻、接著翻的：聲音早就讀過了
+        store.update(id) { it.copy(recognitionProgress = 1f, recognizedCount = checkpoint.segments.size, audioReady = true) }
         save(id, translate(id, cues, lane, clock), clock)
     }
 
@@ -287,12 +341,24 @@ class VideoSubtitleRunner(
             // 實際用什麼翻的寫在卡片上（自動挑到的、NPU 失敗改用 CPU 的都看得到）
             val name = t.engineLabel.removePrefix("本機・").replace("（NPU）", "") + if (!t.local) "" else if (off) "・NPU" else "・CPU"
             if (name != shown) {
+                // 中途換了（NPU 失敗改用 CPU、借用別的模型）也記一筆
+                if (shown != null) log.w(id, "翻譯改用 $name（原本是 $shown）")
                 shown = name
                 store.update(id) { it.copy(translatorName = name, translatingTogether = if (off) it.translatingTogether else false) }
             }
             return off
         }
     }
+
+    /** 語音辨識在哪裡算（「詳細」用）。[model] 是 null 時沒有合適的本機模型，用的是雲端。 */
+    private fun asrDevice(model: ModelSpec?): String = when {
+        model == null -> "雲端"
+        model.asrArch == AsrArch.SENSE_VOICE_ACCEL -> graph.asr.accelUsed?.label ?: "NPU"
+        else -> "CPU"
+    }
+
+    /** 沒有本機語音模型、改用雲端辨識時的名稱；沒開雲端語音辨識是 null。 */
+    private fun cloudAsrName(): String? = graph.settings.current.takeIf { it.cloudAsrEnabled }?.cloudAsrModel?.ifBlank { null }
 
     // ── 第一階段：辨識 ───────────────────────────────────────────
 
@@ -322,10 +388,12 @@ class VideoSubtitleRunner(
                 etaMs = null,
                 recognitionProgress = fraction(from.resumeMs),
                 recognizedCount = segments.size,
-                asrModelName = model?.name,
+                asrModelName = model?.name ?: cloudAsrName(),
+                asrDevice = asrDevice(model),
                 elapsedMs = clock.elapsed(),
             )
         }
+        log.i(id, "辨識語音開始：${store.get(id)?.asrWhere() ?: "照設定"}")
         lane.publish()
         if (segments.isNotEmpty()) onCues()
         clock.startPhase(fraction(from.resumeMs))
@@ -335,12 +403,16 @@ class VideoSubtitleRunner(
         val audio = VideoAudioDecoder.decode(context, uri, from.resumeMs, lang, onTruncated = { truncatedAt.set(it) }) { info ->
             // 這時才知道影片多長（在解碼的執行緒上）
             durationMs.set(info.durationMs)
-            store.update(id) { it.copy(durationMs = info.durationMs, recognitionProgress = fraction(from.resumeMs)) }
+            store.update(id) { it.copy(durationMs = info.durationMs, recognitionProgress = fraction(from.resumeMs), audioReady = true) }
             clock.startPhase(fraction(from.resumeMs))
+            log.i(id, "取出聲音：讀得到，全長 ${timeLabel(info.durationMs)}")
         }
 
         var position = from.resumeMs
         var savedAt = from.resumeMs
+        // 辨識有多快（「詳細」裡的幾倍速）：這次掃過多長的影片、花了多久
+        var countedAt = SystemClock.elapsedRealtime()
+        var deviceKnown = false
         recognizer.recognize(audio, from.resumeMs, lang, model, pace = { pace(id, Work.RECOGNIZE, it) }).collect { event ->
             alive()
             when (event) {
@@ -349,12 +421,16 @@ class VideoSubtitleRunner(
                     store.appendSegment(id, event.segment)
                     segments += event.segment
                     val count = segments.size
-                    store.update(id) { it.copy(recognizedCount = count, elapsedMs = clock.elapsed()) }
+                    // 模型載好之後才知道實際在哪裡算（自動時可能從 NPU 退到 GPU、CPU）
+                    val device = if (deviceKnown) null else asrDevice(model)
+                    deviceKnown = true
+                    store.update(id) { it.copy(recognizedCount = count, elapsedMs = clock.elapsed(), asrDevice = device ?: it.asrDevice) }
                     lane.show(CueBuilder.build(segments))
                     lane.publish()
                     onCues()
                 }
                 is RecognitionEvent.Position -> {
+                    val advanced = max(0L, event.positionMs - position)
                     position = max(position, event.positionMs)
                     // 很久都沒有人說話時（片頭、配樂）也要記錄掃到哪裡了
                     if (position - savedAt >= STATE_SAVE_INTERVAL_MS) {
@@ -362,9 +438,22 @@ class VideoSubtitleRunner(
                         savedAt = position
                     }
                     val progress = fraction(position)
-                    store.update(id) { it.copy(recognitionProgress = max(progress, it.recognitionProgress), elapsedMs = clock.elapsed()) }
+                    val t = SystemClock.elapsedRealtime()
+                    val wall = t - countedAt
+                    countedAt = t
+                    store.update(id) {
+                        it.copy(
+                            recognitionProgress = max(progress, it.recognitionProgress),
+                            elapsedMs = clock.elapsed(),
+                            stats = it.stats.recognized(advanced, wall),
+                        )
+                    }
                 }
             }
+        }
+        store.get(id)?.let { job ->
+            val speed = job.stats.recognizeSpeed?.let { "，%.1f 倍速".format(it) }.orEmpty()
+            log.i(id, "辨識語音結束：${segments.size} 段$speed")
         }
         val cutAt = truncatedAt.get()
         if (cutAt >= 0 && abs(cutAt - from.truncatedAtMs) > SAME_PLACE_MS) {
@@ -372,7 +461,7 @@ class VideoSubtitleRunner(
             store.saveRecognitionState(id, RecognitionState(position, complete = false, truncatedAtMs = cutAt))
             throw VideoJobException(
                 "影片讀到 ${timeLabel(cutAt)} 就讀不下去了（全長 ${timeLabel(durationMs.get())}）。" +
-                    "可能是檔案不完整，或儲存空間暫時讀不到。按「繼續」再試一次；還是一樣的話，會用讀得到的部分做字幕",
+                    "可能是檔案不完整，或儲存空間暫時讀不到。按「重試」再試一次；還是一樣的話，會用讀得到的部分做字幕",
             )
         }
         // 同一個地方連續兩次都讀不下去：影片就只到這裡，用讀得到的部分做字幕
@@ -390,6 +479,10 @@ class VideoSubtitleRunner(
         lane.retryFailed()
         startTranslating(id, cues, lane, clock)
         lane.run(complete = true)
+        store.get(id)?.let { job ->
+            val speed = job.stats.linesPerSecond?.let { "，每秒 %.1f 句".format(it) }.orEmpty()
+            log.i(id, "翻譯結束：${lane.cues.size} 句$speed" + if (job.failedCues > 0) "，${job.failedCues} 句沒翻成功" else "")
+        }
         return lane.cues
     }
 
@@ -410,6 +503,7 @@ class VideoSubtitleRunner(
         }
         lane.publish()
         clock.startPhase(store.get(id)?.translationProgress ?: 0f)
+        store.get(id)?.let { log.i(id, "翻譯開始：還有 ${it.totalCues - it.translatedCues}／${it.totalCues} 句・${it.translatorName ?: "照設定"}") }
     }
 
     // ── 存檔與匯出 ───────────────────────────────────────────────
@@ -420,6 +514,7 @@ class VideoSubtitleRunner(
         }
         val job = store.get(id) ?: return
         alive()
+        log.i(id, "儲存字幕開始：${cues.size} 句")
         val (outputs, exportNote) = exportLock.withLock {
             withContext(Dispatchers.IO) {
                 store.saveCues(id, cues)
@@ -441,10 +536,12 @@ class VideoSubtitleRunner(
                 totalCues = cues.size,
                 translatedCues = cues.size,
                 failedCues = cues.count { c -> c.failed },
+                failure = null,
                 elapsedMs = clock.elapsed(),
                 finishedAt = System.currentTimeMillis(),
             )
         }
+        log.i(id, "完成：存了 ${outputs.count { !it.extra }} 個字幕檔" + (note?.let { "（${it.replace('\n', '；')}）" } ?: ""))
     }
 
     /**
@@ -572,7 +669,7 @@ class VideoSubtitleRunner(
 
     companion object {
         private const val TAG = "VideoSubtitleRunner"
-        const val NPU_STUCK_MESSAGE = "NPU 沒有回應，先停下來了。做好的都有保留，按「繼續」會重新開啟 App，從停下的地方接著翻"
+        const val NPU_STUCK_MESSAGE = "NPU 沒有回應，先停下來了。做好的都有保留，按「重試」會重新開啟 App，從停下的地方接著翻"
         const val CANCELLED_MESSAGE = "已取消，可以按「繼續」從停下來的地方接著做"
 
         private const val STATE_SAVE_INTERVAL_MS = 30_000L
@@ -581,10 +678,7 @@ class VideoSubtitleRunner(
         private const val SAME_PLACE_MS = 5_000L
 
         /** 83000 → 「1:23」 */
-        internal fun timeLabel(ms: Long): String {
-            val s = max(0L, ms) / 1000
-            return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
-        }
+        internal fun timeLabel(ms: Long): String = VideoSubtitleTimes.label(ms)
 
         /** 同一時間只匯出一個工作的檔案（完成時的匯出和使用者按「重新匯出」不會撞在一起）。 */
         private val exportLock = Mutex()

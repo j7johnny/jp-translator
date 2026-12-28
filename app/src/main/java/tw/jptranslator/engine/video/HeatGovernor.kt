@@ -1,8 +1,11 @@
 package tw.jptranslator.engine.video
 
+import kotlinx.serialization.Serializable
+
 // 這個檔案不依賴 Android，可以直接在電腦上做單元測試。
 
 /** 手機有多熱，要休息多少。 */
+@Serializable
 enum class HeatLevel(
     /** 每工作 1 毫秒要休息幾毫秒。 */
     val rest: Float,
@@ -66,6 +69,9 @@ object HeatRule {
 /** 現在的溫度狀況（顯示用）。 */
 data class HeatState(val level: HeatLevel, val batteryC: Float?)
 
+/** 一次休息：休息了多久、是不是因為太熱整個停下來等降溫（不是只有放慢）。 */
+data class HeatRest(val ms: Long, val stopped: Boolean = false)
+
 /**
  * 邊工作邊控制溫度：每做完一小段就呼叫 [pace]，手機越熱休息越久，太熱就在裡面停到降溫。
  * 辨識和翻譯同時跑時共用一個，但各自欠的休息分開算（[Lane]）。
@@ -92,7 +98,10 @@ class HeatGovernor(
      * 剛做完 [workMs] 毫秒的工作。[keepAlive]：休息中每隔一陣子呼叫（告訴服務不是卡住了）。
      * @return 這次休息了多久
      */
-    suspend fun pace(lane: Lane, workMs: Long, keepAlive: () -> Unit = {}): Long {
+    suspend fun pace(lane: Lane, workMs: Long, keepAlive: () -> Unit = {}): Long = rest(lane, workMs, keepAlive).ms
+
+    /** 和 [pace] 一樣，另外回報這次是放慢還是整個停下來（工作的統計要分開算）。 */
+    suspend fun rest(lane: Lane, workMs: Long, keepAlive: () -> Unit = {}): HeatRest {
         val started = now()
         var current = check()
         if (current.level == HeatLevel.STOP) {
@@ -105,16 +114,16 @@ class HeatGovernor(
             }
             lane.owedMs = 0f
             keepAlive()
-            return now() - started
+            return HeatRest(now() - started, stopped = true)
         }
         lane.owedMs += workMs.coerceIn(0, MAX_WORK_MS) * current.level.rest
         if (current.level == HeatLevel.COOL) lane.owedMs = 0f
-        if (lane.owedMs < MIN_REST_MS) return 0
+        if (lane.owedMs < MIN_REST_MS) return HeatRest(0)
         val rest = lane.owedMs.toLong()
         lane.owedMs = 0f
         sleep(rest)
         keepAlive()
-        return now() - started
+        return HeatRest(now() - started)
     }
 
     @Synchronized

@@ -628,11 +628,17 @@ class Experiments(
         const val END = "（完成）"
         const val STOPPED = "（中途停止）"
         const val SEPARATOR = "\n\n──────────\n\n"
-        private const val TITLE = "旅日翻譯 "
+        private const val TITLE = "離線蒟蒻 "
 
-        /** 這份結果是哪一版測的（第一行「旅日翻譯 1.9.0-beta7 實驗：…」）；看不出來是 null。 */
-        fun versionOf(result: String): String? =
-            result.lineSequence().first().takeIf { it.startsWith(TITLE) }?.removePrefix(TITLE)?.substringBefore(' ')?.ifEmpty { null }
+        /** 改名（2.0）之前存下來的結果，第一行是舊的名字。 */
+        private const val OLD_TITLE = "旅日翻譯 "
+
+        /** 這份結果是哪一版測的（第一行「離線蒟蒻 2.0.0 實驗：…」）；看不出來是 null。 */
+        fun versionOf(result: String): String? {
+            val first = result.lineSequence().first()
+            val title = listOf(TITLE, OLD_TITLE).firstOrNull { first.startsWith(it) } ?: return null
+            return first.removePrefix(title).substringBefore(' ').ifEmpty { null }
+        }
 
         fun currentOnly(results: Collection<String>, version: String): List<String> = results.filter { versionOf(it) == version }
         const val CYCLES = 4

@@ -39,7 +39,7 @@ object SafeMode {
             textSize = 18f
             setTextColor(Color.BLACK)
             setTypeface(typeface, Typeface.BOLD)
-            this.text = "旅日翻譯（${BuildConfig.VERSION_NAME}）上次打開時閃退了"
+            this.text = "離線蒟蒻（${BuildConfig.VERSION_NAME}）上次打開時閃退了"
         }
         val hint = TextView(activity).apply {
             textSize = 14f
@@ -56,7 +56,7 @@ object SafeMode {
             orientation = LinearLayout.HORIZONTAL
             addView(button("複製全部") {
                 val cm = activity.getSystemService(ClipboardManager::class.java)
-                cm.setPrimaryClip(ClipData.newPlainText("旅日翻譯 閃退紀錄", report))
+                cm.setPrimaryClip(ClipData.newPlainText("離線蒟蒻 閃退紀錄", report))
                 Toast.makeText(activity, "已複製", Toast.LENGTH_SHORT).show()
             })
             addView(button("分享") {
@@ -96,7 +96,7 @@ object SafeMode {
     /** 收集：這次啟動的錯誤、當機紀錄（含系統記錄的原生當機）、logcat。 */
     fun collect(context: Context): String {
         val sb = StringBuilder()
-        sb.append("旅日翻譯 ${BuildConfig.VERSION_NAME}（${context.packageName}）｜${Build.MANUFACTURER} ${Build.MODEL}")
+        sb.append("離線蒟蒻 ${BuildConfig.VERSION_NAME}（${context.packageName}）｜${Build.MANUFACTURER} ${Build.MODEL}")
         if (Build.VERSION.SDK_INT >= 31) sb.append(" ${Build.SOC_MODEL}")
         sb.append("｜Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）\n\n")
         StartupGuard.startupError?.let {

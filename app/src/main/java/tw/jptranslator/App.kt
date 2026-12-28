@@ -57,6 +57,9 @@ import tw.jptranslator.engine.llm.LlmBudget
 import tw.jptranslator.engine.llm.LlmConfig
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.experiment.Experiments
+import tw.jptranslator.engine.npu.NpuCheck
+import tw.jptranslator.engine.npu.NpuCheckDevice
+import tw.jptranslator.engine.npu.NpuCheckPrefs
 import tw.jptranslator.engine.ocr.AccelOcrs
 import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.engine.ocr.OcrEngine
@@ -369,6 +372,10 @@ class AppGraph(val app: Application) {
         scope.launch {
             llmBackend.npuError.filterNotNull().collect { AppLog.w("模型", "NPU 載入失敗 → 改用 CPU：$it") }
         }
+        // 每個翻譯模型載入花多久（專業模式的引擎面板每個模型一列要寫；引擎自己只記得最近載入的那一個）
+        scope.launch {
+            llm.status.collect { st -> if (st is LlmStatus.Ready) tw.jptranslator.ui.common.EngineLoads.noteLlm(st.name, st.loadMs) }
+        }
     }
     /** 記住翻過的句子（相機、螢幕、即時字幕；設定見 MemoryMode）。跨次保留的存在 App 自己的資料夾。 */
     val memory = TranslationMemory(
@@ -410,6 +417,18 @@ class AppGraph(val app: Application) {
             }
         }
     }
+    init {
+        // 語音模型載入花多久（引擎面板用）；全部釋放之後（刪除模型、改執行緒數）就不算載入了
+        scope.launch {
+            asr.status.collect { st ->
+                when (st) {
+                    is tw.jptranslator.engine.asr.AsrStatus.Ready -> tw.jptranslator.ui.common.EngineLoads.noteAsr(st.name, st.loadMs)
+                    tw.jptranslator.engine.asr.AsrStatus.Idle -> tw.jptranslator.ui.common.EngineLoads.asrReleased()
+                    else -> {}
+                }
+            }
+        }
+    }
     val benchmark = Benchmark(
         scope, translator, settings, npuBundled = llmBackend.npuBundled,
         npuError = { llmBackend.npuError.value }, npuLog = { npuLog() },
@@ -437,6 +456,17 @@ class AppGraph(val app: Application) {
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
     val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, { llmBackend.npuError.value }, npuGate, asr, models)
+
+    /**
+     * 「設定 → NPU 加速」的檢測。建立時會順便看上次是不是檢測到一半 App 被關掉（是的話記成「中斷」、NPU 加速維持關閉）。
+     * 要排在 translator、asr、ocr 後面。
+     */
+    val npuCheck = NpuCheck(
+        NpuCheckDevice(app, settings, models, chooser, translator, llm, llmBackend, ocr, asr, openCC),
+        NpuCheckPrefs(settings, File(app.filesDir, "npu-check.running")),
+        scope,
+        version = BuildConfig.VERSION_NAME,
+    )
 
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {

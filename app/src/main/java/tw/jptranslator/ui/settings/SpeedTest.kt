@@ -56,7 +56,9 @@ internal fun SpeedTestSection() {
 
     SettingsGroup("測速", footer = "大約 1～3 分鐘。測的時候手機會變熱，其他翻譯會排在後面等。") {
         GroupIntro(
-            "實測本機翻譯模型用哪一組「執行緒 × 同時翻幾句」最快，最後再比較翻整頁時 CPU 和 NPU 哪個快（相機、螢幕翻譯用）。",
+            "實測本機翻譯模型用哪一組「執行緒 × 同時翻幾句」最快" +
+                // 沒有 NPU 執行環境的版本不會做最後那一步
+                if (g.llmBackend.npuBundled) "，最後再比較翻整頁時 CPU 和 NPU 哪個快（相機、螢幕翻譯用）。" else "。",
         )
         if (videoBusy) Banner(VideoSubtitleBus.BUSY_MESSAGE, GroupContent, tone = Tone.WARNING)
         RunActions(

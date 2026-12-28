@@ -26,12 +26,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,9 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import tw.jptranslator.App
 import tw.jptranslator.BuildConfig
 import tw.jptranslator.R
@@ -58,6 +53,7 @@ import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.SettingsGroup
 import tw.jptranslator.ui.components.SwitchItem
 import tw.jptranslator.ui.components.Tone
+import tw.jptranslator.ui.components.isProMode
 
 /** 結果在頁面上先顯示幾行；完整的點開看。 */
 private const val PREVIEW_LINES = 6
@@ -75,6 +71,7 @@ internal fun ExperimentSection() {
     val scope = rememberCoroutineScope()
     val appName = stringResource(R.string.app_name)
     val s by g.settings.state.collectAsState()
+    val pro = isProMode()
     val score by g.earlyStats.score.collectAsState()
     val ex by g.experiments.state.collectAsState()
     val bench by g.benchmark.state.collectAsState()
@@ -93,7 +90,7 @@ internal fun ExperimentSection() {
     SettingsGroup("實驗功能") {
         GroupIntro("還在試的加速做法，每一項都可以關掉。")
         SwitchItem(
-            "停頓時先翻（對話、字幕）",
+            "停頓時先翻（用說的、字幕）",
             s.earlyTranslate,
             { v -> g.settings.update { it.copy(earlyTranslate = v) } },
             body = "停頓一下就先開始辨識和翻譯，真的說完時直接用；接著說就馬上停掉、丟掉，不會顯示也不會念出來。只用本機模型時有效。",
@@ -105,8 +102,10 @@ internal fun ExperimentSection() {
             { v -> g.settings.update { it.copy(perfHint = v) } },
             body = "告訴系統正在趕工，不要太早降速。只影響 CPU 上的翻譯。",
         )
-        // NPU 加速沒開時不列：文字辨識放 NPU 要先通過「設定 → NPU 加速」的檢測
-        g.ocr.npu?.takeIf { s.npuEnabled }?.let { npu ->
+        // NPU 加速沒開時不列：文字辨識放 NPU 要先通過「設定 → NPU 加速」的檢測。
+        // 而且只有專業模式才有：簡易模式開了 NPU 就是「翻譯用 NPU、辨識留在 CPU」這個檢測驗過的搭配（設計規格 S10、§6）。
+        // 簡易模式看不到不代表關掉：之前在專業模式打開過的照樣生效。
+        g.ocr.npu?.takeIf { s.npuEnabled && pro }?.let { npu ->
             val st by npu.status.collectAsState()
             // 關掉：把 NPU 上的模型放掉；打開、再試一次：下次辨識時重新準備
             fun reset() {
@@ -137,7 +136,8 @@ internal fun ExperimentSection() {
                 }
             }
         }
-        if (g.llmBackend.npuBundled) {
+        // 只和 NPU 上的翻譯有關：NPU 加速沒開時列出來也沒有作用
+        if (g.llmBackend.npuBundled && s.npuEnabled) {
             SwitchItem(
                 "等 NPU 時空轉",
                 s.npuBusyWait,
@@ -145,15 +145,18 @@ internal fun ExperimentSection() {
                 body = "關著時睡著等，NPU 翻譯時少佔約半顆 CPU 核心；開著的話，手機閒著時整頁快約 0.5 秒，手機在忙時幾乎沒差。",
             )
         }
-
     }
 
     SettingsGroup("在這支手機上實測", footer = "測的時候其他翻譯會排在後面等；每一項各自獨立，失敗會寫出原因。") {
         GroupIntro("量各種做法在這支手機上有多快、有沒有用。只量速度，不會改任何設定。")
         if (videoBusy) Banner(VideoSubtitleBus.BUSY_MESSAGE, GroupContent, tone = Tone.WARNING)
         for (e in Experiment.entries) {
-            // 沒有打包 NPU 的版本只剩語音辨識速度、效能提示可以測
-            if (e != Experiment.PERF_HINT && e != Experiment.ASR_SPEED && !g.llmBackend.npuBundled) continue
+            // 其他幾項都會把模型放上 NPU：沒有打包 NPU 的版本、NPU 加速沒開（還沒通過檢測）時不列，只剩語音辨識速度、效能提示可以測。
+            // 沒做過檢測的手機，任何地方都不該碰到 NPU（設計規格 S10 的驗收）
+            val usesNpu = e != Experiment.PERF_HINT && e != Experiment.ASR_SPEED
+            if (usesNpu && !(g.llmBackend.npuBundled && s.npuEnabled)) continue
+            // 組合以外的大模型、文字辨識放 NPU，都是專業模式才有的東西（規格 §6）
+            if ((e == Experiment.BIG_NPU || e == Experiment.OCR_NPU) && !pro) continue
             HorizontalDivider(Modifier.padding(horizontal = PagePadding, vertical = 4.dp))
             ExperimentBlock(
                 e,

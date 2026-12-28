@@ -70,3 +70,77 @@ object EngineNotices {
     /** 1234 → 「1.2 秒」 */
     fun seconds(ms: Long): String = "${ms / 1000}.${(ms % 1000) / 100} 秒"
 }
+
+/**
+ * 這次開 App 每個模型載入花了多久（專業模式的引擎面板用：每個模型一列，名稱、運算位置、載入多久、佔多少記憶體）。
+ * 引擎只記得「最近載入的那一個」，所以由 AppGraph 觀察載入狀態時一筆一筆記下來。名稱用短名稱（去掉括號裡的說明）。
+ */
+object EngineLoads {
+    private val llm = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val asr = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun noteLlm(name: String, loadMs: Long) {
+        llm[shortModelName(name)] = loadMs
+    }
+
+    fun noteAsr(name: String, loadMs: Long) {
+        asr[shortModelName(name)] = loadMs
+    }
+
+    /** 語音模型全部釋放了（刪除模型、改執行緒數之後）：下次用到會重新載入。 */
+    fun asrReleased() = asr.clear()
+
+    /** 翻譯模型 [name] 最近一次載入花了幾毫秒；這次開 App 沒載入過是 null。 */
+    fun llmMs(name: String): Long? = llm[shortModelName(name)]
+
+    /** 語音模型 [name] 載入花了幾毫秒；還沒載入（或已經釋放）是 null。 */
+    fun asrMs(name: String): Long? = asr[shortModelName(name)]
+
+    fun resetForTest() {
+        llm.clear()
+        asr.clear()
+    }
+}
+
+/**
+ * 引擎面板上一個模型的那一列。[where]：運算位置（「CPU」「NPU」「手機內建」…）。
+ * [loaded]：現在在不在記憶體裡（系統提供的引擎、看不出來的是 null，那一段就不寫）；
+ * [loadMs]、[memBytes]：載入花多久、佔多少（不知道是 null）。
+ * [fallback]：原本要用 NPU、退回 CPU 的原因（沒有退回是 null）。[note]：其他要說的（例如文字辨識最近一次花多久）。
+ */
+data class EngineRow(
+    val name: String,
+    val where: String,
+    val loaded: Boolean?,
+    val loadMs: Long? = null,
+    val memBytes: Long? = null,
+    val fallback: String? = null,
+    val note: String? = null,
+) {
+    /** 「Hy-MT3 1.8B・CPU」 */
+    val headline: String get() = "$name・$where"
+
+    /** 「載入 1.2 秒・佔 1.26 GB」「還沒載入」；[bytes] 是把大小寫成文字的函式。 */
+    fun detail(bytes: (Long) -> String): String = listOfNotNull(
+        when {
+            loaded == null -> null
+            !loaded -> "還沒載入"
+            loadMs != null -> "載入 ${EngineNotices.seconds(loadMs)}"
+            else -> "已載入"
+        },
+        memBytes?.takeIf { loaded == true && it > 0 }?.let { "佔 ${bytes(it)}" },
+        note,
+    ).joinToString("・")
+}
+
+/**
+ * 退回 CPU 的原因（引擎面板、設定 → NPU 加速都用這一句）。
+ * [hung]：NPU 這次沒有回應過；[error]：NPU 載入或翻譯失敗時記下的原因；[crashedLastTime]：上次用 NPU 時 App 被關掉。
+ * 都沒有就是 null（照計畫在用，或本來就設定成 CPU）。
+ */
+fun npuFallbackReason(hung: Boolean, error: String?, crashedLastTime: Boolean): String? = when {
+    hung -> "NPU 這次沒有回應，這次開 App 都用 CPU（重新開啟 App 會再試）"
+    error != null -> "NPU 載入失敗：${error.trim().trimEnd('。', '.')}，這次開 App 都用 CPU"
+    crashedLastTime -> "上次用 NPU 時 App 被關閉，這次先用 CPU"
+    else -> null
+}

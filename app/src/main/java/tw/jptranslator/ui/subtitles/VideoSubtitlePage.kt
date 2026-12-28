@@ -5,20 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,32 +25,23 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -62,27 +49,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import tw.jptranslator.App
+import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.NpuCheckState
 import tw.jptranslator.engine.video.SrtMode
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobOptions
-import tw.jptranslator.engine.video.VideoJobPhase
-import tw.jptranslator.engine.video.canExport
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
@@ -93,28 +80,32 @@ import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.ChoiceItem
 import tw.jptranslator.ui.components.ContextBar
+import tw.jptranslator.ui.components.ContextEnd
 import tw.jptranslator.ui.components.EmptyState
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.LanguagePair
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.Messenger
 import tw.jptranslator.ui.components.PagePadding
+import tw.jptranslator.ui.components.PermissionCard
+import tw.jptranslator.ui.components.PermissionNeed
+import tw.jptranslator.ui.components.PermissionState
 import tw.jptranslator.ui.components.PrimaryActionBar
 import tw.jptranslator.ui.components.SettingsItem
-import tw.jptranslator.ui.components.StatusChip
-import tw.jptranslator.ui.components.StatusKind
 import tw.jptranslator.ui.components.SwitchItem
 import tw.jptranslator.ui.components.Tone
+import tw.jptranslator.ui.components.isProMode
+import tw.jptranslator.ui.components.rememberResumeTick
 import tw.jptranslator.ui.engine.EngineChip
 import tw.jptranslator.ui.engine.SetupCard
 import tw.jptranslator.ui.nav.LocalAppNav
-import tw.jptranslator.ui.theme.forLang
 
 /*
- * 「字幕 → 影片轉字幕」：選手機裡的影片，在背景慢慢辨識、翻譯，做成 .srt 字幕檔。
+ * 「更多 → 影片轉字幕」（設計規格 S7）：選手機裡的影片，放著讓它在背景辨識、翻譯，做成 .srt 字幕檔。
  * 這一頁只負責選影片、看進度、拿結果；真正的工作在 [VideoSubtitleService]。
  *
- * 和即時字幕一樣，這一頁的東西分散在骨架的四個位置，狀態收在 [VideoPageState]，由 [SubtitlesScreen] 放到各個位置。
+ * 狀態收在 [VideoPageState]，由 [VideoSubtitleScreen] 放到骨架的各個位置（情境列、內容、貼底的主要按鈕、選項面板）。
+ * 工作卡片在 VideoJobCard.kt，進度怎麼畫在 VideoMeters.kt。
  */
 
 /** 日文影片建議的語音模型。 */
@@ -149,8 +140,25 @@ internal class VideoOptionsState(mode: SrtMode = SrtMode.ZH_ONLY, lang: Lang? = 
     }
 }
 
+/** 開始之前要先處理的事。主要按鈕會換成它，所以分得出缺的是語音辨識還是翻譯。 */
+internal enum class VideoBlocker {
+    /** 這一批要用 Haas v1.5，還沒下載 */
+    QUICK_ASR,
+
+    /** 沒有語音辨識模型 */
+    ASR,
+
+    /** 沒有翻得了這個方向的翻譯模型 */
+    TRANSLATOR,
+
+    /** 翻譯來源是「只用雲端」，雲端還沒設定 */
+    CLOUD,
+}
+
 /** 照 [VideoOptionsState] 開始之前還差什麼：有沒有語音模型、翻不翻得了、要不要先下載 Haas v1.5。 */
 internal class VideoReadiness(
+    /** 專業模式：才能替這一批影片另外指定語音模型 */
+    val pro: Boolean,
     val hasAsr: Boolean,
     val canTranslate: Boolean,
     /** 有翻譯模型，但不會翻這個方向（只會日翻中的模型遇到中文影片） */
@@ -166,8 +174,19 @@ internal class VideoReadiness(
     val needQuick: Boolean,
     /** Haas v1.5 的下載進度 0～1；沒在下載是 null */
     val quickProgress: Float?,
+    /** 翻譯來源是「只用雲端」 */
+    val cloudOnly: Boolean = false,
 ) {
     val quickName: String get() = quick?.shortName ?: "Haas v1.5"
+
+    /** 現在還不能開始的原因；可以開始是 null。 */
+    val blocker: VideoBlocker?
+        get() = when {
+            needQuick -> VideoBlocker.QUICK_ASR
+            !useFast && !hasAsr -> VideoBlocker.ASR
+            !canTranslate -> if (cloudOnly) VideoBlocker.CLOUD else VideoBlocker.TRANSLATOR
+            else -> null
+        }
 }
 
 @Composable
@@ -178,24 +197,28 @@ internal fun rememberVideoReadiness(options: VideoOptionsState): VideoReadiness 
     val lang = options.lang
     val from = options.from
     val quick = remember { g.models.spec(FAST_ASR) }
-    val useFast = options.fast && lang == Lang.JA && quick != null
+    val pro = settings.proMode
+    // 替這一批另外指定語音模型是專業模式的事：簡易模式照組合裡的模型（畫面上也不出現模型名稱）
+    val useFast = pro && options.fast && lang == Lang.JA && quick != null
     val quickState = states[FAST_ASR]
     val hasAsr = remember(states, settings, lang) { g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrEnabled }
     val canTranslate = remember(states, settings, from) { g.translator.localModel(UseCase.VIDEO_SUBTITLE, from) != null || settings.cloudReady }
     val anyLocal = remember(states, settings) { g.translator.localModel(UseCase.VIDEO_SUBTITLE) != null }
     val normal = remember(states, settings, lang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE) }
     return VideoReadiness(
+        pro = pro,
         hasAsr = hasAsr,
         canTranslate = canTranslate,
         wrongDirection = !canTranslate && anyLocal,
         normalAsr = normal,
         quick = quick,
         // 本來就用 Haas v1.5 時沒有什麼好選的
-        canSwitch = lang == Lang.JA && quick != null && normal?.id != FAST_ASR,
+        canSwitch = pro && lang == Lang.JA && quick != null && normal?.id != FAST_ASR,
         useFast = useFast,
         quickInstalled = quickState is InstallState.Installed,
         needQuick = useFast && quickState !is InstallState.Installed,
         quickProgress = (quickState as? InstallState.Downloading)?.fraction,
+        cloudOnly = settings.engineMode == EngineMode.CLOUD_ONLY,
     )
 }
 
@@ -206,6 +229,9 @@ internal class VideoPageState(
     /** 正在看逐句內容的工作 */
     val openId: String?,
     val open: (String?) -> Unit,
+    /** 正在對照所有版本的工作（專業模式）；蓋在清單或逐句內容上面，關掉就回到原本那一頁 */
+    val compareId: String?,
+    val compare: (String?) -> Unit,
     /** 選好了、還沒按開始的影片有幾部 */
     val pending: Int,
     val optionsOpen: Boolean,
@@ -215,6 +241,8 @@ internal class VideoPageState(
     val pick: (direct: Boolean) -> Unit,
     /** 用現在的選項開始處理選好的影片 */
     val confirm: () -> Unit,
+    /** 通知權限還沒給時的那張卡片（不給也能跑，所以不擋這一頁）；已經允許是 null */
+    val notification: PermissionNeed?,
 )
 
 /** 選好的影片存成字串（Uri 本身不能直接放進存檔的清單）。 */
@@ -231,14 +259,31 @@ internal fun rememberVideoPageState(): VideoPageState {
     val ready = rememberVideoReadiness(options)
     val listState = rememberLazyListState()
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    var compareId by rememberSaveable { mutableStateOf<String?>(null) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
     // 選好了、還在選項面板上等使用者按「開始」的影片
     var pending by rememberSaveable(stateSaver = UriListSaver) { mutableStateOf<List<Uri>>(emptyList()) }
     // 從選項面板按「選擇影片」的：選項才剛看過，選完直接開始，不用再確認一次
     var direct by rememberSaveable { mutableStateOf(false) }
 
-    // 進度顯示在通知列；沒給通知權限也照樣處理，只是看不到通知
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    // 進度顯示在通知列；沒給通知權限也照樣處理，只是看不到通知。從系統設定回來、問完之後都重新檢查一次
+    val resumed = rememberResumeTick()
+    var asked by remember { mutableIntStateOf(0) }
+    val notifGranted = remember(resumed, asked) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+    // 按卡片上的「去允許」是什麼時候（0＝不是從卡片問的）
+    var askedAt by remember { mutableLongStateOf(0L) }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        asked++
+        // 拒絕過兩次之後系統不會再跳出詢問，馬上就回來說「沒有」：這時帶去系統的通知設定
+        val silent = askedAt > 0 && SystemClock.elapsedRealtime() - askedAt < SILENT_DENIAL_MS
+        askedAt = 0
+        if (!granted && silent) {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            if (runCatching { context.startActivity(intent) }.isFailure) messenger.show("請到系統設定允許這個 App 的通知")
+        }
+    }
     fun enqueue(uris: List<Uri>) {
         if (uris.isEmpty()) return
         for (uri in uris) {
@@ -249,11 +294,9 @@ internal fun rememberVideoPageState(): VideoPageState {
         }
         messenger.show("已加入 ${uris.size} 部影片，會在背景處理")
         // 先排進去再問通知權限：問的時候畫面被系統重建，選好的影片也不會不見
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        if (!notifGranted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
-    // 用「開啟文件」選影片：App 被關掉後還讀得到，工作才能接著做
+    // 用「開啟文件」選影片：App 只讀得到選的那幾個檔；App 被關掉後還讀得到，工作才能接著做
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         if (direct) {
@@ -270,6 +313,8 @@ internal fun rememberVideoPageState(): VideoPageState {
         listState = listState,
         openId = openId,
         open = { openId = it },
+        compareId = compareId,
+        compare = { compareId = it },
         pending = pending.size,
         optionsOpen = optionsOpen,
         showOptions = { optionsOpen = true },
@@ -292,8 +337,24 @@ internal fun rememberVideoPageState(): VideoPageState {
             optionsOpen = false
             enqueue(uris)
         },
+        notification = if (notifGranted) null else notificationNeed {
+            askedAt = SystemClock.elapsedRealtime()
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        },
     )
 }
+
+/** 系統沒有跳出詢問就直接回「沒有」，會在這麼短的時間內回來。 */
+private const val SILENT_DENIAL_MS = 400L
+
+/** 通知權限的那張卡片（設計規格 S12：影片轉字幕只要通知，而且不給也能跑）。 */
+internal fun notificationNeed(onGrant: () -> Unit = {}) = PermissionNeed(
+    Icons.Outlined.Notifications,
+    "通知",
+    "在通知列顯示進度，做完會告訴你。不允許也照樣能轉。",
+    PermissionState.OPTIONAL,
+    onGrant,
+)
 
 private fun modeLabel(mode: SrtMode, from: Lang): String = when (mode) {
     SrtMode.ZH_ONLY -> "只有${from.other.label}"
@@ -314,7 +375,7 @@ internal fun VideoActions() {
     }
 }
 
-/** 第一次用的人想知道的事：會不會佔住手機、會不會燙、字幕存在哪裡。 */
+/** 第一次用的人想知道的事：會不會佔住手機、會不會燙、字幕存在哪裡、App 讀得到什麼。 */
 @Composable
 internal fun VideoHelpContent() {
     SheetColumn {
@@ -332,71 +393,112 @@ internal fun VideoHelpContent() {
         SettingsItem(
             "手機變熱會自動放慢",
             icon = Icons.Outlined.LocalFireDepartment,
-            body = "太熱就先停下來降溫，涼了自己繼續。",
+            body = "太熱就先停下來降溫，涼了自己繼續。電量低於 ${LOW_BATTERY}% 而且沒在充電也會先停。",
         )
         SettingsItem(
             "字幕存在影片旁邊",
             icon = Icons.Outlined.FolderCopy,
-            body = "存成和影片同名的 .srt，多數播放器會自動載入。做好之後還可以在「匯出字幕」換別的組合。",
+            body = "存成和影片同名的 .srt，多數播放器會自動載入。做好之後還可以在「匯出」換別的組合。",
+        )
+        SettingsItem(
+            "只讀你選的檔案",
+            icon = Icons.Outlined.Lock,
+            body = "影片用系統的檔案選擇器挑，App 只讀得到你選的檔案。",
         )
     }
 }
 
-/** 情境列：下一批影片的語言＋引擎晶片。每個工作各自記住開始時的語言，改這裡不影響清單裡的。 */
+/** 情境列：下一批影片的語言＋引擎晶片（專業模式才有）。每個工作各自記住開始時的語言，改這裡不影響清單裡的。 */
 @Composable
 internal fun VideoContextBar(state: VideoPageState, modifier: Modifier = Modifier) {
     ContextBar(modifier) {
         LanguagePair(state.options.lang, { state.options.lang = it }, allowAuto = true, autoLabel = "自動判斷")
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { EngineChip() }
+        // 這一頁是推進來的，外層沒有告訴引擎晶片現在是哪個功能，要自己說
+        ContextEnd { EngineChip(useCase = UseCase.VIDEO_SUBTITLE) }
     }
 }
 
+/** 這一頁的內容：缺什麼的提醒在最上面，再來是工作清單。這一層去拿狀態，畫的是 [VideoListContent]。 */
 @Composable
 internal fun VideoContent(state: VideoPageState, padding: PaddingValues) {
     val g = App.graph
     val nav = LocalAppNav.current
     val jobs by VideoSubtitleBus.jobs.collectAsState()
     val running by VideoSubtitleBus.running.collectAsState()
+    val settings by g.settings.state.collectAsState()
     val ready = state.ready
     val from = state.options.from
-    val side = Modifier.padding(horizontal = PagePadding)
     // NPU 不能用時，開始前先說：改用 CPU 會慢很多、也燙很多
     val trouble = if (running || !ready.canTranslate) null else g.videoNpuTrouble(from)
+    // 過熱放慢時提一句 NPU：只給還沒檢測過、手機又可能支援的人看（設計規格 S10）
+    val npuHint = settings.npuCheck == NpuCheckState.NONE && remember { g.npuMaybe }
 
+    VideoListContent(
+        jobs, padding,
+        listState = state.listState,
+        pro = settings.proMode,
+        npuHint = npuHint,
+        notification = state.notification,
+        onOpen = state.open,
+        onCompare = state.compare,
+    ) { side ->
+        // 準備卡講的是翻譯模型（和雲端），語音辨識模型另外一張：缺哪一種看得出來
+        SetupCard(side, useCase = UseCase.VIDEO_SUBTITLE)
+        if (!ready.hasAsr) {
+            AsrMissingBanner(UseCase.VIDEO_SUBTITLE, side)
+        } else if (ready.wrongDirection) {
+            Banner(
+                "${from.label}翻${from.other.label}要用兩個方向都會的翻譯模型，或設定雲端服務。",
+                side,
+                title = "還不能翻${from.label}的影片",
+                actionLabel = if (settings.proMode) "選擇模型" else "去下載內容",
+                onAction = { if (settings.proMode) nav.openModels(ModelKind.LLM) else nav.openDownloads() },
+                secondaryLabel = "設定雲端",
+                onSecondary = { nav.openEngine() },
+            )
+        }
+        if (trouble != null) {
+            Banner(
+                "$trouble，影片會改用 CPU 翻譯，比較慢也比較燙。重新開啟 App 再開始會好很多，暫停中的影片不會不見。",
+                side,
+                tone = Tone.WARNING,
+                title = "建議先重新開啟 App",
+                actionLabel = "重新開啟",
+                onAction = { g.restartApp() },
+            )
+        }
+    }
+}
+
+/**
+ * 工作清單。拿狀態就能畫（截圖測試直接用）：
+ * [setup] 是最上面「要先處理的事」（準備卡、缺語音辨識模型…），拿到的 Modifier 帶著左右邊距；
+ * 沒有工作時是一句說明（主要按鈕「選擇影片」貼在頁面底部）；[notification] 有給就在最下面放通知權限的卡片。
+ */
+@Composable
+internal fun VideoListContent(
+    jobs: List<VideoJob>,
+    padding: PaddingValues,
+    modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
+    pro: Boolean = isProMode(),
+    npuHint: Boolean = false,
+    notification: PermissionNeed? = null,
+    onOpen: (String) -> Unit = {},
+    onCompare: (String) -> Unit = {},
+    setup: @Composable (Modifier) -> Unit = {},
+) {
+    val side = Modifier.padding(horizontal = PagePadding)
+    val order = remember(jobs) { queueOrder(jobs) }
     LazyColumn(
-        state = state.listState,
-        modifier = Modifier.fillMaxSize().padding(padding),
+        state = listState,
+        modifier = modifier.fillMaxSize().padding(padding),
         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 要處理的事放在同一個項目裡：沒有東西要顯示的卡片（例如準備卡）才不會留下空隙
         item(key = "setup") {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SetupCard(side)
-                if (!ready.hasAsr) {
-                    AsrMissingBanner(UseCase.VIDEO_SUBTITLE, side)
-                } else if (ready.wrongDirection) {
-                    Banner(
-                        "${from.label}翻${from.other.label}要用兩個方向都會的翻譯模型，或設定雲端服務。",
-                        side,
-                        title = "還不能翻${from.label}的影片",
-                        actionLabel = "選擇模型",
-                        onAction = { nav.openModels(ModelKind.LLM) },
-                        secondaryLabel = "設定雲端",
-                        onSecondary = { nav.openEngine() },
-                    )
-                }
-                if (trouble != null) {
-                    Banner(
-                        "$trouble，影片會改用 CPU 翻譯，比較慢也比較燙。重新開啟 App 再開始會好很多，暫停中的影片不會不見。",
-                        side,
-                        tone = Tone.WARNING,
-                        title = "建議先重新開啟 App",
-                        actionLabel = "重新開啟",
-                        onAction = { g.restartApp() },
-                    )
-                }
-            }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) { setup(side) }
         }
 
         if (jobs.isEmpty()) {
@@ -405,52 +507,137 @@ internal fun VideoContent(state: VideoPageState, padding: PaddingValues) {
                     Icons.Outlined.Movie,
                     "把影片轉成字幕檔",
                     Modifier.padding(top = 24.dp),
-                    body = "選手機裡的影片，在背景辨識、翻譯，做成 .srt 字幕檔。可以一次排很多部，螢幕關掉也會繼續。",
+                    body = "選手機裡的影片，放著讓它在背景做成字幕檔，螢幕關掉也會繼續。",
                 )
             }
         }
-        items(ordered(jobs), key = { it.id }) { job -> JobCard(job, onOpen = { state.open(job.id) }, modifier = side) }
+        items(ordered(jobs), key = { it.id }) { job ->
+            JobCardHost(job, pro, npuHint, order[job.id], onOpen = { onOpen(job.id) }, onCompare = { onCompare(job.id) }, modifier = side)
+        }
+
+        if (notification != null) {
+            item(key = "notification") {
+                Column(side.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PermissionCard(notification)
+                    HelpText("影片用系統的檔案選擇器挑，App 只讀得到你選的檔案。")
+                }
+            }
+        }
     }
 }
 
-/** 貼底的主要按鈕：選擇影片；旁邊是下一批影片的選項。 */
+/** 清單裡的一張卡片：畫的是 [VideoJobCard]，這一層把按鈕接到背景服務，並管面板、確認視窗、展開和收起。 */
+@Composable
+private fun JobCardHost(
+    job: VideoJob,
+    pro: Boolean,
+    npuHint: Boolean,
+    queuePosition: Int?,
+    onOpen: () -> Unit,
+    onCompare: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val messenger = LocalMessenger.current
+    val nav = LocalAppNav.current
+    var retranslate by remember { mutableStateOf(false) }
+    if (retranslate) RetranslateSheet(job) { retranslate = false }
+    var export by remember { mutableStateOf(false) }
+    if (export) ExportSheet(job) { export = false }
+    var confirmRemove by remember { mutableStateOf(false) }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("移除這部影片？") },
+            text = { Text("辨識和翻譯的紀錄會一起刪除。已經存到影片旁邊或下載資料夾的字幕檔不會刪。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    VideoSubtitleService.remove(context, job.id)
+                }) { Text("移除") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("取消") } },
+        )
+    }
+    // 正在處理的那一部預設展開，其他的收著；使用者自己按過就照他的
+    var expandedByUser by rememberSaveable(job.id) { mutableStateOf<Boolean?>(null) }
+
+    VideoJobCard(
+        job,
+        modifier,
+        pro = pro,
+        queuePosition = queuePosition,
+        npuHint = npuHint,
+        expanded = expandedByUser ?: job.phase.running,
+        onExpand = { expandedByUser = it },
+        actions = JobActions(
+            onOpen = onOpen,
+            onPause = { VideoSubtitleService.pause() },
+            onResume = { VideoSubtitleService.resume(context, job.id) },
+            onCancel = { VideoSubtitleService.cancel(job.id) },
+            onRemove = { confirmRemove = true },
+            onExport = { export = true },
+            onShare = { launch(context, messenger, VideoSubtitleService.shareIntent(context, job.id), "沒有可以分享的 App") },
+            onWatch = { launch(context, messenger, VideoSubtitleService.openVideoIntent(context, job.id), "找不到可以播放這部影片的 App") },
+            onRetranslate = { retranslate = true },
+            onCompare = onCompare,
+            // 處理影片時「NPU 加速」那一頁是鎖著的，會先請使用者暫停影片
+            onNpuCheck = { nav.openNpu() },
+        ),
+    )
+}
+
+/** 貼底的主要按鈕：選擇影片；旁邊是下一批影片的選項。這一頁下面沒有底部導覽列，自己避開系統的導覽列。 */
 @Composable
 internal fun VideoActionBar(state: VideoPageState) {
-    PrimaryActionBar {
+    PrimaryActionBar(aboveNavBar = true) {
         VideoStartButton(state.ready, "選擇影片", Icons.Outlined.VideoFile, onReady = { state.pick(false) }, modifier = Modifier.weight(1f))
         FilledTonalIconButton(onClick = state.showOptions) { Icon(Icons.Outlined.Tune, "新影片的選項") }
     }
 }
 
 /**
- * 開始的按鈕。還缺語音模型時先處理那件事（下載 Haas v1.5、或去選一個語音模型），都好了才是 [label]。
- * 底部的主要按鈕和選項面板的確認鍵共用。
+ * 開始的按鈕。還缺東西時先處理那件事（[VideoBlocker]：下載語音辨識模型、下載翻譯模型、設定雲端…），都好了才是 [label]。
+ * 底部的主要按鈕和選項面板的確認鍵共用。簡易模式不認得模型，缺模型就帶去「下載內容」；專業模式帶去那一類的模型庫。
  */
 @Composable
 private fun VideoStartButton(ready: VideoReadiness, label: String, icon: ImageVector, onReady: () -> Unit, modifier: Modifier = Modifier) {
     val g = App.graph
     val nav = LocalAppNav.current
     val quick = ready.quick
-    val needAsr = !ready.useFast && !ready.hasAsr
+    val blocker = ready.blocker
     Button(
         onClick = {
-            when {
-                ready.needQuick -> quick?.let(g.models::download)
-                needAsr -> nav.openModels(ModelKind.ASR)
-                else -> onReady()
+            when (blocker) {
+                VideoBlocker.QUICK_ASR -> quick?.let(g.models::download)
+                VideoBlocker.ASR -> if (ready.pro) nav.openModels(ModelKind.ASR) else nav.openDownloads()
+                VideoBlocker.TRANSLATOR -> if (ready.pro) nav.openModels(ModelKind.LLM) else nav.openDownloads()
+                VideoBlocker.CLOUD -> nav.openEngine()
+                null -> onReady()
             }
         },
         modifier = modifier,
-        enabled = !(ready.needQuick && ready.quickProgress != null),
+        enabled = !(blocker == VideoBlocker.QUICK_ASR && ready.quickProgress != null),
     ) {
-        Icon(if (ready.needQuick || needAsr) Icons.Outlined.Download else icon, null, Modifier.size(18.dp))
+        val mark = when (blocker) {
+            null -> icon
+            VideoBlocker.CLOUD -> Icons.Outlined.Cloud
+            else -> Icons.Outlined.Download
+        }
+        Icon(mark, null, Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(
-            when {
-                ready.needQuick && ready.quickProgress != null -> "正在下載 ${ready.quickName} ${(ready.quickProgress * 100).toInt()}%"
-                ready.needQuick -> "下載 ${ready.quickName}" + (quick?.let { "（${ModelManager.formatBytes(it.totalBytes)}）" } ?: "")
-                needAsr -> "下載語音辨識模型"
-                else -> label
+            when (blocker) {
+                VideoBlocker.QUICK_ASR ->
+                    if (ready.quickProgress != null) {
+                        "正在下載 ${ready.quickName} ${(ready.quickProgress * 100).toInt()}%"
+                    } else {
+                        "下載 ${ready.quickName}" + (quick?.let { "（${ModelManager.formatBytes(it.totalBytes)}）" } ?: "")
+                    }
+                VideoBlocker.ASR -> "下載語音辨識模型"
+                VideoBlocker.TRANSLATOR -> "下載翻譯模型"
+                VideoBlocker.CLOUD -> "設定雲端服務"
+                null -> label
             },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -472,7 +659,7 @@ internal fun VideoOptionsSheet(state: VideoPageState) {
 }
 
 /**
- * 選項面板的內容：影片的語言、字幕檔放什麼、用哪個語音模型。
+ * 選項面板的內容：影片的語言、字幕檔放什麼；專業模式多一項「這一批用哪個語音模型」。
  * [pending]：已經選好幾部影片在等（0＝只是先設定）；[onConfirm]：按了下面那顆按鈕（開始處理，或去選影片）。
  */
 @Composable
@@ -501,9 +688,10 @@ internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, o
             listOf(SrtMode.ZH_ONLY, SrtMode.BILINGUAL, SrtMode.TWO_FILES).map { it to modeLabel(it, from) },
             options.mode,
             { options.mode = it },
-            body = "做好之後可以在「匯出字幕」換別的組合。",
+            body = "做好之後可以在「匯出」換別的組合。",
         )
 
+        // 用哪個語音模型：簡易模式照組合，不出現模型名稱
         if (ready.canSwitch) {
             SwitchItem(
                 "用 ${ready.quickName} 辨識語音",
@@ -513,7 +701,7 @@ internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, o
                     (if (ready.quickInstalled) "" else ready.quick?.let { "要先下載 ${ModelManager.formatBytes(it.totalBytes)}。" }.orEmpty()) +
                     "關掉就用${normal ?: "這個功能選的模型"}。",
             )
-        } else {
+        } else if (ready.pro) {
             SettingsItem(
                 "語音辨識",
                 body = when {
@@ -533,204 +721,6 @@ internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, o
             modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding).padding(top = 8.dp),
         )
     }
-}
-
-/** 工作的狀態晶片（清單的卡片和逐句內容頁共用）。 */
-@Composable
-internal fun JobStatusChip(job: VideoJob, modifier: Modifier = Modifier) {
-    val (kind, text) = when (job.phase) {
-        VideoJobPhase.QUEUED -> StatusKind.IDLE to "排隊中"
-        VideoJobPhase.RECOGNIZING -> StatusKind.BUSY to "辨識中"
-        VideoJobPhase.TRANSLATING -> StatusKind.BUSY to "翻譯中"
-        VideoJobPhase.SAVING -> StatusKind.BUSY to "儲存中"
-        VideoJobPhase.PAUSED -> StatusKind.IDLE to "已暫停"
-        VideoJobPhase.DONE -> StatusKind.DONE to "完成"
-        VideoJobPhase.FAILED -> StatusKind.ERROR to "失敗"
-        VideoJobPhase.CANCELLED -> StatusKind.IDLE to "已取消"
-    }
-    StatusChip(kind, text, modifier)
-}
-
-/**
- * 一部影片的工作：狀態、進度、最新幾句，以及這個狀態下能做的事。點一下看全部內容。
- * 最常用的動作是按鈕，其餘收在右上角的選單。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun JobCard(job: VideoJob, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val messenger = LocalMessenger.current
-    val scheme = MaterialTheme.colorScheme
-    val small = MaterialTheme.typography.bodySmall
-    val hasContent = job.recognizedCount > 0
-    val queued = job.phase == VideoJobPhase.QUEUED
-    var retranslate by remember { mutableStateOf(false) }
-    if (retranslate) RetranslateSheet(job) { retranslate = false }
-    var export by remember { mutableStateOf(false) }
-    if (export) ExportSheet(job) { export = false }
-    var confirmRemove by remember { mutableStateOf(false) }
-    if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("移除這部影片？") },
-            text = { Text("辨識和翻譯的紀錄會一起刪除。已經存到影片旁邊或下載資料夾的字幕檔不會刪。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRemove = false
-                    VideoSubtitleService.remove(context, job.id)
-                }) { Text("移除") }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("取消") } },
-        )
-    }
-
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = scheme.surfaceContainerLow) {
-        Column(
-            Modifier
-                .clickable(enabled = hasContent, onClickLabel = "看全部內容", role = Role.Button, onClick = onOpen)
-                .padding(bottom = 12.dp),
-        ) {
-            Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                JobStatusChip(job)
-                Spacer(Modifier.weight(1f))
-                if (queued) {
-                    // 排隊中的只有一件事能做
-                    TextButton(onClick = { VideoSubtitleService.cancel(job.id) }, Modifier.padding(end = 4.dp)) { Text("取消") }
-                } else {
-                    JobMenu(
-                        job,
-                        onShare = { launch(context, messenger, VideoSubtitleService.shareIntent(context, job.id), "沒有可以分享的 App") },
-                        onRetranslate = { retranslate = true },
-                        onRemove = { confirmRemove = true },
-                    )
-                }
-            }
-
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(job.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-
-                if (queued) {
-                    // 排隊中的不用進度條，一行就夠
-                    Text(progressText(job), style = small, color = scheme.onSurfaceVariant)
-                    return@Column
-                }
-                if (job.phase.active) {
-                    LinearProgressIndicator(progress = { job.overallProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                    Text(progressText(job), style = small, color = scheme.onSurfaceVariant)
-                    translatorText(job)?.let { Text(it, style = small, color = scheme.onSurfaceVariant) }
-                    job.heat?.let { Text(it, style = small, color = scheme.onSurfaceVariant) }
-                } else if (job.phase == VideoJobPhase.PAUSED) {
-                    LinearProgressIndicator(progress = { job.overallProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                    Text(
-                        "已辨識 ${job.recognizedCount} 句、翻好 ${job.translatedCues} 句，按「繼續」從這裡接著做" +
-                            (translatorText(job)?.let { "\n$it" } ?: "") + heatSummary(job),
-                        style = small,
-                        color = scheme.onSurfaceVariant,
-                    )
-                } else if (job.phase == VideoJobPhase.DONE || job.outputs.isNotEmpty()) {
-                    // 重翻失敗的句子時被取消或又失敗了：原本做好的字幕檔還在，照樣可以拿
-                    val where = job.outputs.filter { !it.extra }.mapNotNull { it.exportedPath }.distinct()
-                    val extra = job.outputs.count { it.extra }
-                    Text(
-                        buildString {
-                            append("${job.totalCues} 句・花了 ${duration(job.elapsedMs)}")
-                            job.translatorName?.let { append("・$it") }
-                            if (job.failedCues > 0) append("・${job.failedCues} 句沒翻成功（保留原文）")
-                            append(heatSummary(job))
-                            if (where.isNotEmpty()) append("\n存在：${where.joinToString("、")}")
-                            if (extra > 0) append("\n另外多存了 $extra 個字幕檔")
-                        },
-                        style = small,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-                job.error?.takeIf { job.phase == VideoJobPhase.FAILED }?.let {
-                    Text(it, style = small, color = scheme.error)
-                }
-                job.note?.let { Text(it, style = small, color = scheme.onSurfaceVariant) }
-
-                // 最新的兩句：看得到它真的在動，也能順便確認辨識和翻譯的品質
-                if (job.phase.active && job.preview.isNotEmpty()) {
-                    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, color = scheme.surfaceContainerHigh) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (line in job.preview.takeLast(2)) {
-                                Column {
-                                    Text(
-                                        "${clock(line.startMs)}　${line.source}",
-                                        style = small.forLang(job.options.from),
-                                        color = scheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (line.translation.isNotBlank()) {
-                                        Text(
-                                            line.translation,
-                                            style = MaterialTheme.typography.bodyMedium.forLang(job.options.to),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (job.phase.active) {
-                        FilledTonalButton(onClick = { VideoSubtitleService.pause() }) { Text("暫停") }
-                    } else {
-                        // 還沒做完的，最要緊的是接著做；做完的是拿去看
-                        val unfinished = job.canResume && job.phase != VideoJobPhase.DONE
-                        if (unfinished) {
-                            Button(onClick = { VideoSubtitleService.resume(context, job.id) }) { Text(resumeLabel(job)) }
-                        }
-                        if (job.outputs.isNotEmpty()) {
-                            val watch = { launch(context, messenger, VideoSubtitleService.openVideoIntent(context, job.id), "找不到可以播放這部影片的 App") }
-                            if (unfinished) OutlinedButton(onClick = watch) { Text("看影片") } else FilledTonalButton(onClick = watch) { Text("看影片") }
-                        }
-                        if (job.canExport) OutlinedButton(onClick = { export = true }) { Text("匯出字幕") }
-                        if (job.canResume && !unfinished) {
-                            OutlinedButton(onClick = { VideoSubtitleService.resume(context, job.id) }) { Text(resumeLabel(job)) }
-                        }
-                    }
-                    if (hasContent) TextButton(onClick = onOpen) { Text("看內容") }
-                }
-            }
-        }
-    }
-}
-
-/** 卡片右上角的選單：比較少用、或是做了不能反悔的動作。 */
-@Composable
-private fun JobMenu(job: VideoJob, onShare: () -> Unit, onRetranslate: () -> Unit, onRemove: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val close = { open = false }
-    Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, "更多動作") }
-        DropdownMenu(expanded = open, onDismissRequest = close) {
-            if (job.phase.active) {
-                // 已經辨識、翻譯好的會留著，之後可以按「繼續」
-                MenuItem("取消這部影片", Icons.Outlined.Close, close) { VideoSubtitleService.cancel(job.id) }
-            } else {
-                if (job.outputs.isNotEmpty()) MenuItem("分享字幕檔", Icons.Outlined.Share, close, onShare)
-                if (job.canRetranslate) MenuItem("換模型重翻", Icons.Outlined.Translate, close, onRetranslate)
-                MenuItem("移除", Icons.Outlined.Delete, close, onRemove)
-            }
-        }
-    }
-}
-
-@Composable
-private fun MenuItem(text: String, icon: ImageVector, close: () -> Unit, action: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(text) },
-        leadingIcon = { Icon(icon, null) },
-        onClick = {
-            close()
-            action()
-        },
-    )
 }
 
 /** 交給其他 App（播放器、分享）；沒有 App 接得了就說一聲。 */

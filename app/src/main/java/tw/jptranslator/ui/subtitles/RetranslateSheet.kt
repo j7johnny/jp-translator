@@ -32,6 +32,7 @@ import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.ChoiceItem
 import tw.jptranslator.ui.components.HelpText
+import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.RadioItem
 import tw.jptranslator.ui.components.SectionHeader
@@ -39,7 +40,7 @@ import tw.jptranslator.ui.components.Tone
 import tw.jptranslator.ui.engine.optionLabel
 import tw.jptranslator.ui.nav.LocalAppNav
 
-/** 「換模型重翻」：語音已經辨識好的影片，選另一個翻譯模型再翻一次。 */
+/** 「換模型重翻」（專業模式）：語音已經辨識好的影片，選另一個翻譯模型再翻一次。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RetranslateSheet(job: VideoJob, onDismiss: () -> Unit) {
@@ -53,6 +54,7 @@ internal fun RetranslateContent(job: VideoJob, onDismiss: () -> Unit) {
     val g = App.graph
     val nav = LocalAppNav.current
     val context = LocalContext.current
+    val messenger = LocalMessenger.current
     val states by g.models.states.collectAsState()
     val settings by g.settings.state.collectAsState()
     val help = Modifier.padding(horizontal = PagePadding)
@@ -130,7 +132,7 @@ internal fun RetranslateContent(job: VideoJob, onDismiss: () -> Unit) {
             ChoiceItem("翻哪些", listOf(true to "全部重翻", false to "只翻剩下的"), all, { all = it })
         }
         val effect = if (all || !partial) {
-            (if (job.translatedCues > 0) "現在的譯文會留著，之後在「看內容」可以對照，也可以換回來。" else "") +
+            (if (job.translatedCues > 0) "現在的譯文會留著，之後可以在「對照」一句一句比，也可以換回來。" else "") +
                 if (job.outputs.isNotEmpty()) "翻完後，影片旁邊的字幕檔會換成新的。" else ""
         } else {
             "翻好的 ${job.translatedCues} 句不動，後面的改用新的模型。"
@@ -138,7 +140,7 @@ internal fun RetranslateContent(job: VideoJob, onDismiss: () -> Unit) {
         if (effect.isNotEmpty()) HelpText(effect, help)
         Button(
             onClick = {
-                VideoSubtitleService.retranslate(context, job.id, chosenId, device, all || !partial)
+                VideoSubtitleService.retranslate(context, job.id, chosenId, device, all || !partial, say = messenger::show)
                 onDismiss()
             },
             enabled = chosen != null,
