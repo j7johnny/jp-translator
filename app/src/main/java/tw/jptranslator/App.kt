@@ -390,7 +390,8 @@ class AppGraph(val app: Application) {
         },
         memory = memory,
         npuTrouble = { spec -> llmBackend.npuError.value?.takeIf { llmBackend.npuFailed(models.primaryFile(spec).path) } },
-        busyWithVideo = VideoSubtitleBus::busyMessage,
+        // NPU 檢測進行中也一樣：其他翻譯先停，不然會互相排隊、量到的時間不準（檢測自己不經過這裡，直接用模型）
+        busyWithVideo = { VideoSubtitleBus.busyMessage() ?: npuCheck.busyMessage() },
     )
     private val systemAsr = SystemAsr(app)
     /** SenseVoice NPU／GPU 版（ONNX Runtime QNN 版）；-Pnpu=false 的版本沒有。 */
@@ -461,7 +462,7 @@ class AppGraph(val app: Application) {
      * 「設定 → NPU 加速」的檢測。建立時會順便看上次是不是檢測到一半 App 被關掉（是的話記成「中斷」、NPU 加速維持關閉）。
      * 要排在 translator、asr、ocr 後面。
      */
-    val npuCheck = NpuCheck(
+    val npuCheck: NpuCheck = NpuCheck(
         NpuCheckDevice(app, settings, models, chooser, translator, llm, llmBackend, ocr, asr, openCC),
         NpuCheckPrefs(settings, File(app.filesDir, "npu-check.running")),
         scope,

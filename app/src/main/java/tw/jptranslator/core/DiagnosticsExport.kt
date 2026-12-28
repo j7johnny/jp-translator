@@ -94,7 +94,11 @@ object DiagnosticsExport {
                 append("聽聲音（翻譯頁、字幕、影片）：").append(if (s.npuSpeechOk) "可以用 NPU" else "沒過，用 CPU").append('\n')
             }
             input.npuNotes.forEach { append(it).append('\n') }
-            if (s.npuCheckReport.isNotBlank()) append("檢測的原始結果：\n").append(s.npuCheckReport.trim()).append('\n')
+            if (s.npuCheckReport.isNotBlank()) {
+                // 存的是 JSON；讀得出來就換成給人看的全文
+                val report = tw.jptranslator.engine.npu.NpuCheckReport.decode(s.npuCheckReport)?.text(input.appName) ?: s.npuCheckReport
+                append("檢測的原始結果：\n").append(report.trim()).append('\n')
+            }
 
             section("最近一次測速")
             append(input.speedTest?.trim()?.ifBlank { null } ?: "這次開 App 還沒有測過").append('\n')

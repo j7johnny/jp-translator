@@ -259,7 +259,7 @@ class ScreenTranslateService : LifecycleService() {
             return fail("無法啟動螢幕翻譯：${e.message}", e)
         }
         // 影片轉字幕處理中：其他功能先停用
-        VideoSubtitleBus.busyMessage()?.let { return fail(it) }
+        (VideoSubtitleBus.busyMessage() ?: App.graph.npuCheck.busyMessage())?.let { return fail(it) }
         if (!AndroidSettings.canDrawOverlays(this)) {
             return fail("需要先開啟「顯示在其他應用程式上層」權限，才能把譯文顯示在螢幕上")
         }

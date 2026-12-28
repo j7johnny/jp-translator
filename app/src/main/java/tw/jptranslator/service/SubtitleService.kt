@@ -150,7 +150,7 @@ class SubtitleService : LifecycleService() {
             return fail("沒辦法開始字幕：${e.message ?: "系統不讓字幕在背景執行"}。請回到 App 再按一次開始。", e)
         }
         // 影片轉字幕處理中：其他功能先停用
-        VideoSubtitleBus.busyMessage()?.let { return fail(it) }
+        (VideoSubtitleBus.busyMessage() ?: App.graph.npuCheck.busyMessage())?.let { return fail(it) }
         App.graph.prepare(UseCase.LIVE_SUBTITLE)
 
         val audio: Flow<FloatArray> = if (source == SubtitleSource.PLAYBACK) {
