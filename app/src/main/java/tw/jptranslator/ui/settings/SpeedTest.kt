@@ -38,6 +38,7 @@ import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.SettingsGroup
 import tw.jptranslator.ui.components.StatusChip
 import tw.jptranslator.ui.components.StatusKind
+import tw.jptranslator.ui.components.isProMode
 import tw.jptranslator.ui.components.Tone
 import tw.jptranslator.ui.theme.extended
 
@@ -53,10 +54,11 @@ internal fun SpeedTestSection() {
     val videoBusy by VideoSubtitleBus.running.collectAsState()
     val bench by g.benchmark.state.collectAsState()
     val s by g.settings.state.collectAsState()
+    val pro = isProMode()
 
     SettingsGroup("測速", footer = "大約 1～3 分鐘。測的時候手機會變熱，其他翻譯會排在後面等。") {
         GroupIntro(
-            "實測本機翻譯模型用哪一組「執行緒 × 同時翻幾句」最快" +
+            (if (pro) "實測本機翻譯模型用哪一組「執行緒 × 同時翻幾句」最快" else "實測這支手機翻譯時用幾個處理器核心、一次翻幾句最快") +
                 // 沒有 NPU 執行環境的版本不會做最後那一步
                 if (g.llmBackend.npuBundled) "，最後再比較翻整頁時 CPU 和 NPU 哪個快（相機、螢幕翻譯用）。" else "。",
         )
@@ -88,7 +90,7 @@ internal fun SpeedTestSection() {
                     "最後一步：翻整頁，比較 CPU 和 NPU"
                 } else {
                     "第 ${(done + 1).coerceAtMost(bench.total)}／${bench.total} 組" +
-                        (cur?.let { "：CPU・執行緒 ${it.threads}・同時 ${it.parallel} 句" } ?: "")
+                        (cur?.let { "：" + (if (pro) "CPU・" else "") + comboWords(it.threads, it.parallel, pro) } ?: "")
                 },
                 if (bench.total == 0) 0f else done.toFloat() / bench.total,
             )
@@ -98,7 +100,8 @@ internal fun SpeedTestSection() {
 
     if (bench.rows.isNotEmpty()) {
         SettingsGroup("測速結果") {
-            if (bench.model.isNotBlank()) ValueRow("模型", bench.model, Modifier.padding(top = 4.dp))
+            // 用哪個模型測的是名稱：專業模式才寫
+            if (pro && bench.model.isNotBlank()) ValueRow("模型", bench.model, Modifier.padding(top = 4.dp))
             SpeedTable(bench)
             bench.page?.let {
                 GroupDivider()
@@ -119,6 +122,7 @@ private fun GroupDivider() {
 @Composable
 private fun SpeedTable(bench: BenchState) {
     val scheme = MaterialTheme.colorScheme
+    val pro = isProMode()
     val best = bench.best
     val top = best?.speed?.takeIf { it > 0 } ?: 1.0
     Column(Modifier.fillMaxWidth().then(GroupContent), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -129,14 +133,19 @@ private fun SpeedTable(bench: BenchState) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "執行緒 ${row.threads}・同時 ${row.parallel} 句",
+                        comboWords(row.threads, row.parallel, pro),
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium.tabular,
                         fontWeight = weight,
                     )
                     if (isBest) StatusChip(StatusKind.DONE, "建議")
                     Text(
-                        if (row.perf != null) "${"%.1f".format(row.speed)} tok/s" else "失敗",
+                        when {
+                            row.perf == null -> "失敗"
+                            pro -> "${"%.1f".format(row.speed)} tok/s"
+                            // 簡易模式不用「tok/s」：寫成是最快那一組的幾成
+                            else -> "${(row.speed / top * 100).toInt().coerceIn(0, 100)}%"
+                        },
                         style = MaterialTheme.typography.bodyMedium.tabular,
                         fontWeight = weight,
                         color = if (row.perf == null) scheme.error else scheme.onSurface,
@@ -163,13 +172,14 @@ private fun SpeedSummary(bench: BenchState, settings: Settings) {
     val g = App.graph
     val messenger = LocalMessenger.current
     val best = bench.best ?: return
+    val pro = isProMode()
     val single = bench.bestSingle
     val gain = if (single != null && single.speed > 0) best.speed / single.speed else 0.0
     GroupDivider()
     Column(Modifier.fillMaxWidth().then(GroupContent), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             buildString {
-                append("CPU 建議的組合：執行緒 ${best.threads}・同時 ${best.parallel} 句")
+                append(if (pro) "CPU 建議的組合：" else "建議：").append(comboWords(best.threads, best.parallel, pro))
                 if (best.parallel > 1 && gain >= 1.05) append("，整頁翻完大約是一句一句翻的 ${"%.1f".format(gain)} 倍快")
                 append("。")
             },
@@ -180,8 +190,8 @@ private fun SpeedSummary(bench: BenchState, settings: Settings) {
             HelpText("目前就是用這個組合。")
         } else {
             HelpText(
-                "目前設定：執行緒 ${settings.llmThreads}・同時 ${settings.llmParallel} 句；" +
-                    "相機 ${where(settings, UseCase.CAMERA)}、螢幕 ${where(settings, UseCase.SCREEN)}",
+                "目前設定：" + comboWords(settings.llmThreads, settings.llmParallel, pro) +
+                    if (pro) "；相機 ${where(settings, UseCase.CAMERA)}、螢幕 ${where(settings, UseCase.SCREEN)}" else "",
             )
             FilledTonalButton(
                 onClick = {
@@ -200,6 +210,7 @@ private fun where(s: Settings, u: UseCase) = if (!s.npuAllowed(u)) LlmDevice.CPU
 @Composable
 private fun PageCompareView(p: PageCompare) {
     val scheme = MaterialTheme.colorScheme
+    val pro = isProMode()
     Column(Modifier.fillMaxWidth().then(GroupContent), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("翻整頁 ${p.sentences} 句（相機、螢幕翻譯）", style = MaterialTheme.typography.titleSmall)
         if (p.error != null) {
@@ -212,7 +223,7 @@ private fun PageCompareView(p: PageCompare) {
                 NumberCell("第一句", header = true)
             }
             for ((name, ms, first) in listOf(
-                Triple("CPU・同時 ${p.parallel} 句", p.cpuMs, p.cpuFirstMs),
+                Triple(if (pro) "CPU・同時 ${p.parallel} 句" else "CPU・一次 ${p.parallel} 句", p.cpuMs, p.cpuFirstMs),
                 Triple("NPU・一次 1 句", p.npuMs, p.npuFirstMs),
             )) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -223,7 +234,8 @@ private fun PageCompareView(p: PageCompare) {
             }
             HelpText(
                 (p.winner?.let { "相機、螢幕建議用 ${it.label}。" } ?: "") +
-                    "量的時候放了 ${BusyLoad.THREADS} 條執行緒假裝手機在忙，因為實際用的時候 CPU 還要播影片、跑遊戲；" +
+                    (if (pro) "量的時候放了 ${BusyLoad.THREADS} 條執行緒假裝手機在忙" else "量的時候故意讓手機同時忙別的事") +
+                    "，因為實際用的時候 CPU 還要播影片、跑遊戲；" +
                     "所以這裡的 CPU 會比上面慢很多。",
                 Modifier.padding(top = 4.dp),
             )

@@ -64,7 +64,8 @@ class DownloadService : LifecycleService() {
                 nm.notify(
                     NOTIFICATION_ID,
                     buildNotification(
-                        "下載中：$names",
+                        // 全部都在等網路時說清楚：不是卡住，會自己接著下載
+                        if (active.values.all { (it as InstallState.Downloading).waiting }) "連線中斷，會自動接著下載：$names" else "下載中：$names",
                         (downloaded / 1_000_000).toInt(),
                         (total / 1_000_000).toInt(),
                     ),

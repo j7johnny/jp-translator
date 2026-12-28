@@ -126,15 +126,16 @@ class NpuCheckDevice(
     }
 
     override fun missing(item: NpuItem): String? = when (item) {
-        // 沒下載文字辨識模型時用的是內建的（Google ML Kit）：規格寫「還沒下載」就略過
-        NpuItem.VISION -> when {
-            chooser.choose(UseCase.SCREEN, ModelSlot.OCR).spec?.takeIf { !it.bundled } == null -> "還沒下載文字辨識模型"
-            ocr.paddleError.value != null -> "文字辨識模型現在不能用"
-            else -> null
-        }
+        // 沒下載文字辨識模型的人，相機和螢幕平常用的是手機內建的（Google ML Kit）：檢測也用它測，不略過。
+        // 下載的那個壞掉時（paddleError），文字辨識本來就會自己改用內建的，所以也照常測
+        NpuItem.VISION -> null
         NpuItem.SPEECH -> if (asrSpec() == null) "還沒下載語音辨識模型" else null
         else -> null
     }
+
+    /** 這次文字辨識用的是手機內建的（沒下載文字辨識模型，或下載的那個現在不能用）。 */
+    private fun usesBuiltInOcr(): Boolean =
+        chooser.choose(UseCase.SCREEN, ModelSlot.OCR).spec?.takeIf { !it.bundled } == null || ocr.paddleError.value != null
 
     override fun sentences(): List<String> = TranslationService.BENCH_TEXTS
 
@@ -207,6 +208,7 @@ class NpuCheckDevice(
             texts = blocks.filter { it.translatable }.map { it.text },
             accuracy = SelfTestScore.overall(matches),
             engine = ocr.lastTiming.value?.engine.orEmpty(),
+            builtIn = usesBuiltInOcr(),
             misread = matches.filter { it.accuracy < 1f }.map { "${it.expected} → ${it.read.ifBlank { "（沒有讀到）" }}" },
         )
     }

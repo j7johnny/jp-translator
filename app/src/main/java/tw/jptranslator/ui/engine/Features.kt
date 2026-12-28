@@ -56,32 +56,36 @@ val Feature.icon: ImageVector
     }
 
 /**
- * 功能的勾選清單（第一次使用的第二步）。[bytes]：每個功能還要下載多少；0 是已經都下載好了（顯示打勾，不用再選）。
- * 每一項的大小是那個功能自己要的；好幾個功能共用的只下載一次，所以合計會比各項加起來小。
+ * 功能的勾選清單（第一次使用的第二步）。[ready]：已經都下載好的功能（顯示打勾，不用再選）。
+ * [extra]：還沒勾的功能，照現在已經勾的來算，再勾它要「多」下載多少。功能之間會共用同一份內容，
+ * 所以每一項的大小不能直接相加；合計由頁面最下面顯示，這裡只寫多勾一項的差額（會跟著勾選變）。
  */
 @Composable
 internal fun FeatureChecklist(
     selected: Set<Feature>,
-    bytes: Map<Feature, Long>,
+    ready: Set<Feature>,
+    extra: Map<Feature, Long>,
     onToggle: (Feature, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth()) {
         Feature.entries.forEach { f ->
-            val need = bytes[f] ?: 0L
-            val ready = need == 0L
+            val ready = f in ready
+            val checked = ready || f in selected
+            val more = extra[f] ?: 0L
             CheckItem(
                 f.label,
-                checked = ready || f in selected,
+                checked = checked,
                 onCheckedChange = { onToggle(f, it) },
                 body = f.blurb,
                 enabled = !ready,
                 trailing = {
                     if (ready) {
                         Icon(Icons.Outlined.CheckCircle, "已就緒", tint = MaterialTheme.extended.success)
-                    } else {
+                    } else if (!checked) {
+                        // 已經勾的不寫大小（算在最下面的合計裡）；沒勾的寫再勾它要多下載多少
                         Text(
-                            ModelManager.formatBytes(need),
+                            if (more > 0) "＋${ModelManager.formatBytes(more)}" else "不用多下載",
                             Modifier.padding(start = 4.dp),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

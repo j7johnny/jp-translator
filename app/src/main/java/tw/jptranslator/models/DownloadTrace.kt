@@ -21,8 +21,38 @@ fun kindLabel(kind: ModelKind): String = when (kind) {
     ModelKind.OCR -> "文字辨識模型"
 }
 
-/** 下載時我們自己判斷出來的失敗（訊息已經是給使用者看的那一句）。 */
-class DownloadException(message: String) : IOException(message)
+/**
+ * 下載時我們自己判斷出來的失敗（訊息已經是給使用者看的那一句）。
+ * [retry]：等一下自己再試有沒有用（伺服器暫時忙、檔案沒傳完是有用的；存不進手機、檔案不存在是沒用的）。
+ */
+class DownloadException(message: String, val retry: Boolean = false) : IOException(message)
+
+/**
+ * 下載中斷後自己接著下載的規則。網路斷一下、伺服器暫時沒回應是常有的事（幾 GB 的檔案要下載很久），
+ * 不該每次都要人回來按「再試一次」。每次都從已經下載好的地方接著傳。
+ */
+object DownloadRetry {
+    /** 連續幾次「完全沒有多下載到東西」就不再試，顯示失敗讓人決定。只要有進度就重新算。 */
+    const val MAX_STALLED = 8
+
+    private val WAIT_SEC = longArrayOf(2, 5, 10, 20, 30, 60)
+
+    /** 第 [stalled] 次（從 0 算）沒有進度的失敗之後，等多久再試。越等越久，最長一分鐘。 */
+    fun waitMs(stalled: Int): Long = WAIT_SEC[stalled.coerceIn(0, WAIT_SEC.lastIndex)] * 1000
+
+    /** HTTP [code] 這種失敗等一下再試有沒有用：伺服器忙、限流、暫時壞掉是有用的；找不到檔案、沒有權限是沒用的。 */
+    fun httpRetryable(code: Int): Boolean = code == 408 || code == 425 || code == 429 || code in 500..599
+
+    /** 這個錯誤值不值得自己再試。手機空間滿了再試也沒用。 */
+    fun retryable(e: Throwable): Boolean = when {
+        e is DownloadException -> e.retry
+        e !is IOException -> false
+        generateSequence(e as Throwable) { it.cause }.any { c ->
+            c.message.orEmpty().let { "ENOSPC" in it || "No space left" in it }
+        } -> false
+        else -> true
+    }
+}
 
 /**
  * 一次下載進行到哪裡：[ModelManager] 一邊下載一邊更新，失敗時 [describe] 連同原因寫進紀錄檔。
@@ -106,7 +136,7 @@ fun downloadFailureMessage(e: Throwable): String = when (e) {
     is UnknownHostException, is ConnectException, is NoRouteToHostException -> "連不上下載的伺服器。請確認網路後再試一次"
     is SocketTimeoutException -> "伺服器太久沒有回應。請確認網路後再試一次"
     is SSLException -> "和伺服器的安全連線沒有成功。請確認網路後再試一次"
-    is IOException -> "下載到一半斷線了。再試一次會從斷掉的地方接著下載"
+    is IOException -> "下載到一半斷線了，自動重試了幾次還是連不上。再試一次會從斷掉的地方接著下載"
     else -> "下載失敗，請再試一次"
 }
 

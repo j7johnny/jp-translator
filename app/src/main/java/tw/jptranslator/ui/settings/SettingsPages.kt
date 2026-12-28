@@ -301,7 +301,10 @@ fun AppearanceScreen() {
     }
 }
 
-/** 效能：執行緒、同時翻幾句、記憶體、過熱提醒。簡易模式也有（不需要認得模型，調的是數字）。 */
+/**
+ * 效能：執行緒、同時翻幾句、記憶體、過熱提醒。簡易模式也有（不需要認得模型，調的是數字），
+ * 但說法換成白話：不出現「執行緒」「模型」「上下文」。
+ */
 @Composable
 fun PerformanceScreen() {
     val g = App.graph
@@ -321,42 +324,43 @@ fun PerformanceScreen() {
         }
         SettingsGroup(
             "記憶體",
-            footer = "留越多個，換功能時越不用等，但其他 App 可以用的記憶體越少。系統記憶體不夠時會自動只留一個。" +
+            footer = (if (pro) "留越多個" else "備越多組") + "，換功能時越不用等，但其他 App 可以用的記憶體越少。系統記憶體不夠時會自動只留一個。" +
                 // 現在載入了哪幾個模型是名稱：專業模式才寫
                 if (pro && loaded.isNotEmpty()) "\n現在記憶體裡：${loaded.joinToString("、") { shortModelName(it) }}" else "",
         ) {
             ChoiceItem(
-                "同時留在記憶體裡的翻譯模型",
-                listOf(0 to "自動", 1 to "1 個", 2 to "2 個", 3 to "3 個"),
+                if (pro) "同時留在記憶體裡的翻譯模型" else "同時備著幾組翻譯",
+                if (pro) listOf(0 to "自動", 1 to "1 個", 2 to "2 個", 3 to "3 個") else listOf(0 to "自動", 1 to "1 組", 2 to "2 組", 3 to "3 組"),
                 s.llmKeepLoaded.takeIf { it in 0..3 } ?: 0,
                 { n -> g.settings.update { it.copy(llmKeepLoaded = n) } },
-                body = "這支手機約 ${"%.0f".format(gb)} GB",
+                body = if (pro) "這支手機約 ${"%.0f".format(gb)} GB" else "每個功能用的翻譯不一定一樣。這支手機的記憶體約 ${"%.0f".format(gb)} GB",
             )
             SwitchItem(
                 "換功能時不用等",
                 s.llmBackgroundLoad,
                 { on -> g.settings.update { it.copy(llmBackgroundLoad = on) } },
-                body = "要用的翻譯模型還沒載入時，先用已經載入的翻，同時在背景載入",
+                body = if (pro) "要用的翻譯模型還沒載入時，先用已經載入的翻，同時在背景載入" else "要用的那一組還沒準備好時，先用已經備著的翻，同時在背景準備",
             )
         }
         SettingsGroup("運算", footer = "不確定就先到「診斷與實驗」跑一次測速，再照結果調整。改了之後下次翻譯時生效。") {
             SliderItem(
-                "翻譯模型執行緒（CPU）",
+                if (pro) "翻譯模型執行緒（CPU）" else "翻譯用幾個處理器核心",
                 s.llmThreads.toFloat(),
                 { v -> g.settings.update { it.copy(llmThreads = v.toInt()) } },
                 2f..8f,
                 valueLabel = "${s.llmThreads}",
                 steps = 5,
+                body = if (pro) null else "越多通常越快，也越熱、越耗電",
             )
             ChoiceItem(
-                "同時翻幾句（CPU）",
+                if (pro) "同時翻幾句（CPU）" else "一次翻幾句",
                 listOf(1 to "1", 2 to "2", 4 to "4", 8 to "8"),
                 s.llmParallel,
                 { n -> g.settings.update { it.copy(llmParallel = n) } },
                 body = "畫面上有很多句時整頁比較快翻完；用說的和字幕一次一句，不受影響",
             )
             SliderItem(
-                "語音辨識執行緒",
+                if (pro) "語音辨識執行緒" else "聽聲音用幾個處理器核心",
                 s.asrThreads.toFloat(),
                 { v -> g.settings.update { it.copy(asrThreads = v.toInt()) } },
                 1f..8f,
@@ -364,7 +368,7 @@ fun PerformanceScreen() {
                 steps = 6,
             )
             ChoiceItem(
-                "翻譯模型一次能讀多長",
+                if (pro) "翻譯模型一次能讀多長" else "一次能讀多長的文字",
                 listOf(2048 to "2048", 4096 to "4096", 8192 to "8192"),
                 s.llmContext,
                 { n -> g.settings.update { it.copy(llmContext = n) } },

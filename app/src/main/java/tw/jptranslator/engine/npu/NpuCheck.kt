@@ -56,8 +56,16 @@ data class NpuText(val text: String, val where: NpuWhere)
 /**
  * 內建測試圖辨識的結果：[texts] 是要翻的每一塊字；[accuracy] 是和圖上原本寫的比對的正確率（0～1）；
  * [engine] 是用哪個引擎、在哪裡算（詳細資訊用）；[misread] 是讀錯的（「原本 → 讀成」）。
+ * [builtIn]：沒下載文字辨識模型，用的是手機內建的文字辨識。它在這張測試圖上本來能讀對多少沒有標準，
+ * 所以不拿固定的正確率當門檻，只看「一邊翻譯一邊辨識」有沒有讓它變差。
  */
-data class NpuPage(val texts: List<String>, val accuracy: Float, val engine: String = "", val misread: List<String> = emptyList())
+data class NpuPage(
+    val texts: List<String>,
+    val accuracy: Float,
+    val engine: String = "",
+    val misread: List<String> = emptyList(),
+    val builtIn: Boolean = false,
+)
 
 /** 一段內建的錄音：多長、裡面應該聽得到哪幾段字（見 [NpuJudge.heardScore]）。 */
 data class NpuClip(val name: String, val audioMs: Long, val anchors: List<String>)
@@ -85,7 +93,10 @@ interface NpuCheckEnv {
     /** [use] 實際會用的翻譯模型；還沒下載是 null。 */
     fun model(use: NpuUse): NpuModel?
 
-    /** 項目 4（[NpuItem.VISION]）、5（[NpuItem.SPEECH]）缺什麼而不能測（「還沒下載文字辨識模型」）；可以測是 null。 */
+    /**
+     * 項目 4（[NpuItem.VISION]）、5（[NpuItem.SPEECH]）缺什麼而不能測（「還沒下載語音辨識模型」）；可以測是 null。
+     * 沒下載文字辨識模型不算缺：相機、螢幕平常就會用手機內建的文字辨識，檢測也用它來測。
+     */
     fun missing(item: NpuItem): String?
 
     /** 項目 3 固定要翻的句子。 */
@@ -397,7 +408,14 @@ class NpuCheck(
             detail += "NPU：${lines.size} 句 ${NpuJudge.seconds(wallMs)}（同時辨識的那一次正確率 ${NpuJudge.percent(again.accuracy)}）"
             detail += lines.describe()
             val accuracy = minOf(first.accuracy, again.accuracy)
-            if (accuracy < limits.ocrOk) throw Failed("辨識出的字不對（正確率 ${NpuJudge.percent(accuracy)}）")
+            if (first.builtIn) {
+                detail += "用的是手機內建的文字辨識：正確率只和它自己比（一邊翻譯時有沒有變差）"
+                if (again.accuracy < first.accuracy * limits.ocrOk) {
+                    throw Failed("一邊翻譯時辨識出的字變差了（正確率 ${NpuJudge.percent(first.accuracy)} → ${NpuJudge.percent(again.accuracy)}）")
+                }
+            } else if (accuracy < limits.ocrOk) {
+                throw Failed("辨識出的字不對（正確率 ${NpuJudge.percent(accuracy)}）")
+            }
             lines.firstBad()?.let { throw it }
             val cpuMs = compareOnCpu(detail) {
                 step("CPU：載入")

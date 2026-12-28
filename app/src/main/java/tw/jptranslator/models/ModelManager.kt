@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +31,8 @@ import kotlin.coroutines.coroutineContext
 
 sealed interface InstallState {
     data object NotInstalled : InstallState
-    data class Downloading(val downloaded: Long, val total: Long) : InstallState {
+    /** [waiting]：連線中斷，正在等一下自己接著下載（不用人按）。 */
+    data class Downloading(val downloaded: Long, val total: Long, val waiting: Boolean = false) : InstallState {
         val fraction: Float get() = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
     }
     data object Installed : InstallState
@@ -79,6 +81,42 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     val states: StateFlow<Map<String, InstallState>> = _states.asStateFlow()
 
     private val jobs = ConcurrentHashMap<String, Job>()
+
+    /**
+     * 開始下載、還沒下載完的模型（一行一個 id）。App 在下載途中被系統關掉時，下次打開靠它接著下載
+     * （[resumePending]）。下載完、按了取消、試了很多次還是失敗，都會從這裡拿掉。
+     */
+    private val pendingFile = File(rootDir, "pending-downloads.txt")
+    private val pendingLock = Any()
+
+    private fun pendingIds(): Set<String> = synchronized(pendingLock) {
+        runCatching { pendingFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet() }.getOrDefault(emptySet())
+    }
+
+    private fun setPending(id: String, pending: Boolean) = synchronized(pendingLock) {
+        val old = pendingIds()
+        val new = if (pending) old + id else old - id
+        if (new != old) runCatching { if (new.isEmpty()) pendingFile.delete() else pendingFile.writeText(new.joinToString("\n")) }
+    }
+
+    /**
+     * 接著下載上次沒下載完的（App 被關掉、手機重開）。從已經下載好的地方接著傳。
+     * 要在 App 回到前景時呼叫：背景不能啟動下載用的前景服務。
+     */
+    fun resumePending() {
+        val ids = pendingIds()
+        if (ids.isEmpty()) return
+        for (id in ids) {
+            val s = spec(id)
+            when {
+                s == null || isInstalled(s) -> setPending(id, false)
+                !jobs.containsKey(id) -> {
+                    AppLog.i("下載", "接著下載上次沒下載完的：${s.shortName}")
+                    download(s)
+                }
+            }
+        }
+    }
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -149,10 +187,12 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
                 "下載", "${spec.shortName} 沒有開始下載：$message", user = downloadFailureKey(spec, message),
                 where = "階段：下載前檢查空間\n模型：${spec.shortName}（${spec.id}）\n還要下載：${formatBytes(needed)}（另外保留 200 MB）\n手機可用：${formatBytes(freeBytes())}",
             )
+            setPending(spec.id, false)
             setState(spec.id, InstallState.Failed(message))
             return
         }
         setState(spec.id, InstallState.Downloading(0, spec.totalBytes))
+        setPending(spec.id, true)
         AppLog.i("下載", "開始：${spec.shortName}・${formatBytes(spec.totalBytes)}・還要下載 ${formatBytes(needed)}")
         // 下載到哪裡（哪個檔案、伺服器回什麼、收到多少）：失敗時寫進紀錄檔，專業模式的「詳細」看得到
         val trace = DownloadTrace(spec.shortName, spec.id, spec.files.size)
@@ -163,10 +203,11 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
             try {
                 var base = 0L
                 for ((i, f) in spec.files.withIndex()) {
-                    downloadFile(spec, f, base, i, trace)
+                    downloadWithRetry(spec, f, base, i, trace)
                     base += f.size
                 }
                 jobs.remove(spec.id, self)
+                setPending(spec.id, false)
                 setState(spec.id, InstallState.Installed)
                 AppLog.i("下載", "完成：${spec.shortName}")
             } catch (e: CancellationException) {
@@ -178,6 +219,7 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
                 // 畫面上只有一句話（不帶檔名：檔名裡有模型名稱）；完整的經過和原始錯誤在紀錄檔
                 val message = downloadFailureMessage(e)
                 AppLog.e("下載", "${spec.shortName} 下載失敗：$message", e, user = downloadFailureKey(spec, message), where = trace.describe())
+                setPending(spec.id, false)
                 setState(spec.id, InstallState.Failed(message))
             }
         }
@@ -187,8 +229,40 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     }
 
     fun cancel(id: String) {
+        setPending(id, false)
         jobs.remove(id)?.cancel()
         setState(id, InstallState.NotInstalled)
+    }
+
+    /**
+     * 下載一個檔案；中斷了就等一下自己從斷掉的地方接著下載（規則在 [DownloadRetry]）。
+     * 只要比上一次多下載到東西就重新計算次數，所以網路時好時壞也能慢慢下載完。
+     */
+    private suspend fun downloadWithRetry(spec: ModelSpec, f: ModelFile, progressBase: Long, index: Int, trace: DownloadTrace) {
+        val part = File(fileOf(spec, f).path + ".part")
+        var stalled = 0
+        while (true) {
+            val before = if (part.exists()) part.length() else 0L
+            try {
+                downloadFile(spec, f, progressBase, index, trace)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                val have = if (part.exists()) part.length() else 0L
+                if (have > before) stalled = 0
+                if (!DownloadRetry.retryable(e) || stalled >= DownloadRetry.MAX_STALLED) throw e
+                val wait = DownloadRetry.waitMs(stalled)
+                stalled += 1
+                AppLog.w(
+                    "下載",
+                    "${spec.shortName} 中斷：${downloadFailureMessage(e)}。${wait / 1000} 秒後自動接著下載（連續第 $stalled 次沒有進度）",
+                    detail = trace.describe() + "\n原始錯誤：" + e,
+                )
+                setState(spec.id, InstallState.Downloading(progressBase + have, spec.totalBytes, waiting = true))
+                delay(wait)
+            }
+        }
     }
 
     private suspend fun downloadFile(spec: ModelSpec, f: ModelFile, progressBase: Long, index: Int, trace: DownloadTrace) {
@@ -220,10 +294,17 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
 
         http.newCall(request).execute().use { resp ->
             trace.responded(resp.code, resp.message, partial = resp.code == 206)
-            if (!resp.isSuccessful) throw DownloadException("伺服器沒有給檔案（HTTP ${resp.code}）。過一下再試一次")
+            if (resp.code == 416 && have > 0) {
+                // 伺服器說「沒辦法從這裡接著傳」：留下來的那一半和伺服器上的對不起來，丟掉重新下載
+                part.delete()
+                throw DownloadException("上次下載到一半的檔案不能接著用，要重新下載。請再試一次", retry = true)
+            }
+            if (!resp.isSuccessful) {
+                throw DownloadException("伺服器沒有給檔案（HTTP ${resp.code}）。過一下再試一次", retry = DownloadRetry.httpRetryable(resp.code))
+            }
             val append = resp.code == 206
             if (!append) have = 0
-            val body = resp.body ?: throw DownloadException("伺服器沒有給檔案（回應是空的）。過一下再試一次")
+            val body = resp.body ?: throw DownloadException("伺服器沒有給檔案（回應是空的）。過一下再試一次", retry = true)
             FileOutputStream(part, append).use { out ->
                 body.byteStream().use { input ->
                     val buf = ByteArray(256 * 1024)
@@ -247,7 +328,11 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
         val ok = f.size <= 0 || part.length() == f.size
         trace.checked(ok, part.length())
         if (!ok) {
-            throw DownloadException("下載下來的檔案不完整（${formatBytes(part.length())} / ${formatBytes(f.size)}）。請再試一次")
+            // 比應該有的還大：這一份不能用了，丟掉。比較小：連線提早斷了，下次接著傳
+            val tooBig = part.length() > f.size
+            val got = part.length()
+            if (tooBig) part.delete()
+            throw DownloadException("下載下來的檔案不完整（${formatBytes(got)} / ${formatBytes(f.size)}）。請再試一次", retry = true)
         }
         if (!part.renameTo(target)) throw DownloadException(CANNOT_SAVE)
     }

@@ -33,9 +33,20 @@ internal fun rate(v: Float): String = String.format(Locale.US, "%.1f×", v)
 /** 外觀：「跟隨系統・跟隨系統色彩」。 */
 internal fun appearanceLine(s: Settings): String = s.themeMode.label + if (s.dynamicColor) "・跟隨系統色彩" else ""
 
-/** 效能：「執行緒 6・同時翻 4 句・過熱提醒：開」。 */
+/** 效能：「執行緒 6・同時翻 4 句・過熱提醒：開」；簡易模式不說「執行緒」：「用 6 個核心・一次翻 4 句・變熱提醒：開」。 */
 internal fun performanceLine(s: Settings): String =
-    "執行緒 ${s.llmThreads}・同時翻 ${s.llmParallel} 句・過熱提醒：${onOff(s.heatReminder)}"
+    if (s.proMode) {
+        "執行緒 ${s.llmThreads}・同時翻 ${s.llmParallel} 句・過熱提醒：${onOff(s.heatReminder)}"
+    } else {
+        "用 ${s.llmThreads} 個核心・一次翻 ${s.llmParallel} 句・變熱提醒：${onOff(s.heatReminder)}"
+    }
+
+/**
+ * 「幾條執行緒、同時翻幾句」這一組設定怎麼寫（測速的每一列、建議的組合）。
+ * 簡易模式不出現「執行緒」這類工程用語，說成用幾個處理器核心、一次翻幾句。
+ */
+internal fun comboWords(threads: Int, parallel: Int, pro: Boolean): String =
+    if (pro) "執行緒 $threads・同時 $parallel 句" else "$threads 個核心・一次 $parallel 句"
 
 /**
  * NPU 加速：永遠寫現在的狀態（設計規格 S10 的引導）。

@@ -93,6 +93,13 @@ class NpuCheckTest {
         var actually: (NpuWhere) -> NpuWhere = { it }
         var accuracy = 0.97f
 
+        /** 用的是手機內建的文字辨識（沒下載文字辨識模型）。 */
+        var builtInOcr = false
+
+        /** 一邊翻譯時的那一次辨識的正確率；null 是和 [accuracy] 一樣。 */
+        var accuracyWhileTranslating: Float? = null
+        private var reads = 0
+
         /** 做到這件事時卡住不動（例如 "translate:NPU:VISION"），直到被取消。 */
         var hangAt: String? = null
         val reached = CompletableDeferred<Unit>()
@@ -142,7 +149,8 @@ class NpuCheckTest {
         override suspend fun readTestImage(): NpuPage {
             op("ocr")
             clock += ocrMs
-            return NpuPage(listOf("設定", "お知らせはありません", "もう一度お試しください"), accuracy, "假的文字辨識・CPU")
+            val now = if (reads++ == 0) accuracy else accuracyWhileTranslating ?: accuracy
+            return NpuPage(listOf("設定", "お知らせはありません", "もう一度お試しください"), now, "假的文字辨識・CPU", builtIn = builtInOcr)
         }
 
         override fun clips(): List<NpuClip> = CLIPS
@@ -310,6 +318,28 @@ class NpuCheckTest {
         assertFalse(k.store.saved.visionOk)
         assertTrue(k.store.saved.speechOk)
         assertTrue(k.note(NpuItem.VISION), "重複" in k.note(NpuItem.VISION))
+    }
+
+    /** 沒下載文字辨識模型 - 用手機內建的測，正確率不高也不算沒過（只和它自己比） */
+    @Test
+    fun visionWithBuiltInOcr_isTestedNotSkipped() {
+        val k = Kit()
+        k.env.builtInOcr = true
+        k.env.accuracy = 0.6f
+        k.run()
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.VISION))
+    }
+
+    /** 手機內建的文字辨識，一邊翻譯時明顯變差 - 看圖沒過 */
+    @Test
+    fun visionWithBuiltInOcr_failsWhenTranslatingHurtsIt() {
+        val k = Kit()
+        k.env.builtInOcr = true
+        k.env.accuracy = 0.9f
+        k.env.accuracyWhileTranslating = 0.4f
+        k.run()
+        assertEquals(NpuItemStatus.FAILED, k.status(NpuItem.VISION))
+        assertTrue(k.note(NpuItem.VISION), "變差" in k.note(NpuItem.VISION))
     }
 
     /** 測試圖辨識錯太多 - 看圖沒過 */

@@ -65,8 +65,9 @@ class VisualTranslateTest(dark: Boolean) : VisualBase(dark) {
         rule.mainClock.advanceTimeBy(600)
     })
 
-    /** 每個功能在 [pack] 裡各要下載多少（什麼都還沒下載）。 */
-    private fun featureBytes(pack: ModelPack) = Feature.entries.associateWith { PackPlan.bytes(listOf(it), pack, g.models.models.value) }
+    /** 已經勾了 [selected]，每個功能在 [pack] 裡再勾要多下載多少（什麼都還沒下載）。 */
+    private fun extraBytes(selected: Set<Feature>, pack: ModelPack) =
+        Feature.entries.associateWith { PackPlan.extraBytes(it, selected, pack, g.models.models.value) }
 
     private fun packBytes(selected: Set<Feature>) = ModelPack.entries.associateWith { PackPlan.bytes(selected, it, g.models.models.value) }
 
@@ -74,7 +75,14 @@ class VisualTranslateTest(dark: Boolean) : VisualBase(dark) {
     @Test
     fun onboardingFeaturesAll() = shot("S1-onboarding-features-all") {
         val all = Feature.entries.toSet()
-        OnboardingFeatures(all, featureBytes(ModelPack.STANDARD), PackPlan.bytes(all, ModelPack.STANDARD, g.models.models.value), ModelPack.STANDARD)
+        OnboardingFeatures(all, emptySet(), extraBytes(all, ModelPack.STANDARD), PackPlan.bytes(all, ModelPack.STANDARD, g.models.models.value), ModelPack.STANDARD)
+    }
+
+    /** 只勾翻譯：沒勾的幾項寫的是再勾它要多下載多少（和翻譯共用的不重複算）。 */
+    @Test
+    fun onboardingFeaturesOne() = shot("S1-onboarding-features-one") {
+        val one = setOf(Feature.TRANSLATE)
+        OnboardingFeatures(one, emptySet(), extraBytes(one, ModelPack.STANDARD), PackPlan.bytes(one, ModelPack.STANDARD, g.models.models.value), ModelPack.STANDARD)
     }
 
     private val basic = setOf(Feature.TRANSLATE, Feature.VISION)

@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.App
 import tw.jptranslator.R
@@ -124,7 +125,8 @@ fun OnboardingScreen(onDone: () -> Unit) {
                 0 -> OnboardingWelcome(onNext = { step = 1 })
                 1 -> OnboardingFeatures(
                     selected,
-                    bytes = Feature.entries.associateWith { PackPlan.bytes(listOf(it), pack, catalog, installed) },
+                    ready = Feature.entries.filter { PackPlan.ready(it, pack, catalog, installed) }.toSet(),
+                    extraBytes = Feature.entries.associateWith { PackPlan.extraBytes(it, selected, pack, catalog, installed) },
                     totalBytes = PackPlan.bytes(selected, pack, catalog, installed),
                     pack = pack,
                     onToggle = { f, on -> selected = if (on) selected + f else selected - f },
@@ -217,13 +219,15 @@ private fun StepPage(title: String, onBack: () -> Unit, bottom: @Composable Colu
 }
 
 /**
- * 第二步：勾選要用的功能。[bytes]：每個功能在 [pack] 這個組合裡還要下載多少（0 是已經有了）；
- * [totalBytes]：勾選的合起來（共用的只算一次）。
+ * 第二步：勾選要用的功能。[ready]：在 [pack] 這個組合裡已經都下載好的功能；
+ * [extraBytes]：照現在勾的來算，再多勾某個功能要多下載多少（功能之間共用的不重複算）；
+ * [totalBytes]：勾選的合起來要下載多少（共用的只算一次），顯示在最下面。
  */
 @Composable
 internal fun OnboardingFeatures(
     selected: Set<Feature>,
-    bytes: Map<Feature, Long>,
+    ready: Set<Feature>,
+    extraBytes: Map<Feature, Long>,
     totalBytes: Long,
     pack: ModelPack,
     onToggle: (Feature, Boolean) -> Unit = { _, _ -> },
@@ -235,6 +239,20 @@ internal fun OnboardingFeatures(
         "想用哪些功能？",
         onBack,
         bottom = {
+            // 合計固定在按鈕上面：每勾一項就跟著變
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("合計要下載", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when {
+                        selected.isEmpty() -> "還沒勾選"
+                        totalBytes > 0 -> ModelManager.formatBytes(totalBytes)
+                        else -> "都下載好了"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Button(onClick = onNext, Modifier.fillMaxWidth(), enabled = selected.isNotEmpty()) { Text("下一步") }
             TextButton(onClick = onSkip) { Text("先不下載") }
         },
@@ -243,9 +261,11 @@ internal fun OnboardingFeatures(
             "勾選後會下載需要的內容，之後不用網路也能用。沒勾的功能，之後用到時再下載也可以。",
             Modifier.padding(horizontal = PagePadding),
         )
-        FeatureChecklist(selected, bytes, onToggle)
+        FeatureChecklist(selected, ready, extraBytes, onToggle)
         HelpText(
-            "勾選的合計 ${ModelManager.formatBytes(totalBytes)}（以「${pack.label}」組合計算，下一步可以換）。好幾個功能共用的只下載一次，所以會比各項加起來小。",
+            "有些內容好幾個功能會共用，只下載一次，所以每一項的大小不能直接相加：" +
+                "沒勾的那幾項寫的是「再勾它要多下載多少」，會跟著你勾的變。" +
+                "合計以「${pack.label}」組合計算，下一步可以換。下載中斷會自動接著下載。",
             Modifier.padding(horizontal = PagePadding),
         )
     }

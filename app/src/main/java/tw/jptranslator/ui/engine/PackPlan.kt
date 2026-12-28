@@ -133,6 +133,13 @@ object PackPlan {
     fun bytes(features: Collection<Feature>, pack: ModelPack, catalog: List<ModelSpec>, installed: Set<String> = emptySet()): Long =
         missing(Feature.ids(features, pack), catalog, installed).sumOf { it.totalBytes }
 
+    /**
+     * 已經勾了 [selected]，再多勾 [feature] 要多下載多少。功能之間會共用模型（例如相機和字幕用同一個翻譯模型），
+     * 所以這個數字會跟著已經勾的項目變：共用的那一份不會再算一次，有可能是 0。
+     */
+    fun extraBytes(feature: Feature, selected: Collection<Feature>, pack: ModelPack, catalog: List<ModelSpec>, installed: Set<String> = emptySet()): Long =
+        (bytes(selected + feature, pack, catalog, installed) - bytes(selected, pack, catalog, installed)).coerceAtLeast(0L)
+
     /** 下載時除了檔案本身，再留這麼多空間（解壓、暫存，也不要把手機塞到全滿）。 */
     const val SPACE_MARGIN = 200L * 1024 * 1024
 
@@ -257,8 +264,8 @@ sealed interface FeatureStatus {
 
     data class Missing(val needs: List<Need>) : FeatureStatus
 
-    /** 正在下載的那幾個加起來的進度。 */
-    data class Downloading(val kinds: List<ModelKind>, val downloaded: Long, val total: Long) : FeatureStatus {
+    /** 正在下載的那幾個加起來的進度。[waiting]：全部都連線中斷、正在等著自己接著下載。 */
+    data class Downloading(val kinds: List<ModelKind>, val downloaded: Long, val total: Long, val waiting: Boolean = false) : FeatureStatus {
         val fraction: Float get() = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
         val percent: Int get() = (fraction * 100).toInt()
     }
@@ -278,6 +285,7 @@ fun featureStatus(parts: List<Part>, states: Map<String, InstallState>): Feature
             downloading.map { it.first.kind }.distinct().sortedBy(::kindOrder),
             downloading.sumOf { it.second.downloaded },
             downloading.sumOf { it.second.total },
+            waiting = downloading.all { it.second.waiting },
         )
         failed != null -> FeatureStatus.Failed(failed.first, failed.second.message, PackPlan.needs(missing))
         missing.isNotEmpty() -> FeatureStatus.Missing(PackPlan.needs(missing))
@@ -293,7 +301,8 @@ fun featureLine(feature: Feature, status: FeatureStatus): String = when (status)
         feature == Feature.TRANSLATE && status.needs.none { it.kind == ModelKind.LLM } -> "打字可以用；用說的${NeedText.short(status.needs)}"
         else -> NeedText.short(status.needs)
     }
-    is FeatureStatus.Downloading -> "正在下載${status.kinds.joinToString("、", transform = ::kindLabel)}・${status.percent}%"
+    is FeatureStatus.Downloading ->
+        (if (status.waiting) "連線中斷，會自動接著下載" else "正在下載${status.kinds.joinToString("、", transform = ::kindLabel)}") + "・${status.percent}%"
     is FeatureStatus.Failed -> "${kindLabel(status.spec.kind)}下載失敗"
 }
 

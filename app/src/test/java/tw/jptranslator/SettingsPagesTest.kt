@@ -240,7 +240,9 @@ class SettingsPagesTest {
         assertEquals("自動朗讀：關・語速 0.8×", speechLine(s.copy(autoSpeak = false, speechRate = 0.8f)))
         assertEquals("跟隨系統", appearanceLine(s))
         assertEquals("深色・跟隨系統色彩", appearanceLine(s.copy(themeMode = ThemeMode.DARK, dynamicColor = true)))
-        assertEquals("執行緒 6・同時翻 4 句・過熱提醒：開", performanceLine(s))
+        assertEquals("執行緒 6・同時翻 4 句・過熱提醒：開", performanceLine(s.copy(proMode = true)))
+        // 簡易模式不說「執行緒」
+        assertEquals("用 6 個核心・一次翻 4 句・變熱提醒：開", performanceLine(s.copy(proMode = false)))
         assertEquals("只在這一次使用", s.memoryMode.label)
         assertEquals(MemoryMode.SESSION, s.memoryMode)
 

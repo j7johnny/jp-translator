@@ -10,6 +10,7 @@ import org.junit.Test
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.ModelPack
 import tw.jptranslator.models.DownloadException
+import tw.jptranslator.models.DownloadRetry
 import tw.jptranslator.models.DownloadTrace
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModePlan
@@ -110,6 +111,65 @@ class DownloadsPageTest {
     }
 
     // ── 大小 ─────────────────────────────────────────────────
+
+    @Test
+    fun extraBytesFollowWhatIsAlreadyTicked() {
+        val p = ModelPack.STANDARD
+        fun total(fs: Collection<Feature>) = PackPlan.bytes(fs, p, all)
+        // 什麼都沒勾：多勾一項就是那一項自己的大小
+        Feature.entries.forEach { assertEquals(total(listOf(it)), PackPlan.extraBytes(it, emptySet(), p, all)) }
+        // 已經勾的再算一次是 0
+        assertEquals(0L, PackPlan.extraBytes(Feature.TRANSLATE, setOf(Feature.TRANSLATE), p, all))
+        // 一項一項勾上去，每次的差額加起來剛好是合計（共用的不會算兩次）
+        var picked = emptySet<Feature>()
+        var sum = 0L
+        for (f in Feature.entries) {
+            val extra = PackPlan.extraBytes(f, picked, p, all)
+            // 和別的功能共用的部分已經算過了：差額不會比它自己單獨的大小多
+            assertTrue(extra <= total(listOf(f)))
+            sum += extra
+            picked = picked + f
+        }
+        assertEquals(total(Feature.entries), sum)
+        // 各項自己的大小直接相加會比合計多（這就是不能直接相加的原因）
+        assertTrue(Feature.entries.sumOf { total(listOf(it)) } > total(Feature.entries))
+        // 已經下載好的不算
+        assertEquals(0L, PackPlan.extraBytes(Feature.TRANSLATE, emptySet(), p, all, Feature.TRANSLATE.ids(p).toSet()))
+    }
+
+    @Test
+    fun downloadRetriesWhatWaitingCanFix() {
+        // 斷線、逾時：等一下再試有用
+        assertTrue(DownloadRetry.retryable(SocketTimeoutException("timeout")))
+        assertTrue(DownloadRetry.retryable(UnknownHostException("huggingface.co")))
+        assertTrue(DownloadRetry.retryable(java.io.IOException("unexpected end of stream")))
+        // 手機空間滿了：再試也沒用
+        assertFalse(DownloadRetry.retryable(java.io.IOException("write failed: ENOSPC (No space left on device)")))
+        assertFalse(DownloadRetry.retryable(java.io.IOException("wrapped", java.io.IOException("No space left on device"))))
+        // 我們自己判斷的失敗：照它自己說的
+        assertFalse(DownloadRetry.retryable(DownloadException("存不進手機")))
+        assertTrue(DownloadRetry.retryable(DownloadException("檔案不完整", retry = true)))
+        assertFalse(DownloadRetry.retryable(IllegalStateException("bug")))
+        // 伺服器忙、限流可以等；找不到檔案、沒有權限不用等
+        assertEquals(listOf(true, true, true, true, false, false, false), listOf(408, 429, 500, 503, 401, 403, 404).map(DownloadRetry::httpRetryable))
+        // 越等越久，最長一分鐘；次數有上限
+        val waits = (0 until DownloadRetry.MAX_STALLED).map(DownloadRetry::waitMs)
+        assertEquals(waits.sorted(), waits)
+        assertEquals(2_000L, waits.first())
+        assertEquals(60_000L, waits.last())
+        assertEquals(60_000L, DownloadRetry.waitMs(99))
+    }
+
+    @Test
+    fun aDroppedConnectionIsShownAsWaitingNotStuck() {
+        val parts = PackPlan.parts(Feature.TRANSLATE.useCases, ModelPack.LIGHT, all)
+        val id = parts.first().spec.id
+        val waiting = featureStatus(parts, mapOf(id to InstallState.Downloading(50, 100, waiting = true)))
+        assertTrue(waiting is FeatureStatus.Downloading && waiting.waiting)
+        assertEquals("連線中斷，會自動接著下載・50%", featureLine(Feature.TRANSLATE, waiting))
+        val going = featureStatus(parts, mapOf(id to InstallState.Downloading(50, 100)))
+        assertTrue(going is FeatureStatus.Downloading && !going.waiting)
+    }
 
     @Test
     fun packTotalsCountSharedModelsOnce() {
@@ -360,7 +420,7 @@ class DownloadsPageTest {
         assertEquals("連不上下載的伺服器。請確認網路後再試一次", downloadFailureMessage(UnknownHostException("huggingface.co")))
         assertEquals("伺服器太久沒有回應。請確認網路後再試一次", downloadFailureMessage(SocketTimeoutException("timeout")))
         assertEquals("伺服器沒有給檔案（HTTP 503）。過一下再試一次", downloadFailureMessage(DownloadException("伺服器沒有給檔案（HTTP 503）。過一下再試一次")))
-        assertEquals("下載到一半斷線了。再試一次會從斷掉的地方接著下載", downloadFailureMessage(java.io.IOException("unexpected end of stream")))
+        assertEquals("下載到一半斷線了，自動重試了幾次還是連不上。再試一次會從斷掉的地方接著下載", downloadFailureMessage(java.io.IOException("unexpected end of stream")))
         assertEquals("下載失敗，請再試一次", downloadFailureMessage(IllegalStateException("boom")))
     }
 

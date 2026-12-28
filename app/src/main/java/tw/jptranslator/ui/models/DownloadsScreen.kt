@@ -360,7 +360,10 @@ private fun ProModelRow(part: Part, state: InstallState, actions: DownloadsActio
         when (state) {
             is InstallState.Downloading -> Column(Modifier.padding(horizontal = PagePadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
-                HelpText("${ModelManager.formatBytes(state.downloaded)} / ${ModelManager.formatBytes(state.total)}・${(state.fraction * 100).toInt()}%")
+                HelpText(
+                    "${ModelManager.formatBytes(state.downloaded)} / ${ModelManager.formatBytes(state.total)}・${(state.fraction * 100).toInt()}%" +
+                        if (state.waiting) "・連線中斷，會自動接著下載" else "",
+                )
             }
             // 這一句帶模型名稱，紀錄檔裡找得到這一次失敗的完整經過（哪個檔案、伺服器回什麼、斷在哪裡）
             is InstallState.Failed -> FailureCard(

@@ -67,6 +67,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (StartupGuard.safeMode) return
+        // 上次下載到一半 App 被關掉的，接著下載（從已經下載好的地方接著傳）
+        runCatching { App.graph.models.resumePending() }
         // 前景服務要在畫面真的出現之後才能啟動
         val (id, restarted) = continueVideo ?: return
         continueVideo = null
