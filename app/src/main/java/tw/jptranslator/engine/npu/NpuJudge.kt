@@ -127,13 +127,58 @@ object NpuJudge {
         val han = cps.count { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }
         val hiragana = cps.count { Character.UnicodeScript.of(it) == Character.UnicodeScript.HIRAGANA }
         val katakana = cps.count { Character.UnicodeScript.of(it) == Character.UnicodeScript.KATAKANA }
-        if ((hiragana >= 2 && hiragana > letters * HIRAGANA_MAX) || hiragana + katakana > letters * KANA_MAX) return "譯文還是日文，沒有翻"
-        if (han == 0 || han < letters * HAN_MIN) return "譯文不是中文"
+        // 一定要有平假名才算沒翻：只留著片假名的店名、地名（「東京スカイツリー」）是翻得好不好的問題，不是 NPU 算壞了
+        if (hiragana >= 2 && (hiragana > letters * HIRAGANA_MAX || hiragana + katakana > letters * KANA_MAX)) return "譯文還是日文，沒有翻"
+        // 留著的片假名（店名、地名）和漢字算在一起：要抓的是整句變成英文、符號
+        if (han == 0 || han + katakana < letters * HAN_MIN) return "譯文不是中文"
         repeated(t)?.let { return "譯文一直重複「$it」" }
         // 譯文通常和原文差不多長；長好幾倍就是停不下來（一直寫說明、一直接下去）
         if (t.length > source.trim().length * 4 + 40) return "譯文長得不合理，停不下來"
         return null
     }
+
+    /**
+     * [total] 句裡有 [bad] 句譯文不正常，算不算「NPU 上算出來的東西壞掉了」。
+     * 一兩句沒翻好是模型本身偶爾會有的事（同一個模型在 CPU 上也會），不能因為這樣就說 NPU 不能用；
+     * 要兩句以上、而且超過四分之一才算。
+     */
+    fun tooManyBad(bad: Int, total: Int): Boolean = bad >= 2 && bad * 4 > total
+
+    /** NPU 和 CPU 做同一件事誰快。差不到一成算差不多。 */
+    enum class Speed { FASTER, SAME, SLOWER }
+
+    /** [npuMs]、[cpuMs]：同一件事各花多久；有一邊沒量到是 null。 */
+    fun speed(npuMs: Long, cpuMs: Long): Speed? = when {
+        npuMs <= 0 || cpuMs <= 0 -> null
+        npuMs <= cpuMs * FASTER_RATIO -> Speed.FASTER
+        cpuMs <= npuMs * FASTER_RATIO -> Speed.SLOWER
+        else -> Speed.SAME
+    }
+
+    /** 「NPU 快 1.4 倍」「和 CPU 差不多」「NPU 比較慢（CPU 快 1.3 倍）」；沒量到是 null。 */
+    fun speedWords(npuMs: Long, cpuMs: Long): String? = when (speed(npuMs, cpuMs)) {
+        Speed.FASTER -> "NPU 快 ${times(cpuMs, npuMs)} 倍"
+        Speed.SLOWER -> "NPU 比較慢（CPU 快 ${times(npuMs, cpuMs)} 倍）"
+        Speed.SAME -> "和 CPU 差不多"
+        null -> null
+    }
+
+    private fun times(slow: Long, fast: Long): String = String.format(Locale.US, "%.1f", slow.toDouble() / fast.coerceAtLeast(1))
+
+    /**
+     * 開了 NPU 之後每一種用法的效果，一種一行（檢測完主動告訴使用者，不用自己看長條）：
+     * 「翻譯頁打字：NPU 快 1.1 倍」「相機、螢幕：和 CPU 差不多」「翻譯頁用說的、字幕、影片：這次沒有量（還沒下載語音辨識模型）」。
+     */
+    fun effects(items: List<NpuItemResult>): List<String> =
+        listOf(NpuItem.TRANSLATE to "翻譯頁打字", NpuItem.VISION to NpuItem.VISION.features, NpuItem.SPEECH to "翻譯頁用說的、字幕、影片").mapNotNull { (item, name) ->
+            val r = items.firstOrNull { it.item == item } ?: return@mapNotNull null
+            when (r.status) {
+                NpuItemStatus.PASSED -> "$name：${speedWords(r.npuMs, r.cpuMs) ?: "可以用，這次沒有量到速度"}"
+                NpuItemStatus.SKIPPED -> "$name：這次沒有量（${r.note}）"
+                NpuItemStatus.FAILED -> "$name：沒過，維持用 CPU"
+                else -> null
+            }
+        }
 
     /** [text] 裡一直重複的那一段；沒有是 null。標點、符號、數字不算（「……」「！！！」「100000000」是正常的）。 */
     fun repeated(text: String): String? {
@@ -184,29 +229,35 @@ object NpuJudge {
     }
 
     /**
-     * 整體有沒有比較快：通過而且兩邊都量到的項目，NPU 的時間加起來要比 CPU 少一成以上。
-     * 加起來比，而不是「有一項快就算」：打開之後每一種用法都會換到 NPU，只有一項快、其他慢很多就不值得。
+     * 整體有沒有比較快：通過而且兩邊都量到的項目，NPU 的時間加起來比 CPU 少一成以上；
+     * 或是至少有一種用法明顯比較快，而且加起來沒有比 CPU 慢。
+     * 要看加起來的：打開之後每一種用法都會換到 NPU，只有一項快、其他慢很多就不值得。
      */
     fun faster(items: List<NpuItemResult>): Boolean {
         val both = items.filter { it.status == NpuItemStatus.PASSED && it.compared }
         if (both.isEmpty()) return false
-        return both.sumOf { it.npuMs } <= both.sumOf { it.cpuMs } * FASTER_RATIO
+        val npu = both.sumOf { it.npuMs }
+        val cpu = both.sumOf { it.cpuMs }
+        return npu <= cpu * FASTER_RATIO || (npu <= cpu && both.any { speed(it.npuMs, it.cpuMs) == Speed.FASTER })
     }
 
     /** 檢測的結論，以及看圖、聽聲音兩種用法各自能不能用 NPU。 */
     data class Verdict(val state: NpuCheckState, val visionOk: Boolean, val speechOk: Boolean)
 
     /**
-     * 照設計規格 S10 的「結果」表：
-     * 1 沒過 → 不支援；2 沒過 → 檢測沒有通過；3 沒過（NPU 上翻出來的東西不正常）也算沒有通過，任何功能都不該用；
-     * 4、5 都過 → 看有沒有比較快；只過一個 → 部分通過，只有過的那一種用法放行（略過的不放行）；兩個都沒過（或都略過）→ 沒有通過。
+     * 1～3 是門檻：1 沒過 → 不支援；2 沒過 → 檢測沒有通過；3 沒過（NPU 上翻出來的東西不正常）也算沒有通過，任何功能都不該用。
+     * 4、5 是量速度（各自的用法開了 NPU 有沒有比較快），不是門檻：量得出來、或因為還沒下載模型而略過，那種用法都可以用 NPU；
+     * 只有在 NPU 上真的跑不起來（卡住、放不上去、大部分譯文不正常）才不放行。
+     * 兩個都跑不起來 → 沒有通過；只有一個 → 部分通過；其他 → 看有沒有比較快。
      */
     fun verdict(items: List<NpuItemResult>): Verdict {
-        fun passed(item: NpuItem) = items.firstOrNull { it.item == item }?.status == NpuItemStatus.PASSED
+        fun status(item: NpuItem) = items.firstOrNull { it.item == item }?.status
+        fun passed(item: NpuItem) = status(item) == NpuItemStatus.PASSED
         if (!passed(NpuItem.CHIP)) return Verdict(NpuCheckState.UNSUPPORTED, visionOk = false, speechOk = false)
         if (!passed(NpuItem.LOAD) || !passed(NpuItem.TRANSLATE)) return Verdict(NpuCheckState.FAILED, visionOk = false, speechOk = false)
-        val vision = passed(NpuItem.VISION)
-        val speech = passed(NpuItem.SPEECH)
+        fun usable(item: NpuItem) = status(item).let { it == NpuItemStatus.PASSED || it == NpuItemStatus.SKIPPED }
+        val vision = usable(NpuItem.VISION)
+        val speech = usable(NpuItem.SPEECH)
         val state = when {
             !vision && !speech -> NpuCheckState.FAILED
             vision != speech -> NpuCheckState.PARTIAL

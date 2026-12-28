@@ -268,42 +268,43 @@ class NpuCheckTest {
         assertEquals(NpuCheckState.SLOWER, k.run().state)
     }
 
-    /** 聽聲音被拖慢 - 部分通過，只有看圖放行 */
+    /** 聽聲音被拖慢 - 是速度的事：寫成備註，這種用法還是可以用 NPU */
     @Test
-    fun speechDragged_partialVisionOnly() {
+    fun speechDragged_isARemarkNotAFailure() {
         val k = Kit()
         // 前四次是暖機和單獨辨識；之後（邊聽邊翻）語音辨識慢成五倍
         k.env.asrSlow = { n -> if (n >= 4) 5 else 1 }
         val report = k.run()
-        assertEquals(NpuCheckState.PARTIAL, report.state)
+        assertTrue(report.state.usable)
         assertTrue(k.store.saved.visionOk)
-        assertFalse(k.store.saved.speechOk)
+        assertTrue(k.store.saved.speechOk)
         assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.VISION))
-        assertEquals(NpuItemStatus.FAILED, k.status(NpuItem.SPEECH))
-        assertTrue(k.note(NpuItem.SPEECH), "拖慢了語音辨識" in k.note(NpuItem.SPEECH))
-        assertEquals("看圖通過；聽聲音沒過", NpuJudge.partialSummary(report.items))
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.SPEECH))
+        assertTrue(k.note(NpuItem.SPEECH), "語音辨識變慢了" in k.note(NpuItem.SPEECH))
     }
 
-    /** 一邊翻譯一邊聽就聽錯 - 聽聲音沒過 */
+    /** 一邊翻譯一邊聽就聽錯 - 寫成備註，不算沒過 */
     @Test
-    fun speechMisheardWhileTranslating_fails() {
+    fun speechMisheardWhileTranslating_isARemark() {
         val k = Kit()
         k.env.heard = { n, clip -> if (n >= 4) "えーと" else clip.anchors.joinToString("、") }
         val report = k.run()
-        assertEquals(NpuCheckState.PARTIAL, report.state)
+        assertTrue(report.state.usable)
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.SPEECH))
         assertTrue(k.note(NpuItem.SPEECH), "聽錯" in k.note(NpuItem.SPEECH))
     }
 
-    /** 語音辨識和翻譯加起來跟不上聲音 - 聽聲音沒過 */
+    /** 語音辨識和翻譯加起來跟不上聲音 - 寫成備註，不算沒過 */
     @Test
-    fun speechCannotKeepUp_fails() {
+    fun speechCannotKeepUp_isARemark() {
         val k = Kit()
         // 單獨跑就這麼慢（不是互相拖慢），但處理的時間超過聲音長度的一半
         k.env.asrMs = 4_000
         val report = k.run()
-        assertEquals(NpuItemStatus.FAILED, k.status(NpuItem.SPEECH))
-        assertTrue(k.note(NpuItem.SPEECH), "跟不上" in k.note(NpuItem.SPEECH))
-        assertEquals(NpuCheckState.PARTIAL, report.state)
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.SPEECH))
+        assertTrue(k.note(NpuItem.SPEECH), "處理得比較慢" in k.note(NpuItem.SPEECH))
+        assertTrue(report.state.usable)
+        assertTrue(k.store.saved.speechOk)
     }
 
     /** 看圖的譯文不正常 - 部分通過，只有聽聲音放行 */
@@ -330,52 +331,114 @@ class NpuCheckTest {
         assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.VISION))
     }
 
-    /** 手機內建的文字辨識，一邊翻譯時明顯變差 - 看圖沒過 */
+    /** 手機內建的文字辨識，一邊翻譯時明顯變差 - 寫成備註 */
     @Test
-    fun visionWithBuiltInOcr_failsWhenTranslatingHurtsIt() {
+    fun visionWithBuiltInOcr_remarksWhenTranslatingHurtsIt() {
         val k = Kit()
         k.env.builtInOcr = true
         k.env.accuracy = 0.9f
         k.env.accuracyWhileTranslating = 0.4f
         k.run()
-        assertEquals(NpuItemStatus.FAILED, k.status(NpuItem.VISION))
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.VISION))
         assertTrue(k.note(NpuItem.VISION), "變差" in k.note(NpuItem.VISION))
     }
 
-    /** 測試圖辨識錯太多 - 看圖沒過 */
+    /** 測試圖辨識錯太多 - 速度還是量得到，寫成備註 */
     @Test
-    fun visionOcrWrong_fails() {
+    fun visionOcrWrong_isARemark() {
         val k = Kit()
         k.env.accuracy = 0.5f
         k.run()
-        assertEquals(NpuItemStatus.FAILED, k.status(NpuItem.VISION))
-        assertTrue(k.note(NpuItem.VISION), "辨識出的字不對" in k.note(NpuItem.VISION))
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.VISION))
+        assertTrue(k.note(NpuItem.VISION), "沒有全部辨識對" in k.note(NpuItem.VISION))
+        assertTrue(k.store.saved.visionOk)
     }
 
-    /** 缺語音辨識模型 - 那一項略過，略過的用法不放行 */
+    /** 整頁裡只有一句沒翻（實機上遇到的：第 10 句還是日文）- 不算沒過，寫成備註，速度照樣量 */
     @Test
-    fun missingAsrModel_speechSkippedAndNotAllowed() {
+    fun visionOneLineLeftUntranslated_passesWithRemark() {
+        val k = Kit()
+        k.env.translation = { where, use, text ->
+            if (where == NpuWhere.NPU && use == NpuUse.VISION && text == "設定") "ご利用ありがとうございます" else "好的，這句話已經翻譯成中文了。"
+        }
+        val report = k.run()
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.VISION))
+        assertTrue(k.note(NpuItem.VISION), "3 句裡有 1 句譯文不太對" in k.note(NpuItem.VISION))
+        assertTrue(k.note(NpuItem.VISION), "同樣的句子 CPU 上都正常" in k.note(NpuItem.VISION))
+        assertTrue(report.result(NpuItem.VISION)!!.compared)
+        assertTrue(k.store.saved.visionOk)
+    }
+
+    /** CPU 上也一樣沒翻 - 是模型本身的問題，備註會說 */
+    @Test
+    fun lineUntranslatedOnCpuToo_isTheModelNotTheNpu() {
+        val k = Kit()
+        k.env.translation = { _, use, text ->
+            if (use == NpuUse.VISION && text == "設定") "ご利用ありがとうございます" else "好的，這句話已經翻譯成中文了。"
+        }
+        k.run()
+        assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.VISION))
+        assertTrue(k.note(NpuItem.VISION), "CPU 上也一樣" in k.note(NpuItem.VISION))
+    }
+
+    /** 壞掉的門檻：兩句以上而且超過四分之一 */
+    @Test
+    fun tooManyBad_needsTwoAndMoreThanAQuarter() {
+        assertFalse(NpuJudge.tooManyBad(0, 10))
+        assertFalse(NpuJudge.tooManyBad(1, 10))
+        assertFalse(NpuJudge.tooManyBad(1, 2))
+        assertFalse(NpuJudge.tooManyBad(2, 8))
+        assertTrue(NpuJudge.tooManyBad(3, 8))
+        assertTrue(NpuJudge.tooManyBad(2, 3))
+        assertTrue(NpuJudge.tooManyBad(8, 8))
+    }
+
+    /** 每一種用法開了有沒有比較快，一種一句 */
+    @Test
+    fun effectsSayHowEachUseCompares() {
+        assertEquals("NPU 快 2.0 倍", NpuJudge.speedWords(1_000, 2_000))
+        assertEquals("和 CPU 差不多", NpuJudge.speedWords(2_300, 2_500))
+        assertEquals("NPU 比較慢（CPU 快 1.5 倍）", NpuJudge.speedWords(3_000, 2_000))
+        assertNull(NpuJudge.speedWords(0, 2_000))
+        val lines = NpuJudge.effects(
+            listOf(
+                NpuItemResult(NpuItem.CHIP, NpuItemStatus.PASSED),
+                NpuItemResult(NpuItem.LOAD, NpuItemStatus.PASSED),
+                NpuItemResult(NpuItem.TRANSLATE, NpuItemStatus.PASSED, npuMs = 4_000, cpuMs = 4_500),
+                NpuItemResult(NpuItem.VISION, NpuItemStatus.FAILED, "超過 120 秒沒有完成"),
+                NpuItemResult(NpuItem.SPEECH, NpuItemStatus.SKIPPED, "還沒下載語音辨識模型"),
+            ),
+        )
+        assertEquals(
+            listOf("翻譯頁打字：NPU 快 1.1 倍", "相機、螢幕：沒過，維持用 CPU", "翻譯頁用說的、字幕、影片：這次沒有量（還沒下載語音辨識模型）"),
+            lines,
+        )
+    }
+
+    /** 缺語音辨識模型 - 那一項略過（量不到速度），但 NPU 還是可以用在那種用法 */
+    @Test
+    fun missingAsrModel_speechSkippedButStillAllowed() {
         val k = Kit()
         k.env.missing[NpuItem.SPEECH] = "還沒下載語音辨識模型"
         val report = k.run()
-        assertEquals(NpuCheckState.PARTIAL, report.state)
+        assertTrue(report.state == NpuCheckState.PASSED || report.state == NpuCheckState.SLOWER)
         assertEquals(NpuItemStatus.SKIPPED, k.status(NpuItem.SPEECH))
         assertEquals("還沒下載語音辨識模型", k.note(NpuItem.SPEECH))
         assertTrue(k.store.saved.visionOk)
-        assertFalse(k.store.saved.speechOk)
+        assertTrue(k.store.saved.speechOk)
         assertFalse("略過的那一項不能動到語音辨識", "asr" in k.env.calls)
         assertEquals(mapOf(NpuItem.SPEECH to "還沒下載語音辨識模型"), k.check.willSkip())
     }
 
-    /** 看圖和聽聲音都略過 - 沒有一種用法驗過，不能開 */
+    /** 看圖和聽聲音都略過 - 只翻譯通過了就可以開，只是這兩種用法的速度沒量到 */
     @Test
-    fun visionAndSpeechBothSkipped_failed() {
+    fun visionAndSpeechBothSkipped_stillUsable() {
         val k = Kit()
         k.env.missing[NpuItem.VISION] = "還沒下載文字辨識模型"
         k.env.missing[NpuItem.SPEECH] = "還沒下載語音辨識模型"
         val report = k.run()
-        assertEquals(NpuCheckState.FAILED, report.state)
-        assertFalse(report.state.usable)
+        assertTrue(report.state.usable)
+        assertTrue(k.store.saved.visionOk && k.store.saved.speechOk)
         assertEquals(NpuItemStatus.PASSED, k.status(NpuItem.TRANSLATE))
     }
 
@@ -425,7 +488,7 @@ class NpuCheckTest {
         k.env.translation = { where, _, _ -> if (where == NpuWhere.NPU) "  " else "好的，這句話已經翻譯成中文了。" }
         val report = k.run()
         assertEquals(NpuCheckState.FAILED, report.state)
-        assertEquals("第 1 句譯文是空白的", k.note(NpuItem.TRANSLATE))
+        assertTrue(k.note(NpuItem.TRANSLATE), "譯文不正常（例如第 1 句譯文是空白的）" in k.note(NpuItem.TRANSLATE))
         assertEquals(NpuItemStatus.WAITING, k.status(NpuItem.VISION))
         assertFalse("ocr" in k.env.calls)
     }
@@ -711,6 +774,8 @@ class NpuCheckTest {
             "ユニクロで買った" to "在 UNIQLO 買的",
             "ラーメンを食べた" to "吃了ラーメン（拉麵）",
             "設定" to "設定",
+            // 地名、店名留著片假名：翻得好不好的問題，不是算壞了
+            "東京スカイツリー" to "東京スカイツリー",
             "合計は100000000円です" to "總共是 100000000 日圓",
             "一行目\n二行目" to "第一行\n第二行",
         )
@@ -812,9 +877,10 @@ class NpuCheckTest {
         assertEquals(NpuJudge.Verdict(NpuCheckState.SLOWER, true, true), NpuJudge.verdict(items(npuMs = 2_000, cpuMs = 2_000)))
         assertEquals(NpuJudge.Verdict(NpuCheckState.PARTIAL, true, false), NpuJudge.verdict(items(speech = failed)))
         assertEquals(NpuJudge.Verdict(NpuCheckState.PARTIAL, false, true), NpuJudge.verdict(items(vision = failed)))
-        assertEquals(NpuJudge.Verdict(NpuCheckState.PARTIAL, false, true), NpuJudge.verdict(items(vision = skipped)))
+        assertEquals(NpuJudge.Verdict(NpuCheckState.PASSED, true, true), NpuJudge.verdict(items(vision = skipped)))
+        assertEquals(NpuJudge.Verdict(NpuCheckState.PASSED, true, true), NpuJudge.verdict(items(vision = skipped, speech = skipped)))
         assertEquals(NpuJudge.Verdict(NpuCheckState.FAILED, false, false), NpuJudge.verdict(items(vision = failed, speech = failed)))
-        assertEquals(NpuJudge.Verdict(NpuCheckState.FAILED, false, false), NpuJudge.verdict(items(vision = skipped, speech = failed)))
+        assertEquals(NpuJudge.Verdict(NpuCheckState.PARTIAL, true, false), NpuJudge.verdict(items(vision = skipped, speech = failed)))
         assertEquals(NpuJudge.Verdict(NpuCheckState.FAILED, false, false), NpuJudge.verdict(items(translate = failed)))
         assertEquals(NpuJudge.Verdict(NpuCheckState.FAILED, false, false), NpuJudge.verdict(items(load = failed, translate = NpuItemStatus.WAITING)))
         assertEquals(NpuJudge.Verdict(NpuCheckState.UNSUPPORTED, false, false), NpuJudge.verdict(items(chip = failed, load = NpuItemStatus.WAITING)))

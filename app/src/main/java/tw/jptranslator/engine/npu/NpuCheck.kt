@@ -249,7 +249,7 @@ class NpuCheck(
     private class TimedOut(val ms: Long) : Exception("超過 ${ms / 1000} 秒")
 
     /** 一句翻譯：原文、譯文、花多久、哪裡不正常（正常是 null）。 */
-    private class Line(val source: String, val target: String, val ms: Long, val problem: String?)
+    private class Line(val source: String, val target: String, val ms: Long, val problem: String?, val wrongPlace: Boolean = false)
 
     /** 一次檢測用的狀態。 */
     private inner class Run(val before: NpuSaved) {
@@ -360,16 +360,18 @@ class NpuCheck(
             val npu = limited(limits.translateMs) { oneByOne(main, NpuWhere.NPU, sentences, NpuUse.TEXT, NpuItem.TRANSLATE) }
             detail += "NPU：${npu.size} 句 ${NpuJudge.seconds(npu.sumOf { it.ms })}"
             detail += npu.describe()
-            npu.firstBad()?.let { throw it }
+            npu.broken()?.let { throw it }
+            var cpuBad = 0
             val cpuMs = compareOnCpu(detail) {
                 step("CPU：載入")
                 loadCpu(main)
                 val cpu = limited(limits.translateMs) { oneByOne(main, NpuWhere.CPU, sentences, NpuUse.TEXT, NpuItem.TRANSLATE) }
                 detail += "CPU：${cpu.size} 句 ${NpuJudge.seconds(cpu.sumOf { it.ms })}"
                 detail += cpu.describe()
+                cpuBad = cpu.count { it.problem != null }
                 cpu.sumOf { it.ms }
             }
-            items[NpuItem.TRANSLATE.ordinal].copy(npuMs = npu.sumOf { it.ms }, cpuMs = cpuMs)
+            items[NpuItem.TRANSLATE.ordinal].copy(npuMs = npu.sumOf { it.ms }, cpuMs = cpuMs, note = remarks(npu.remark(cpuBad.takeIf { cpuMs > 0 })))
         }
         // NPU 上翻出來的東西不正常：後面兩項不用試了，任何功能都不該用
         if (!passed(NpuItem.TRANSLATE)) return
@@ -407,16 +409,22 @@ class NpuCheck(
             }
             detail += "NPU：${lines.size} 句 ${NpuJudge.seconds(wallMs)}（同時辨識的那一次正確率 ${NpuJudge.percent(again.accuracy)}）"
             detail += lines.describe()
+            // 這一項量的是速度。辨識的正確率、一兩句沒翻好只寫成備註；NPU 上真的跑不起來（大部分譯文不正常、不是在 NPU 上算的）才算沒過
             val accuracy = minOf(first.accuracy, again.accuracy)
-            if (first.builtIn) {
-                detail += "用的是手機內建的文字辨識：正確率只和它自己比（一邊翻譯時有沒有變差）"
-                if (again.accuracy < first.accuracy * limits.ocrOk) {
-                    throw Failed("一邊翻譯時辨識出的字變差了（正確率 ${NpuJudge.percent(first.accuracy)} → ${NpuJudge.percent(again.accuracy)}）")
+            val ocrRemark = when {
+                first.builtIn -> {
+                    detail += "用的是手機內建的文字辨識：正確率只和它自己比（一邊翻譯時有沒有變差）"
+                    if (again.accuracy < first.accuracy * limits.ocrOk) {
+                        "一邊翻譯時文字辨識變差了（正確率 ${NpuJudge.percent(first.accuracy)} → ${NpuJudge.percent(again.accuracy)}）"
+                    } else {
+                        null
+                    }
                 }
-            } else if (accuracy < limits.ocrOk) {
-                throw Failed("辨識出的字不對（正確率 ${NpuJudge.percent(accuracy)}）")
+                accuracy < limits.ocrOk -> "測試圖的字沒有全部辨識對（正確率 ${NpuJudge.percent(accuracy)}），量到的時間只供參考"
+                else -> null
             }
-            lines.firstBad()?.let { throw it }
+            lines.broken()?.let { throw it }
+            var cpuBad = 0
             val cpuMs = compareOnCpu(detail) {
                 step("CPU：載入")
                 loadCpu(model)
@@ -424,9 +432,10 @@ class NpuCheck(
                 val (_, cpu, ms) = env.busy().use { limited(limits.pageMs) { pageWhileReading(model, NpuWhere.CPU, first.texts) } }
                 detail += "CPU：${cpu.size} 句 ${NpuJudge.seconds(ms)}"
                 detail += cpu.describe()
+                cpuBad = cpu.count { it.problem != null }
                 ms
             }
-            items[NpuItem.VISION.ordinal].copy(npuMs = wallMs, cpuMs = cpuMs)
+            items[NpuItem.VISION.ordinal].copy(npuMs = wallMs, cpuMs = cpuMs, note = remarks(lines.remark(cpuBad.takeIf { cpuMs > 0 }), ocrRemark))
         }
     }
 
@@ -469,9 +478,9 @@ class NpuCheck(
                 AppLog.i(TAG, "聽聲音・單獨辨識 ${clip.name}：${AppLog.text(alone[i])}・${NpuJudge.s(aloneMs[i])}")
             }
             detail += "單獨辨識聽對 ${NpuJudge.percent(aloneScore)}"
-            if (aloneScore < limits.heardOk) {
-                throw Failed("語音辨識單獨跑就沒有聽對（聽對 ${NpuJudge.percent(aloneScore)}），這一項沒辦法驗證")
-            }
+            // 這一項量的是速度：聽對多少、有沒有互相拖慢只寫成備註，不因為這樣就不讓這種用法用 NPU
+            val notes = ArrayList<String?>()
+            if (aloneScore < limits.heardOk) notes += "語音辨識單獨跑就沒有全部聽對（聽對 ${NpuJudge.percent(aloneScore)}），量到的時間只供參考"
             step("單獨翻譯")
             val translatedAlone: List<Line?> = limited(limits.translateMs) {
                 alone.mapIndexed { i, text ->
@@ -480,7 +489,7 @@ class NpuCheck(
             }
             detail += "單獨翻譯（NPU）：${NpuJudge.seconds(translatedAlone.filterNotNull().sumOf { it.ms })}"
             detail += translatedAlone.filterNotNull().describe()
-            translatedAlone.filterNotNull().firstBad()?.let { throw it }
+            translatedAlone.filterNotNull().broken()?.let { throw it }
 
             // 邊聽邊翻：這一句在 CPU 上辨識的同時，上一句在 NPU 上翻（翻譯頁用說的、字幕實際的走法）
             step("邊聽邊翻")
@@ -493,21 +502,22 @@ class NpuCheck(
             }
             val n = clips.size
             val liveScore = NpuJudge.heardScore(live.heard.mapIndexed { i, text -> text to clips[i % n].anchors })
-            if (liveScore < limits.heardOk || liveScore < aloneScore - limits.heardDrop) {
-                throw Failed("一邊翻譯一邊聽的時候聽錯了（聽對 ${NpuJudge.percent(liveScore)}，單獨聽是 ${NpuJudge.percent(aloneScore)}）")
+            if (aloneScore >= limits.heardOk && (liveScore < limits.heardOk || liveScore < aloneScore - limits.heardDrop)) {
+                notes += "一邊翻譯一邊聽的時候聽錯比較多（聽對 ${NpuJudge.percent(liveScore)}，單獨聽是 ${NpuJudge.percent(aloneScore)}）"
             }
-            live.lines.filterNotNull().firstBad()?.let { throw it }
+            live.lines.filterNotNull().broken()?.let { throw it }
             // 第一句的辨識沒有和翻譯重疊、最後一句的翻譯沒有和辨識重疊：不拿來比
             val asrIdx = (1 until live.heard.size)
             val (asrTimes, asrDragged) = NpuJudge.dragged(asrIdx.sumOf { live.asrMs[it] }, asrIdx.sumOf { aloneMs[it % n] }, asrIdx.count(), limits)
             val trIdx = (0 until live.heard.size - 1).filter { live.lines[it] != null && translatedAlone[it % n] != null }
             val (trTimes, trDragged) = NpuJudge.dragged(trIdx.sumOf { live.lines[it]!!.ms }, trIdx.sumOf { translatedAlone[it % n]!!.ms }, trIdx.size, limits)
             detail += String.format(Locale.US, "和單獨跑比：辨識 %.1f 倍、翻譯 %.1f 倍的時間", asrTimes, trTimes)
-            if (asrDragged) throw Failed(String.format(Locale.US, "翻譯拖慢了語音辨識（花了 %.1f 倍的時間）", asrTimes))
-            if (trDragged) throw Failed(String.format(Locale.US, "語音辨識拖慢了翻譯（花了 %.1f 倍的時間）", trTimes))
+            if (asrDragged) notes += String.format(Locale.US, "翻譯的時候語音辨識變慢了（花了 %.1f 倍的時間）", asrTimes)
+            if (trDragged) notes += String.format(Locale.US, "語音辨識的時候翻譯變慢了（花了 %.1f 倍的時間）", trTimes)
             if (live.wallMs > audioMs * limits.keepUp) {
-                throw Failed("跟不上：${NpuJudge.seconds(audioMs)}的聲音處理了 ${NpuJudge.seconds(live.wallMs)}")
+                notes += "處理得比較慢：${NpuJudge.seconds(audioMs)}的聲音處理了 ${NpuJudge.seconds(live.wallMs)}，即時字幕可能會慢半拍"
             }
+            var cpuBad = 0
             val cpuMs = compareOnCpu(detail) {
                 step("CPU：載入")
                 loadCpu(model)
@@ -515,9 +525,11 @@ class NpuCheck(
                 val cpu = limited(limits.speechMs) { listenAndTranslate(model, NpuWhere.CPU, clips) }
                 detail += "邊聽邊翻（CPU）：處理 ${NpuJudge.seconds(cpu.wallMs)}"
                 detail += cpu.lines.filterNotNull().describe()
+                cpuBad = cpu.lines.filterNotNull().count { it.problem != null }
                 cpu.wallMs
             }
-            items[NpuItem.SPEECH.ordinal].copy(npuMs = live.wallMs, cpuMs = cpuMs)
+            notes.add(0, live.lines.filterNotNull().remark(cpuBad.takeIf { cpuMs > 0 }))
+            items[NpuItem.SPEECH.ordinal].copy(npuMs = live.wallMs, cpuMs = cpuMs, note = remarks(*notes.toTypedArray()))
         }
     }
 
@@ -579,7 +591,7 @@ class NpuCheck(
         set(result)
         val times = if (result.compared) "・NPU ${NpuJudge.s(result.npuMs)}／CPU ${NpuJudge.s(result.cpuMs)}" else ""
         if (result.status == NpuItemStatus.PASSED) {
-            AppLog.i(TAG, "第 ${item.number} 項「${item.title}」通過$times")
+            AppLog.i(TAG, "第 ${item.number} 項「${item.title}」通過$times" + if (result.note.isBlank()) "" else "・備註：${result.note}")
         } else {
             AppLog.w(TAG, "第 ${item.number} 項「${item.title}」沒過：${result.note}", detail.joinToString("\n").ifBlank { null })
         }
@@ -648,8 +660,9 @@ class NpuCheck(
         val r = env.translate(model, where, text, use)
         val ms = env.now() - t0
         // 要求在 NPU 上算、實際卻不是：這正是要抓的「退回 CPU」
-        val problem = if (r.where != where) "不是在 ${where.label} 上算的（實際是 ${r.where.label}）" else NpuJudge.translationProblem(text, r.text)
-        return Line(text, r.text, ms, problem)
+        val wrongPlace = r.where != where
+        val problem = if (wrongPlace) "不是在 ${where.label} 上算的（實際是 ${r.where.label}）" else NpuJudge.translationProblem(text, r.text)
+        return Line(text, r.text, ms, problem, wrongPlace)
     }
 
     private fun log(item: NpuItem, where: NpuWhere, index: Int, line: Line) {
@@ -661,9 +674,37 @@ class NpuCheck(
         "${i + 1}. ${l.source} → ${l.target.ifBlank { "（空白）" }}（${NpuJudge.s(l.ms)}${l.problem?.let { "；$it" } ?: ""}）"
     }
 
-    /** 第一句不正常的譯文（沒有是 null）。只看 NPU 上翻的；CPU 上的只是拿來比速度。 */
-    private fun List<Line>.firstBad(): Failed? =
-        withIndex().firstOrNull { it.value.problem != null }?.let { (i, l) -> Failed("第 ${i + 1} 句${l.problem}") }
+    /**
+     * NPU 上翻出來的這幾句是不是「壞掉了」（是的話這一項沒過）：有一句根本不是在 NPU 上算的，
+     * 或不正常的句子太多（[NpuJudge.tooManyBad]）。只有一兩句沒翻好不算，寫成備註（[remark]）。
+     */
+    private fun List<Line>.broken(): Failed? {
+        withIndex().firstOrNull { it.value.wrongPlace }?.let { (i, l) -> return Failed("第 ${i + 1} 句${l.problem}") }
+        val bad = withIndex().filter { it.value.problem != null }
+        if (!NpuJudge.tooManyBad(bad.size, size)) return null
+        val (i, first) = bad.first()
+        return Failed("$size 句裡有 ${bad.size} 句譯文不正常（例如第 ${i + 1} 句${first.problem}）")
+    }
+
+    /**
+     * 有一兩句譯文不太對時的備註（通過的項目也會顯示）；都正常是 null。
+     * [cpuBad]：同樣的句子在 CPU 上有幾句不正常（沒比是 null）——CPU 上也一樣的話是模型本身的問題，和 NPU 無關。
+     */
+    private fun List<Line>.remark(cpuBad: Int?): String? {
+        val bad = withIndex().filter { it.value.problem != null }
+        if (bad.isEmpty()) return null
+        val (i, first) = bad.first()
+        val compare = when {
+            cpuBad == null -> ""
+            cpuBad >= bad.size -> "；CPU 上也一樣，是翻譯模型本身的問題"
+            cpuBad == 0 -> "；同樣的句子 CPU 上都正常"
+            else -> "；CPU 上也有 $cpuBad 句"
+        }
+        return "$size 句裡有 ${bad.size} 句譯文不太對（第 ${i + 1} 句${first.problem}）$compare"
+    }
+
+    /** 好幾句備註接成一句（沒有的跳過）。 */
+    private fun remarks(vararg notes: String?): String = notes.filterNotNull().joinToString("；")
 
     companion object {
         const val TAG = "NPU 檢測"

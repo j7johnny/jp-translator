@@ -360,7 +360,7 @@ private fun StartArea(state: NpuPageState, onStart: () -> Unit) {
             HelpText("約 3 分鐘，過程中手機會變熱，其他翻譯會暫停。")
         }
         state.willSkip.forEach { (item, why) ->
-            HelpText("「${item.title}」這一項會略過：$why。略過的話，${item.features}就不會用 NPU；下載之後可以再檢測一次。", Modifier.fillMaxWidth())
+            HelpText("「${item.title}」這一項會略過：$why。略過的話，這次量不到${item.features}開了 NPU 有沒有比較快（還是可以開）；下載之後可以再檢測一次。", Modifier.fillMaxWidth())
         }
     }
 }
@@ -413,13 +413,15 @@ private fun Result(state: NpuPageState, actions: NpuPageActions) {
     val report = state.report
     val items = report?.items.orEmpty()
     val reason = items.firstOrNull { it.status == NpuItemStatus.FAILED }?.note.orEmpty().trimEnd('。')
+    // 開了之後每一種用法比 CPU 快還是慢：直接寫出來，不用自己去看下面的長條
+    val effects = NpuJudge.effects(items).joinToString("") { "・$it\n" }
     val (tone, title, text) = when (state.check) {
-        NpuCheckState.PASSED -> Triple(Tone.SUCCESS, "這支手機可以用 NPU，而且比較快", "譯文都正常。要不要打開由你決定，上面的開關現在可以按了。")
-        NpuCheckState.SLOWER -> Triple(Tone.INFO, "可以用 NPU，但沒有比較快", "這支手機用 CPU 就夠快。譯文都正常，想開還是可以開，只是不會更快。")
+        NpuCheckState.PASSED -> Triple(Tone.SUCCESS, "這支手機可以用 NPU，而且比較快", effects + "建議打開，上面的開關現在可以按了。")
+        NpuCheckState.SLOWER -> Triple(Tone.INFO, "可以用 NPU，但沒有比較快", effects + "這支手機用 CPU 就夠快。想開還是可以開，只是不會更快。")
         NpuCheckState.PARTIAL -> Triple(
             Tone.WARNING,
-            "只有一部分通過：${NpuJudge.partialSummary(items)}",
-            "可以打開。打開之後，" + NpuJudge.usage(state.visionOk, state.speechOk),
+            "可以用 NPU，但有一種用法不行",
+            effects + "可以打開。打開之後，" + NpuJudge.usage(state.visionOk, state.speechOk),
         )
         NpuCheckState.UNSUPPORTED -> Triple(
             Tone.INFO,
@@ -452,7 +454,7 @@ private fun Result(state: NpuPageState, actions: NpuPageActions) {
     }
 }
 
-/** 一個項目：記號、名稱、狀態；沒過或略過時寫原因；兩邊都量到時畫兩條長條。 */
+/** 一個項目：記號、名稱、狀態；沒過或略過時寫原因，通過但有備註（例如有一句沒翻好）也寫；兩邊都量到時畫兩條長條。 */
 @Composable
 private fun ItemRow(result: NpuItemResult, compare: Boolean) {
     val scheme = MaterialTheme.colorScheme
@@ -497,16 +499,12 @@ private fun ItemRow(result: NpuItemResult, compare: Boolean) {
 private fun SpeedBars(npuMs: Long, cpuMs: Long, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val top = maxOf(npuMs, cpuMs).coerceAtLeast(1)
-    val npuFaster = npuMs <= cpuMs * NpuJudge.FASTER_RATIO
+    val npuFaster = NpuJudge.speed(npuMs, cpuMs) == NpuJudge.Speed.FASTER
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SpeedBar("NPU", npuMs, top, if (npuFaster) MaterialTheme.extended.success else scheme.primary)
         SpeedBar("CPU", cpuMs, top, scheme.outline)
         Text(
-            when {
-                npuFaster -> "NPU 快 ${String.format(Locale.US, "%.1f", cpuMs.toDouble() / npuMs.coerceAtLeast(1))} 倍"
-                cpuMs <= npuMs * NpuJudge.FASTER_RATIO -> "CPU 比較快"
-                else -> "差不多"
-            },
+            NpuJudge.speedWords(npuMs, cpuMs).orEmpty(),
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )

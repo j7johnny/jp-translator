@@ -213,7 +213,7 @@ class SettingsPagesTest {
         assertEquals("這支手機不支援", npuLine(s.copy(npuCheck = NpuCheckState.UNSUPPORTED), true))
         assertEquals("檢測沒有通過", npuLine(s.copy(npuCheck = NpuCheckState.FAILED), true))
         assertEquals("上次檢測中斷，可以再試一次", npuLine(s.copy(npuCheck = NpuCheckState.INTERRUPTED), true))
-        assertEquals("已通過檢測，未開啟", npuLine(s.copy(npuCheck = NpuCheckState.PASSED), true))
+        assertEquals("已通過檢測，開了會比較快", npuLine(s.copy(npuCheck = NpuCheckState.PASSED), true))
         assertEquals("已通過檢測，未開啟（沒有比較快）", npuLine(s.copy(npuCheck = NpuCheckState.SLOWER), true))
         assertEquals("一部分通過檢測，未開啟", npuLine(s.copy(npuCheck = NpuCheckState.PARTIAL, npuSpeechOk = false), true))
         assertEquals("已開啟", npuLine(s.copy(npuCheck = NpuCheckState.PASSED, npuEnabled = true), true))

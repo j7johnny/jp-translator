@@ -63,6 +63,8 @@ internal fun npuLine(s: Settings, maybeSupported: Boolean): String = when (s.npu
         s.npuEnabled && s.npuVisionOk && !s.npuSpeechOk -> "已開啟（相機、螢幕）"
         s.npuEnabled -> "已開啟"
         s.npuCheck == NpuCheckState.SLOWER -> "已通過檢測，未開啟（沒有比較快）"
+        // 檢測說開了會比較快、卻還沒開：在設定首頁就提醒
+        s.npuCheck == NpuCheckState.PASSED -> "已通過檢測，開了會比較快"
         s.npuCheck == NpuCheckState.PARTIAL -> "一部分通過檢測，未開啟"
         else -> "已通過檢測，未開啟"
     }
