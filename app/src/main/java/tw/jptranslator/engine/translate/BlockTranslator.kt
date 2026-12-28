@@ -31,6 +31,11 @@ class BlockTranslator(
     private val parallel: () -> Int = { 1 },
     private val onError: (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * 「記住翻過的句子」設成不紀錄時是 true：畫面上已經沒有的字，過了 [FORGET_MS] 就把譯文丟掉，再出現要重翻。
+     * （還在畫面上的不算紀錄，不會每一格都重翻；留一小段時間是因為文字辨識的結果會在兩種寫法之間跳動。）
+     */
+    private val forget: () -> Boolean = { false },
     private val translate: suspend (text: String, from: Lang) -> String,
 ) {
     /** 一輪翻譯：翻了 [count] 塊，第一塊花 [firstMs]，全部花 [totalMs]。 */
@@ -140,10 +145,35 @@ class BlockTranslator(
         return old.filter { (k, _) -> k in keep || drop-- <= 0 }
     }
 
+    /** 每一塊文字最後一次出現在畫面上的時間（[forget] 時用）。 */
+    private val lastWanted = ConcurrentHashMap<String, Long>()
+
     /** 目前畫面上想翻譯的文字（排在前面的先翻）。 */
     fun want(texts: List<String>) {
         wanted.update { it.copy(texts = texts) }
+        if (forget()) forgetGone(texts) else if (lastWanted.isNotEmpty()) lastWanted.clear()
         makeRoom()
+    }
+
+    /** 不紀錄：離開畫面超過 [FORGET_MS] 的譯文丟掉。 */
+    private fun forgetGone(texts: List<String>) {
+        val now = clock()
+        for (t in texts) lastWanted[t] = now
+        val gone = lastWanted.filter { (t, at) -> now - at > FORGET_MS && t !in inFlight }.keys
+        if (gone.isEmpty()) return
+        lastWanted.keys.removeAll(gone)
+        failed.removeAll(gone)
+        _translations.update { old -> if (gone.none { it in old }) old else old - gone }
+    }
+
+    /** 這一次使用結束（離開相機分頁）：譯文、想翻的文字全部清掉，正在翻的停掉。 */
+    fun forgetAll() {
+        generation++
+        failed.clear()
+        lastWanted.clear()
+        _translations.value = emptyMap()
+        synchronized(slotLock) { running.values.forEach { it.cancel() } }
+        wanted.update { Request(emptyList(), it.epoch + 1) }
     }
 
     /**
@@ -244,6 +274,9 @@ class BlockTranslator(
 
     companion object {
         const val MAX_ENTRIES = 400
+
+        /** 不紀錄時，字離開畫面多久就把譯文丟掉。 */
+        const val FORGET_MS = 2_000L
 
         /** 最多同時翻幾塊（和本機模型的上限一致）。 */
         const val MAX_PARALLEL = 8

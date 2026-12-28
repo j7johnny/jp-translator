@@ -139,6 +139,7 @@ object ModePlan {
      * 替 [useCase] 的 [slot] 選模型。
      * [all]：所有模型；[installed]：這個模型下載好了沒；[pinnedId]：使用者指定的模型（沒指定是 null）。
      * [accept]：額外的條件，例如翻譯方向（有的模型只會日翻中）、要不要能自動判斷語言。
+     * [preferId]：自動挑的時候排最前面的模型（現在選的組合要用的那一個，見 [Recommended.model]）。
      * 指定的模型不能用（沒下載、不符合條件）時照自動的方式挑。
      */
     fun choose(
@@ -148,11 +149,13 @@ object ModePlan {
         installed: (ModelSpec) -> Boolean,
         pinnedId: String? = null,
         accept: (ModelSpec) -> Boolean = { true },
+        preferId: String? = null,
     ): Choice {
         val candidates = all.filter { !it.retired && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) && accept(it) }
         candidates.firstOrNull { it.id == pinnedId && installed(it) }?.let { return Choice(it, pinned = true, better = null) }
         val order = preference(useCase, slot)
-        fun rank(spec: ModelSpec): Int = order.indexOf(spec.id).let { if (it >= 0) it else order.size + 1 }
+        fun rank(spec: ModelSpec): Int =
+            if (spec.id == preferId) -1 else order.indexOf(spec.id).let { if (it >= 0) it else order.size + 1 }
         // 偏好相同（都沒排進去）的照備用順位；自己匯入的模型排最後
         val sorted = candidates.sortedWith(compareBy({ rank(it) }, { ModelCatalog.fallbackRank(it.id) }))
         val spec = sorted.firstOrNull(installed)
@@ -167,7 +170,10 @@ object ModePlan {
 /** 依目前的設定與已下載的模型，替每種用法挑模型（[ModePlan.choose] 接上實際的資料）。 */
 class ModelChooser(private val models: ModelManager, private val settings: tw.jptranslator.core.SettingsStore) {
     fun choose(useCase: UseCase, slot: ModelSlot, accept: (ModelSpec) -> Boolean = { true }): ModePlan.Choice =
-        ModePlan.choose(useCase, slot, models.models.value, models::isInstalled, settings.current.pinned(useCase, slot), accept)
+        ModePlan.choose(
+            useCase, slot, models.models.value, models::isInstalled, settings.current.pinned(useCase, slot), accept,
+            preferId = Recommended.model(useCase, slot, settings.current.pack),
+        )
 
     /** [spec] 現在被哪些用法的哪一樣用到（自動挑到的或指定的）。 */
     fun usedBy(spec: ModelSpec): List<kotlin.Pair<UseCase, ModelSlot>> =

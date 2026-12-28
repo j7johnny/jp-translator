@@ -1,5 +1,6 @@
 package tw.jptranslator.models
 
+import tw.jptranslator.core.ModelPack
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.NpuPlan
 
@@ -29,7 +30,14 @@ enum class Hardware(val label: String) {
  *   中文、要自動判斷語言時用 SenseVoice；影片用 Whisper turbo。
  * - 即時字幕：最快的 PLaMo 0.8B。
  *
- * 一鍵下載全部約 3.8 GB（Hy-MT3 1.8B、PLaMo 0.8B、Haas v1.5、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
+ * 上面是「標準」組合，全部約 3.9 GB（Hy-MT3 1.8B、PLaMo 0.8B、Haas v1.5、SenseVoice、Whisper turbo、PP-OCRv6 漫畫版）。
+ *
+ * 2.0 起有三種組合（[ModelPack]），以記憶體 12 GB 的手機為基準：翻譯模型合計不超過記憶體的 35%（約 4 GB，見 LlmBudget），
+ * 所以最大只放到 2.8 GB 的 GalTransl v4 4B；更大的模型只在專業模式的模型庫。
+ * - 輕量（約 0.8 GB）：翻譯全部用最小最快的 PLaMo 0.8B；語音只下載一個中日文都會的 SenseVoice。
+ * - 標準（約 3.9 GB）：上面實測出來的組合。
+ * - 漫畫・動漫（約 5.7 GB）：螢幕、相機、影片轉字幕改用專門翻口語台詞的 GalTransl v4 4B（只會日翻中，
+ *   方向是中翻日時自動改用 Hy-MT3）；即時字幕維持最快的 PLaMo 0.8B；影片的中文語音用 SenseVoice（不下載 Whisper）。
  */
 object Recommended {
 
@@ -38,17 +46,33 @@ object Recommended {
     const val SENSE_VOICE = "sensevoice"
     const val HAAS = "haas-ja-v1.5"
     const val WHISPER = "whisper-large-v3-turbo"
+    const val GALTRANSL = "galtransl-v4-4b"
+
+    /**
+     * 現在選的組合（設定讀進來、改動時由 SettingsStore 寫進來）。下面幾個函式沒有另外給組合時照它。
+     * 放在這裡是因為問「建議哪個模型」的地方很多（準備卡、下載內容、挑模型），不想每一處都傳設定進來。
+     */
+    @Volatile
+    var pack: ModelPack = ModelPack.STANDARD
 
     /** [useCase] 的 [slot] 建議用哪個模型（這個用法沒有這一樣時是 null）。 */
-    fun model(useCase: UseCase, slot: ModelSlot): String? {
+    fun model(useCase: UseCase, slot: ModelSlot, pack: ModelPack = this.pack): String? {
         if (slot !in ModePlan.slots(useCase)) return null
         return when (slot) {
-            ModelSlot.LLM -> if (useCase == UseCase.LIVE_SUBTITLE) PLAMO_08 else HY_MT3
-            ModelSlot.ASR_JA -> HAAS
-            ModelSlot.ASR_ZH -> if (useCase == UseCase.VIDEO_SUBTITLE) WHISPER else SENSE_VOICE
+            ModelSlot.LLM -> when {
+                pack == ModelPack.LIGHT || useCase == UseCase.LIVE_SUBTITLE -> PLAMO_08
+                pack == ModelPack.MANGA && useCase != UseCase.CONVERSATION -> GALTRANSL
+                else -> HY_MT3
+            }
+            ModelSlot.ASR_JA -> if (pack == ModelPack.LIGHT) SENSE_VOICE else HAAS
+            ModelSlot.ASR_ZH -> if (useCase == UseCase.VIDEO_SUBTITLE && pack == ModelPack.STANDARD) WHISPER else SENSE_VOICE
             ModelSlot.OCR -> ModelCatalog.OCR_MANGA
         }
     }
+
+    /** [useCase] 的翻譯模型只會一個方向時（GalTransl 只會日翻中），另一個方向要用的模型；不需要時是 null。 */
+    fun otherWay(useCase: UseCase, pack: ModelPack = this.pack): String? =
+        if (model(useCase, ModelSlot.LLM, pack) == GALTRANSL) HY_MT3 else null
 
     /** [useCase] 的翻譯模型建議在哪裡算：都用 NPU，把 CPU 留給別的事（沒實測過的模型例外，見 AppGraph.llmDevice）。 */
     @Suppress("UNUSED_PARAMETER")
@@ -64,10 +88,11 @@ object Recommended {
     }
 
     /** [useCase] 建議的所有模型 id。 */
-    fun ids(useCase: UseCase): List<String> = ModePlan.slots(useCase).mapNotNull { model(useCase, it) }.distinct()
+    fun ids(useCase: UseCase, pack: ModelPack = this.pack): List<String> =
+        (ModePlan.slots(useCase).mapNotNull { model(useCase, it, pack) } + listOfNotNull(otherWay(useCase, pack))).distinct()
 
     /** 所有用法建議的模型 id（一鍵下載用）。 */
-    fun allIds(): List<String> = UseCase.entries.flatMap(::ids).distinct()
+    fun allIds(pack: ModelPack = this.pack): List<String> = UseCase.entries.flatMap { ids(it, pack) }.distinct()
 }
 
 /**

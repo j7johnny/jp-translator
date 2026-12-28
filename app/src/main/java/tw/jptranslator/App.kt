@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import tw.jptranslator.core.AppLog
 import tw.jptranslator.core.GlossaryStore
+import tw.jptranslator.core.Heat
 import tw.jptranslator.engine.selftest.SelfTest
 import tw.jptranslator.core.ThermalWatch
 import tw.jptranslator.core.CrashReporter
@@ -48,6 +50,7 @@ import tw.jptranslator.engine.llm.NpuBackends
 import tw.jptranslator.engine.llm.NpuPlan
 import tw.jptranslator.engine.llm.JniLlmBackend
 import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.engine.llm.RoutingLlmBackend
 import tw.jptranslator.engine.llm.LlamaNative
 import tw.jptranslator.engine.llm.LlmBudget
@@ -60,6 +63,7 @@ import tw.jptranslator.engine.ocr.OcrEngine
 import tw.jptranslator.engine.translate.Benchmark
 import tw.jptranslator.engine.translate.LlmChoice
 import tw.jptranslator.engine.translate.TranslationService
+import tw.jptranslator.engine.translate.TranslationMemory
 import tw.jptranslator.engine.translate.TranslationStore
 import tw.jptranslator.engine.tts.Speaker
 import tw.jptranslator.models.InstallState
@@ -131,6 +135,17 @@ class AppGraph(val app: Application) {
     )
 
     val settings = SettingsStore(app)
+
+    init {
+        // 紀錄檔：記憶體裡一直記；寫進檔案、記原文和譯文只在專業模式（見 AppLog）
+        AppLog.withText = { settings.current.proMode && settings.current.logText }
+        AppLog.open(File(app.filesDir, "log")) { settings.current.proMode }
+        AppLog.i(
+            "App",
+            "啟動・${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）・${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}・" +
+                "${android.os.Build.SOC_MODEL}・Android ${android.os.Build.VERSION.RELEASE}",
+        )
+    }
     val models = ModelManager(app, scope)
     val chooser = ModelChooser(models, settings)
     val openCC = OpenCC(app.assets)
@@ -210,6 +225,8 @@ class AppGraph(val app: Application) {
     /** NPU 正常時會在哪裡算（見 [llmDevice]）。 */
     private fun plannedDevice(useCase: UseCase, spec: ModelSpec, s: Settings): LlmDevice {
         if (!llmBackend.npuBundled || ModelFacts.npuUnsupported(spec) != null) return LlmDevice.CPU
+        // NPU 加速沒開（預設；要先通過「設定 → NPU 加速」的檢測），或檢測裡這種用法的那一項沒過：指定了 NPU 的也只用 CPU
+        if (!s.npuAllowed(useCase)) return LlmDevice.CPU
         s.pinnedDevice(useCase)?.let { return it }
         return when {
             Recommended.llmDevice(useCase) == LlmDevice.CPU || !ModelFacts.npuTested(spec) || avoidNpu(spec) -> LlmDevice.CPU
@@ -303,15 +320,61 @@ class AppGraph(val app: Application) {
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
     val thermal = ThermalWatch(app)
-    /** 實驗：翻過的句子存在手機裡。 */
-    val translationStore = TranslationStore(File(app.filesDir, "translations.jsonl"))
+
+    /** 現在的溫度狀態和可用記憶體（錯誤的詳細資訊、匯出診斷資料用）。 */
+    fun ambient(): String {
+        val heat = when (thermal.heat.value) {
+            Heat.NORMAL -> "溫度正常"
+            Heat.WARM -> "有點熱（放慢中）"
+            Heat.HOT -> "很熱（暫停降溫）"
+        }
+        val free = runCatching {
+            val info = ActivityManager.MemoryInfo()
+            app.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+            String.format(java.util.Locale.US, "可用記憶體 %.1f GB", info.availMem / 1073741824.0)
+        }.getOrDefault("")
+        return listOf(heat, free).filter { it.isNotBlank() }.joinToString("・")
+    }
+
+    init {
+        AppLog.ambient = ::ambient
+        // 溫度變化、模型載入都記進紀錄檔
+        scope.launch {
+            thermal.heat.collect { h ->
+                when (h) {
+                    Heat.NORMAL -> AppLog.i("溫度", "正常 → 全速")
+                    Heat.WARM -> AppLog.w("溫度", "有點熱 → 即時翻譯放慢")
+                    Heat.HOT -> AppLog.w("溫度", "很熱 → 即時翻譯暫停，等降溫")
+                }
+            }
+        }
+        scope.launch {
+            llm.status.collect { st ->
+                when (st) {
+                    is LlmStatus.Loading -> AppLog.i("模型", "${st.name} 載入中${if (st.background) "（背景）" else ""}${st.previous?.takeIf { it != st.name }?.let { "，原本是 $it" } ?: ""}")
+                    is LlmStatus.Ready -> AppLog.i("模型", "${st.name} 載入完成 ${String.format(java.util.Locale.US, "%.1f", st.loadMs / 1000.0)}s・${st.info}")
+                    is LlmStatus.Error -> AppLog.e("模型", "${st.name ?: "翻譯模型"} 出錯：${st.message}", user = st.message)
+                    LlmStatus.Idle -> {}
+                }
+            }
+        }
+        scope.launch {
+            llmBackend.npuError.filterNotNull().collect { AppLog.w("模型", "NPU 載入失敗 → 改用 CPU：$it") }
+        }
+    }
+    /** 記住翻過的句子（相機、螢幕、即時字幕；設定見 MemoryMode）。跨次保留的存在 App 自己的資料夾。 */
+    val memory = TranslationMemory(
+        TranslationStore(File(app.filesDir, "translations.jsonl"), version = BuildConfig.VERSION_CODE),
+        mode = { settings.current.memoryMode },
+    )
     val translator = TranslationService(
         app, settings, models, chooser, llm, cloud, openCC, { glossary.activeTerms() },
         deviceFor = { u, spec, file, choice ->
             // 照建議（自動）用 NPU、但這個模型在 NPU 上失敗過：這次開 App 都改用 CPU
             llmDevice(u, spec, if (choice != null) settings.current.withDevice(u, choice.device) else settings.current).let { if (it == LlmDevice.AUTO && llmBackend.npuFailed(file.path)) LlmDevice.CPU else it }
         },
-        store = translationStore,
+        memory = memory,
+        npuTrouble = { spec -> llmBackend.npuError.value?.takeIf { llmBackend.npuFailed(models.primaryFile(spec).path) } },
         busyWithVideo = VideoSubtitleBus::busyMessage,
     )
     private val systemAsr = SystemAsr(app)
@@ -354,7 +417,7 @@ class AppGraph(val app: Application) {
                 a, File(app.filesDir, "ocr-npu"),
                 // 翻譯那邊 NPU 沒有回應過的話，文字辨識也不要用；SenseVoice 在 NPU 上時也讓開
                 // 處理影片時也不要準備：翻譯的大模型在 NPU 上
-                enabled = { settings.current.ocrNpu && !llmBackend.npuHung && asr.accelUsed != AsrAccel.NPU && !VideoSubtitleBus.running.value },
+                enabled = { settings.current.npuEnabled && settings.current.ocrNpu && !llmBackend.npuHung && asr.accelUsed != AsrAccel.NPU && !VideoSubtitleBus.running.value },
                 npuBusy = { llmBackend.npuBusy },
                 gate = npuGate,
                 logTo = { Log.i("NpuOcr", it) },

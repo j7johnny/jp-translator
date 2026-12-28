@@ -1,6 +1,8 @@
 package tw.jptranslator.service
 
 import android.app.Notification
+import tw.jptranslator.core.MemoryMode
+import tw.jptranslator.core.AppLog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -272,6 +274,7 @@ class ScreenTranslateService : LifecycleService() {
                 ScreenTranslateBus._status.value = msg
                 showLiveError(msg)
             },
+            forget = { g.settings.current.memoryMode == MemoryMode.OFF },
         ) { text, from ->
             g.translator.translate(text, from, from.other, purpose = Purpose.SCREEN, useCase = UseCase.SCREEN).text
         }
@@ -298,6 +301,10 @@ class ScreenTranslateService : LifecycleService() {
         bubble = b
 
         ScreenTranslateBus._running.value = true
+        // 「記住翻過的句子」：螢幕翻譯的這一次使用從按開始到按停止
+        g.memory.begin(UseCase.SCREEN)
+        sessionOpen = true
+        AppLog.i("螢幕", "開始・${g.settings.current.screenMode.label}・${ScreenTranslateBus.source.value.label} → ${ScreenTranslateBus.source.value.other.label}・紀錄：${g.settings.current.memoryMode.label}")
         g.prepare(UseCase.SCREEN)
         lifecycleScope.launch { progress.collect { bubble?.setProgress(it) } }
         showBubbleHint()
@@ -1119,6 +1126,9 @@ class ScreenTranslateService : LifecycleService() {
 
     // ── 服務的生命週期 ───────────────────────────────────────────
 
+    /** 已經叫過 memory.begin（還沒 end）。 */
+    private var sessionOpen = false
+
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         liveJob?.cancel()
@@ -1138,6 +1148,12 @@ class ScreenTranslateService : LifecycleService() {
         runCatching { projection?.stop() }
         projection = null
         ScreenTranslateBus._running.value = false
+        if (sessionOpen) {
+            sessionOpen = false
+            val c = App.graph.memory.counts(UseCase.SCREEN)
+            App.graph.memory.end(UseCase.SCREEN)
+            AppLog.i("螢幕", "停止${if (stoppedBySystem) "（被系統結束）" else ""}・${c.label()}")
+        }
         // 正常執行過才清掉說明文字；啟動失敗、被系統停掉的原因要留在畫面上給使用者看
         if (translator != null && !stoppedBySystem) ScreenTranslateBus._status.value = ""
         super.onDestroy()

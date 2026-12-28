@@ -1,6 +1,8 @@
 package tw.jptranslator.ui.camera
 
 import android.app.Application
+import tw.jptranslator.core.MemoryMode
+import tw.jptranslator.core.AppLog
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -74,6 +76,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         source = _ui.value.source,
         parallel = { g.translator.blockParallel(UseCase.CAMERA, ScreenTranslateBus.source.value) },
         onError = { msg -> _ui.update { it.copy(message = msg) } },
+        forget = { g.settings.current.memoryMode == MemoryMode.OFF },
     ) { text, from ->
         g.translator.translate(text, from, from.other, purpose = Purpose.SIGN, useCase = UseCase.CAMERA, useCache = true).text
     }
@@ -116,6 +119,40 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun consumeMessage() = _ui.update { it.copy(message = null) }
+
+    /** 相機的「這一次使用」正在進行（見 [enter]、[leave]）。 */
+    private var inSession = false
+
+    /** 進入相機分頁：「記住翻過的句子」的這一次使用從這裡開始。 */
+    fun enter() {
+        if (inSession) return
+        inSession = true
+        g.memory.begin(UseCase.CAMERA)
+        AppLog.i("相機", "進入・${_ui.value.source.label} → ${_ui.value.source.other.label}・紀錄：${g.settings.current.memoryMode.label}")
+    }
+
+    /**
+     * 離開相機分頁（切到別的分頁、App 退到背景）：這一次使用結束，記憶體裡的紀錄清空。
+     * 從相簿選照片、系統的權限視窗不算離開（由畫面判斷，不會叫到這裡）。
+     */
+    fun leave() {
+        if (!inSession) return
+        inSession = false
+        val c = g.memory.counts(UseCase.CAMERA)
+        g.memory.end(UseCase.CAMERA)
+        // 跨次保留時畫面上的譯文留著也沒關係（本來就會從紀錄拿）；其餘兩種要清掉，回來才會重翻
+        if (g.settings.current.memoryMode != MemoryMode.KEEP && _ui.value.frozen == null) {
+            blocks.forgetAll()
+            tracker.reset()
+            _ui.update { it.copy(translations = emptyMap(), liveItems = emptyList()) }
+        }
+        AppLog.i("相機", "離開・${c.label()}")
+    }
+
+    override fun onCleared() {
+        leave()
+        super.onCleared()
+    }
 
     fun setSource(lang: Lang) {
         if (lang == _ui.value.source) return

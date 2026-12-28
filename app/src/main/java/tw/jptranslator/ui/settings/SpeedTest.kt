@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.App
 import tw.jptranslator.core.Settings
+import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.experiment.BusyLoad
 import tw.jptranslator.engine.translate.BenchState
 import tw.jptranslator.engine.translate.Benchmark
@@ -191,7 +192,7 @@ private fun SpeedSummary(bench: BenchState, settings: Settings) {
     }
 }
 
-private fun where(s: Settings, u: UseCase) = (s.pinnedDevice(u) ?: Recommended.llmDevice(u)).label
+private fun where(s: Settings, u: UseCase) = if (!s.npuAllowed(u)) LlmDevice.CPU.label else (s.pinnedDevice(u) ?: Recommended.llmDevice(u)).label
 
 /** 翻整頁：CPU（同時翻好幾句）和 NPU（一句一句翻）的比較。 */
 @Composable

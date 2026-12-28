@@ -105,7 +105,8 @@ internal fun ExperimentSection() {
             { v -> g.settings.update { it.copy(perfHint = v) } },
             body = "告訴系統正在趕工，不要太早降速。只影響 CPU 上的翻譯。",
         )
-        g.ocr.npu?.let { npu ->
+        // NPU 加速沒開時不列：文字辨識放 NPU 要先通過「設定 → NPU 加速」的檢測
+        g.ocr.npu?.takeIf { s.npuEnabled }?.let { npu ->
             val st by npu.status.collectAsState()
             // 關掉：把 NPU 上的模型放掉；打開、再試一次：下次辨識時重新準備
             fun reset() {
@@ -113,7 +114,7 @@ internal fun ExperimentSection() {
                 scope.launch { g.ocr.release() }
             }
             SwitchItem(
-                "文字辨識用 NPU（相機、螢幕）",
+                "文字辨識也用 NPU（相機、螢幕）",
                 s.ocrNpu,
                 { v ->
                     g.settings.update { it.copy(ocrNpu = v) }
@@ -145,23 +146,6 @@ internal fun ExperimentSection() {
             )
         }
 
-        var stored by remember { mutableIntStateOf(-1) }
-        LaunchedEffect(s.rememberTranslations) {
-            if (s.rememberTranslations) stored = withContext(Dispatchers.IO) { runCatching { g.translationStore.size() }.getOrDefault(-1) }
-        }
-        SwitchItem(
-            "記住翻過的句子（相機、螢幕）",
-            s.rememberTranslations,
-            { v ->
-                g.settings.update { it.copy(rememberTranslations = v) }
-                if (!v) {
-                    scope.launch(Dispatchers.IO) { runCatching { g.translationStore.clear() } }
-                    messenger.show("記住的句子已經全部刪除")
-                }
-            },
-            body = "存在這支手機裡，下次看到同樣的字直接用，不用再翻。裡面會有畫面上出現過的文字，可能包含私人內容；關掉就全部刪除。",
-        )
-        if (s.rememberTranslations && stored >= 0) ItemNote("存了 $stored 句，這次開 App 直接用了 ${g.translationStore.hits} 次")
     }
 
     SettingsGroup("在這支手機上實測", footer = "測的時候其他翻譯會排在後面等；每一項各自獨立，失敗會寫出原因。") {

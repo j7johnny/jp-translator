@@ -1,6 +1,7 @@
 package tw.jptranslator.service
 
 import android.app.Notification
+import tw.jptranslator.core.AppLog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -143,6 +144,10 @@ class SubtitleService : LifecycleService() {
 
         SubtitleBus._running.value = true
         SubtitleBus._status.value = "正在聽${source.label}…"
+        // 「記住翻過的句子」：字幕的這一次使用從按開始到按停止
+        App.graph.memory.begin(UseCase.LIVE_SUBTITLE)
+        sessionOpen = true
+        AppLog.i("字幕", "開始・${source.label}・${lang?.label ?: "自動判斷"}・紀錄：${App.graph.settings.current.memoryMode.label}")
         pipelineJob = lifecycleScope.launch { runPipeline(audio, lang) }
         return START_NOT_STICKY
     }
@@ -266,6 +271,9 @@ class SubtitleService : LifecycleService() {
         overlay?.layoutForScreen()
     }
 
+    /** 已經叫過 memory.begin（還沒 end）。 */
+    private var sessionOpen = false
+
     override fun onDestroy() {
         pipelineJob?.cancel()
         overlay?.remove()
@@ -274,6 +282,12 @@ class SubtitleService : LifecycleService() {
         projection = null
         SubtitleBus._running.value = false
         SubtitleBus._partial.value = ""
+        if (sessionOpen) {
+            sessionOpen = false
+            val c = App.graph.memory.counts(UseCase.LIVE_SUBTITLE)
+            App.graph.memory.end(UseCase.LIVE_SUBTITLE)
+            AppLog.i("字幕", "停止・${c.label()}")
+        }
         // 正常聆聽中停止的就清掉說明；停止的原因（例如沒有授權、模型載入失敗）要留在畫面上給使用者看
         if (SubtitleBus._status.value.startsWith("正在聽")) SubtitleBus._status.value = ""
         super.onDestroy()

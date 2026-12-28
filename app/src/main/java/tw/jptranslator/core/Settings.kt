@@ -10,6 +10,7 @@ import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelCatalog
 import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.UseCase
 import java.util.UUID
 
@@ -61,6 +62,45 @@ enum class BubbleTuck(val label: String) {
     MORE("吃進多一點"),
 }
 
+/**
+ * 組合：一次決定所有功能用哪一組模型，不用認識模型名稱。以記憶體 12 GB 的手機為基準，
+ * 每一種實際對應哪些模型在 [tw.jptranslator.models.Recommended.model]。
+ */
+enum class ModelPack(val label: String, val blurb: String, val fit: String) {
+    LIGHT("輕量", "最快、最省空間；長句翻得比較直", "空間不多、想要最快"),
+    STANDARD("標準", "速度和品質最均衡，日文中文雙向", "一般使用"),
+    MANGA("漫畫・動漫", "日文翻中文專用：漫畫、遊戲、動畫的口語台詞翻得最自然；比較慢", "看漫畫、玩遊戲、追動畫"),
+}
+
+/** 「翻譯」頁的方向。 */
+enum class TextDirection(val label: String) {
+    AUTO("自動判斷"),
+    JA_ZH("日文 → 中文"),
+    ZH_JA("中文 → 日文"),
+}
+
+/** 相機、螢幕、即時字幕翻過的句子要不要記、記多久（見 tw.jptranslator.engine.translate.TranslationMemory）。 */
+enum class MemoryMode(val label: String, val blurb: String) {
+    OFF("不紀錄", "每次都重新翻譯。字離開畫面就忘記"),
+    SESSION("只在這一次使用", "同樣的字不用再翻；停止或離開就清空"),
+    KEEP("跨次保留", "存在這支手機裡，下次看到同樣的字直接用"),
+}
+
+/** NPU 檢測的結果（「設定 → NPU 加速」）。 */
+enum class NpuCheckState(val label: String) {
+    NONE("還沒檢測"),
+    PASSED("可以用，而且比較快"),
+    SLOWER("可以用，但沒有比較快"),
+    PARTIAL("只有一部分通過"),
+    UNSUPPORTED("這支手機不支援"),
+    FAILED("檢測沒有通過"),
+    INTERRUPTED("檢測中 App 被關掉"),
+    ;
+
+    /** 通過到可以打開開關的程度。 */
+    val usable: Boolean get() = this == PASSED || this == SLOWER || this == PARTIAL
+}
+
 /** 介面的深淺色。 */
 enum class ThemeMode(val label: String) {
     SYSTEM("跟隨系統"),
@@ -99,14 +139,14 @@ data class Settings(
     /** 對話、字幕：停頓一下就先開始辨識和翻譯，真的說完時直接用；接著說就丟掉。 */
     val earlyTranslate: Boolean = true,
 
-    /** 文字辨識（PP-OCRv6 漫畫版）放到 NPU 上算（見 NpuOcr）。 */
-    val ocrNpu: Boolean = true,
+    /** 文字辨識（PP-OCRv6 漫畫版）也放到 NPU 上算（見 NpuOcr）；[npuEnabled] 開著才有用。專業模式的選項，預設關。 */
+    val ocrNpu: Boolean = false,
     /** CPU 翻譯時告訴系統「正在趕工」（Android 的效能提示），不要太早降頻。 */
     val perfHint: Boolean = true,
     /** 等 NPU 回覆時空轉：可能快一點，但每次翻譯都多佔滿一顆核心。 */
     val npuBusyWait: Boolean = false,
-    /** 實驗：相機、螢幕翻過的句子存在手機裡，下次直接用（見 TranslationStore）。 */
-    val rememberTranslations: Boolean = false,
+    /** 相機、螢幕、即時字幕翻過的句子要不要記。 */
+    val memoryMode: MemoryMode = MemoryMode.SESSION,
     /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
     val forceTaiwanChinese: Boolean = true,
 
@@ -161,8 +201,43 @@ data class Settings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** 介面的顏色跟隨系統（Material You，從桌布取色）；關掉用 App 自己的配色。 */
     val dynamicColor: Boolean = false,
+    /**
+     * 專業模式：顯示模型名稱、引擎晶片、每個功能各自指定模型，以及找問題用的資訊。只決定看不看得到，不改變行為
+     * （關掉之後，之前指定過的模型照樣生效）。預設關：一般使用只要選組合（[pack]）。
+     */
+    val proMode: Boolean = false,
+    /** 專業模式時在各頁顯示除錯資訊（模型、運算位置、每一步的時間）。 */
+    val debugOverlay: Boolean = true,
+    /** 紀錄檔連原文和譯文一起記（預設只記長度）。 */
+    val logText: Boolean = false,
+    /** 螢幕翻譯：在別的 App 上面也顯示除錯資訊那一行。 */
+    val screenDebugLine: Boolean = false,
+    /** 即時字幕：浮動字幕上也顯示除錯資訊那一行。 */
+    val subtitleDebugLine: Boolean = false,
+    /** 組合：沒有另外指定模型的功能照這個挑。 */
+    val pack: ModelPack = ModelPack.STANDARD,
+    /**
+     * NPU 加速的總開關。預設關：所有翻譯、文字辨識都在 CPU 上算，每支手機都能用。
+     * 要先在「設定 → NPU 加速」做過檢測（[npuCheck] 通過）才開得起來。
+     */
+    val npuEnabled: Boolean = false,
+    val npuCheck: NpuCheckState = NpuCheckState.NONE,
+    /** 檢測裡「看圖」那一項沒過：相機、螢幕不用 NPU。 */
+    val npuVisionOk: Boolean = true,
+    /** 檢測裡「聽聲音」那一項沒過：翻譯頁、字幕、影片不用 NPU。 */
+    val npuSpeechOk: Boolean = true,
+    /** 上次檢測的結果（給畫面用的 JSON，見 tw.jptranslator.engine.npu.NpuCheckReport；沒做過是空的）。 */
+    val npuCheckReport: String = "",
+    /** 「到設定檢測 NPU」的提醒已經關掉。 */
+    val npuNudgeOff: Boolean = false,
+    /** 用本機模型翻了幾次（只數到夠顯示 NPU 的提醒為止）。 */
+    val localTranslations: Int = 0,
+    /** 「翻譯」頁的方向。 */
+    val textDirection: TextDirection = TextDirection.AUTO,
+    /** 「語音輸入還是 Beta」的說明已經看過。 */
+    val speechBetaSeen: Boolean = false,
     /** 上次停留的分頁，下次打開 App 直接回到這裡 */
-    val lastTab: String = "text",
+    val lastTab: String = "translate",
     /** 第一次使用的導引走完了（或跳過了）。 */
     val onboardingDone: Boolean = false,
     /** 從 1.x 升級上來的人看過「2.0 有什麼不一樣」了。 */
@@ -170,6 +245,15 @@ data class Settings(
     /** 哪些功能的「下載建議的模型」提示被關掉了（[UseCase] 的名稱）。 */
     val setupHintsOff: Set<String> = emptySet(),
 ) {
+    /** 現在要不要顯示找問題用的資訊（簡易模式一律不顯示）。 */
+    val showDebug: Boolean get() = proMode && debugOverlay
+
+    /** [useCase] 的翻譯可不可以放 NPU（總開關開著，而且檢測裡對應的那一項沒有失敗）。 */
+    fun npuAllowed(useCase: UseCase): Boolean = npuEnabled && npuCheck.usable && when (useCase) {
+        UseCase.CAMERA, UseCase.SCREEN -> npuVisionOk
+        UseCase.CONVERSATION, UseCase.LIVE_SUBTITLE, UseCase.VIDEO_SUBTITLE -> npuSpeechOk
+    }
+
     /** [useCase] 的 [slot] 指定的模型 id；null 是自動。 */
     fun pinned(useCase: UseCase, slot: ModelSlot): String? = modeModels[ModePlan.key(useCase, slot)]
 
@@ -224,7 +308,7 @@ class SettingsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    private val _state = MutableStateFlow(load())
+    private val _state = MutableStateFlow(load().also { Recommended.pack = it.pack })
     val state: StateFlow<Settings> = _state.asStateFlow()
     val current: Settings get() = _state.value
 
@@ -240,8 +324,10 @@ class SettingsStore(context: Context) {
         prefs.edit().commit()
     }
 
+    @Synchronized
     fun update(transform: (Settings) -> Settings) {
         val next = transform(_state.value)
+        Recommended.pack = next.pack
         _state.value = next
         save(next)
     }
@@ -302,16 +388,33 @@ class SettingsStore(context: Context) {
             bubbleHints = prefs.getBoolean("bubbleHints", d.bubbleHints),
             heatReminder = prefs.getBoolean("heatReminder", d.heatReminder),
             earlyTranslate = prefs.getBoolean("earlyTranslate", d.earlyTranslate),
-            ocrNpu = prefs.getBoolean("ocrNpu", d.ocrNpu),
+            ocrNpu = prefs.getBoolean("ocrOnNpu", d.ocrNpu),
             perfHint = prefs.getBoolean("perfHint", d.perfHint),
             npuBusyWait = prefs.getBoolean("npuBusyWait", d.npuBusyWait),
-            rememberTranslations = prefs.getBoolean("rememberTranslations", d.rememberTranslations),
+            // 1.x 的實驗功能「記住翻過的句子」開著的人：改成跨次保留
+            memoryMode = prefs.getString("memoryMode", null)?.let { v -> MemoryMode.entries.firstOrNull { it.name == v } }
+                ?: if (prefs.getBoolean("rememberTranslations", false)) MemoryMode.KEEP else d.memoryMode,
             bubblePull = prefs.getString("bubblePull", null)
                 ?.let { runCatching { BubblePull.valueOf(it) }.getOrNull() } ?: d.bubblePull,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
+            proMode = prefs.getBoolean("proMode", d.proMode),
+            debugOverlay = prefs.getBoolean("debugOverlay", d.debugOverlay),
+            logText = prefs.getBoolean("logText", d.logText),
+            screenDebugLine = prefs.getBoolean("screenDebugLine", d.screenDebugLine),
+            subtitleDebugLine = prefs.getBoolean("subtitleDebugLine", d.subtitleDebugLine),
+            pack = prefs.getString("pack", null)?.let { v -> ModelPack.entries.firstOrNull { it.name == v } } ?: d.pack,
+            npuEnabled = prefs.getBoolean("npuEnabled", d.npuEnabled),
+            npuCheck = prefs.getString("npuCheck", null)?.let { v -> NpuCheckState.entries.firstOrNull { it.name == v } } ?: d.npuCheck,
+            npuVisionOk = prefs.getBoolean("npuVisionOk", d.npuVisionOk),
+            npuSpeechOk = prefs.getBoolean("npuSpeechOk", d.npuSpeechOk),
+            npuCheckReport = prefs.getString("npuCheckReport", d.npuCheckReport)!!,
+            npuNudgeOff = prefs.getBoolean("npuNudgeOff", d.npuNudgeOff),
+            localTranslations = prefs.getInt("localTranslations", d.localTranslations),
+            textDirection = prefs.getString("textDirection", null)?.let { v -> TextDirection.entries.firstOrNull { it.name == v } } ?: d.textDirection,
+            speechBetaSeen = prefs.getBoolean("speechBetaSeen", d.speechBetaSeen),
             lastTab = prefs.getString("lastTab", d.lastTab)!!,
             // 從 1.x 升級上來的（已經存過設定）：不用走第一次使用的導引，改成看一次「2.0 有什麼不一樣」
             onboardingDone = prefs.getBoolean("onboardingDone", upgraded),
@@ -398,15 +501,32 @@ class SettingsStore(context: Context) {
             .putBoolean("bubbleHints", s.bubbleHints)
             .putBoolean("heatReminder", s.heatReminder)
             .putBoolean("earlyTranslate", s.earlyTranslate)
-            .putBoolean("ocrNpu", s.ocrNpu)
+            .putBoolean("ocrOnNpu", s.ocrNpu)
+            .remove("ocrNpu")
             .putBoolean("perfHint", s.perfHint)
             .putBoolean("npuBusyWait", s.npuBusyWait)
-            .putBoolean("rememberTranslations", s.rememberTranslations)
+            .putString("memoryMode", s.memoryMode.name)
+            .remove("rememberTranslations")
             .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
             .remove("style")
             .putBoolean("dynamicColor", s.dynamicColor)
+            .putBoolean("proMode", s.proMode)
+            .putBoolean("debugOverlay", s.debugOverlay)
+            .putBoolean("logText", s.logText)
+            .putBoolean("screenDebugLine", s.screenDebugLine)
+            .putBoolean("subtitleDebugLine", s.subtitleDebugLine)
+            .putString("pack", s.pack.name)
+            .putBoolean("npuEnabled", s.npuEnabled)
+            .putString("npuCheck", s.npuCheck.name)
+            .putBoolean("npuVisionOk", s.npuVisionOk)
+            .putBoolean("npuSpeechOk", s.npuSpeechOk)
+            .putString("npuCheckReport", s.npuCheckReport)
+            .putBoolean("npuNudgeOff", s.npuNudgeOff)
+            .putInt("localTranslations", s.localTranslations)
+            .putString("textDirection", s.textDirection.name)
+            .putBoolean("speechBetaSeen", s.speechBetaSeen)
             .putString("lastTab", s.lastTab)
             .putBoolean("onboardingDone", s.onboardingDone)
             .putBoolean("whatsNewSeen", s.whatsNewSeen)
