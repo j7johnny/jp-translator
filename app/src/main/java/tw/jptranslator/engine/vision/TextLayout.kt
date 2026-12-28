@@ -29,6 +29,8 @@ data class LooseLine(
     val dirY: Float = 0f,
     /** 給呼叫端認回原本是哪一行用，會原樣帶到整理後的 [TextLine.id]。 */
     val id: Int = -1,
+    /** 辨識的時候已經分好是第幾塊（ML Kit 會）：同一塊的幾行一定在一起；沒有分是 -1。 */
+    val block: Int = -1,
 ) {
     /** 沿著走向的長度（橫排才有意義）。 */
     val length: Float
@@ -123,7 +125,8 @@ object TextLayout {
         }
         for (i in kept.indices) {
             for (j in i + 1 until kept.size) {
-                if (sameParagraph(kept[i], kept[j]) || isTailOf(kept[i], kept[j]) || isTailOf(kept[j], kept[i])) union(i, j)
+                val together = kept[i].block >= 0 && kept[i].block == kept[j].block
+                if (together || sameParagraph(kept[i], kept[j]) || isTailOf(kept[i], kept[j]) || isTailOf(kept[j], kept[i])) union(i, j)
             }
         }
         val groups = kept.indices.filter { find(it) == it }.map { root ->
@@ -154,6 +157,9 @@ object TextLayout {
      * 菜單、告示常常是一行一項（「醤油らーめん／味噌らーめん」「850円／950円」「1番線…／2番線…」），
      * 排得一樣整齊，但每一行是分開的東西，合在一起反而翻不好。所以另外要求「看起來是折行」：
      * 上面那行夠長（短短幾個字的是清單裡的一項）、沒有在句號驚嘆號結束、下面那行不是從編號或記號開始。
+     *
+     * 網頁、文章的內文行距常常很大（行高是字的 1.7 倍以上）。靠左對齊、上面那行又排滿了的，是同一段折行：
+     * 這種的行距放寬到 [MAX_PITCH_FULL]，下面那行從數字、括號開始也算（剛好折在那裡）。
      */
     internal fun sameParagraph(a: LooseLine, b: LooseLine): Boolean {
         if (a.vertical || b.vertical) return false
@@ -166,10 +172,10 @@ object TextLayout {
         val dy = (b.box.top + b.box.bottom - a.box.top - a.box.bottom) / 2f
         val across = -dx * uy + dy * ux
         // 兩行的距離（行距）：太近是左右並排的兩塊字，太遠是不同段
-        if (kotlin.math.abs(across) < small * 0.5f || kotlin.math.abs(across) > small * 1.6f) return false
+        if (kotlin.math.abs(across) < small * 0.5f || kotlin.math.abs(across) > small * MAX_PITCH_FULL) return false
+        val far = kotlin.math.abs(across) > small * MAX_PITCH
         val along = dx * ux + dy * uy
         val (up, down) = if (across > 0) a to b else b to a
-        if (!looksWrapped(up.text, down.text)) return false
         val upLen = up.length
         val downLen = down.length
         // 以上面那行的中心為原點，沿走向的位置
@@ -178,28 +184,49 @@ object TextLayout {
         val downLeft = shift - downLen / 2
         val leftAligned = kotlin.math.abs(upLeft - downLeft) <= small
         val centered = kotlin.math.abs(shift) <= small
+        // 上面那行排滿了（靠左對齊，而且不比下面短）：內文折行
+        val full = leftAligned && upLen >= downLen * FULL_LINE
+        if (far && !full) return false
+        if (!looksWrapped(up.text, down.text, full)) return false
         if (leftAligned || centered) return true
         val overlap = min(upLen / 2, shift + downLen / 2) - max(upLeft, downLeft)
         return overlap * 2 >= min(upLen, downLen) && downLen <= upLen * 1.5f
     }
 
-    /** [upper] 和下一行 [lower] 看起來是一句話折成兩行（不是清單裡的兩項）。 */
-    internal fun looksWrapped(upper: String, lower: String): Boolean {
+    /**
+     * [upper] 和下一行 [lower] 看起來是一句話折成兩行（不是清單裡的兩項）。
+     * [full]：上面那行靠左對齊而且排滿了（見 [sameParagraph]）。
+     */
+    internal fun looksWrapped(upper: String, lower: String, full: Boolean = false): Boolean {
         val up = upper.trim()
         val low = lower.trim()
         if (up.isEmpty() || low.isEmpty()) return false
         // 短短幾個字的一行是清單裡的一項（菜名、價錢、按鈕）
         if (up.length < MIN_WRAPPED_CHARS) return false
-        // 上面已經是完整的一句
-        if (up.last() in SENTENCE_END) return false
-        // 下面從編號、記號開始：新的一項
-        if (low.first() in LIST_MARK || low.first().isDigit()) return false
+        // 上面已經是完整的一句。例外：引號後面接助詞，句子還沒完（「…マラソン」／の中止について）
+        if (up.last() in SENTENCE_END && !(up.last() in QUOTE_END && low.first() in PARTICLES)) return false
+        // 下面從編號、記號開始：新的一項。例外：上面那行排滿了、自己又不是從編號記號開始的，是剛好折在那裡
+        if (startsItem(low) && !(full && up.length >= FULL_LINE_CHARS && !startsItem(up))) return false
         // 上面比下面短很多：不是折行（折行時上面那行會排滿）
         return up.length * 10 >= low.length * 8
     }
 
+    private fun startsItem(line: String): Boolean = line.first() in LIST_MARK || line.first().isDigit()
+
     private const val MIN_WRAPPED_CHARS = 8
     private const val SENTENCE_END = "。．！？!?」』"
+    private const val QUOTE_END = "」』"
+
+    /** 日文的句子不會從這些助詞開始：一行從這裡開始的，是接著上一行的。 */
+    private const val PARTICLES = "のをにがはでとへも"
+
+    /** 一般的行距最多是字的幾倍；內文折行（上面那行排滿）放寬到 [MAX_PITCH_FULL]。 */
+    private const val MAX_PITCH = 1.6f
+    private const val MAX_PITCH_FULL = 2.2f
+
+    /** 上面那行至少有下面那行的這麼長，才算排滿；排滿的一行至少有幾個字。 */
+    private const val FULL_LINE = 0.92f
+    private const val FULL_LINE_CHARS = 12
     private const val LIST_MARK = "※・●○■□◆◇★☆▶►-−—•＊*（(「【"
 
     /** [tail] 是不是接在直排的 [column] 正下方的單獨一個字（句尾的「！」「？」常被框成另一塊）。 */

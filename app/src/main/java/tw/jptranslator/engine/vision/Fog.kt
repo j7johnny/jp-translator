@@ -10,7 +10,7 @@ import kotlin.math.max
  * [box] 是它蓋住的範圍（畫面座標；最右、最下的一格可能超出去一點），[colors] 一列一列排、每列 [cols] 格，都是不透明的 ARGB。
  *
  * 霧要濃到底下的原文和花紋看不出來（設計規格 §9）：模糊的範圍是一開始的兩倍（[RADIUS]），
- * 模糊完再往那一塊的底色靠四成（[TOWARD_BASE]）。相機和螢幕翻譯共用，要調只調這裡。
+ * 模糊完再往那一塊的底色靠四成（[TOWARD_BASE]；可以在設定裡調，見 [OverlayStyle]）。相機和螢幕翻譯共用，要調只調這裡。
  */
 class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
     val rows: Int get() = colors.size / cols
@@ -47,9 +47,10 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
 
         /**
          * [px] 是畫面上 [box] 這一塊的像素（一列一列排；全透明的當作不知道），[ink] 是取好的底色、字色和字的大小。
-         * 背景是純色時回傳 null：直接用底色蓋就好。
+         * 背景是純色時回傳 null：直接用底色蓋就好。[toward]：模糊完往底色靠多少（0～1；1 就是純色）。
          */
-        fun make(px: IntArray, box: Box, ink: TextInk): Fog? {
+        fun make(px: IntArray, box: Box, ink: TextInk, toward: Float = TOWARD_BASE): Fog? {
+            if (toward >= 1f) return null
             val w = box.width
             if (box.isEmpty || px.size < w * box.height) return null
             val cell = (ink.size / 4).coerceIn(4, 16)
@@ -80,7 +81,7 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
             val colors = IntArray(cols * rows) { i ->
                 val n = acc[3][i]
                 // 附近全是筆畫：不知道背景是什麼，用底色
-                val c = if (n < 0.02f) ink.background else mix(rgb(acc[0][i] / n, acc[1][i] / n, acc[2][i] / n), ink.background, TOWARD_BASE)
+                val c = if (n < 0.02f) ink.background else mix(rgb(acc[0][i] / n, acc[1][i] / n, acc[2][i] / n), ink.background, toward.coerceIn(0f, 1f))
                 readable(c, ink).also { if (delta(it, ink.background) > FLAT) flat = false }
             }
             return if (flat) null else Fog(box, cell, cols, colors)

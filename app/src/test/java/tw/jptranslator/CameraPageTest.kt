@@ -13,6 +13,7 @@ import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.Fog
 import tw.jptranslator.engine.vision.LiveTextTracker
 import tw.jptranslator.engine.vision.OverlayGeometry
+import tw.jptranslator.engine.vision.OverlayStyle
 import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.TextInk
 import tw.jptranslator.engine.vision.VerticalText
@@ -69,12 +70,56 @@ class CameraPageTest {
 
     @Test
     fun translationIsNeverMuchBiggerThanTheOriginal() {
-        // 知道原文多大：最大到原文的八成五
-        assertEquals(34f, OverlayGeometry.maxTextSize(40, 3f), 0f)
+        // 知道原文多大：最大到原文那一行的九成（框比字大一點點，這樣看起來差不多大）
+        assertEquals(36f, OverlayGeometry.maxTextSize(40, 3f), 0f)
         // 不知道：36dp
         assertEquals(108f, OverlayGeometry.maxTextSize(0, 3f), 0f)
         // 照片縮小顯示時一個 dp 是比較多個像素，上限跟著變大，畫面上看起來一樣
         assertEquals(360f, OverlayGeometry.maxTextSize(0, 10f), 0f)
+    }
+
+    @Test
+    fun oneLineIsCenteredAndAParagraphStartsAtTheTop() {
+        // 只有一行的框：上下置中；行高的留白超出框時是負的
+        assertEquals(2f, OverlayGeometry.textTop(44, 40, 40), 0f)
+        assertEquals(-3f, OverlayGeometry.textTop(40, 46, 40), 0f)
+        // 一整段（框有好幾行高）：從最上面開始排，不要浮在中間
+        assertEquals(0f, OverlayGeometry.textTop(400, 180, 40), 0f)
+        // 不知道原文多大：置中
+        assertEquals(110f, OverlayGeometry.textTop(400, 180, 0), 0f)
+    }
+
+    @Test
+    fun fogStrengthAndOpacityFollowTheSettings() {
+        try {
+            OverlayStyle.set(0, 100)
+            assertEquals(0f, OverlayStyle.towardBase, 0f)
+            assertEquals(255, OverlayStyle.alpha(255))
+            OverlayStyle.set(100, 60)
+            assertEquals(1f, OverlayStyle.towardBase, 0f)
+            assertEquals(153, OverlayStyle.alpha(255))
+            assertEquals("淡出的邊緣跟著變淡", 60, OverlayStyle.alpha(100))
+            // 超出範圍的收回來：不透明度最低四成，不然譯文會看不清楚
+            OverlayStyle.set(250, 5)
+            assertEquals(1f, OverlayStyle.towardBase, 0f)
+            assertEquals(0.4f, OverlayStyle.opacity, 0.001f)
+        } finally {
+            OverlayStyle.set(OverlayStyle.FOG_DEFAULT, OverlayStyle.OPACITY_DEFAULT)
+        }
+        assertEquals(Fog.TOWARD_BASE, OverlayStyle.towardBase, 0f)
+
+        // 左灰右白的背景：濃度越高越接近底色，調到滿就是純色（不用存霧）
+        val w = 40
+        val h = 24
+        val gray = 0xFFB0B0B0.toInt()
+        val px = IntArray(w * h) { i -> if (i % w < w / 2) gray else white }
+        val ink = TextInk(white, black, 16)
+        val box = Box(0, 0, w, h)
+        fun spread(f: Fog) = f.colors.maxOf { it and 0xFF } - f.colors.minOf { it and 0xFF }
+        val light = Fog.make(px, box, ink, 0.1f)!!
+        val heavy = Fog.make(px, box, ink, 0.8f)!!
+        assertTrue("濃的比較平：${spread(heavy)} < ${spread(light)}", spread(heavy) < spread(light))
+        assertNull(Fog.make(px, box, ink, 1f))
     }
 
     @Test

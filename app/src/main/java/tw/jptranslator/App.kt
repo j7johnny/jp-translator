@@ -352,6 +352,11 @@ class AppGraph(val app: Application) {
 
     init {
         AppLog.ambient = ::ambient
+        // 譯文疊圖的霧有多濃、多不透明：跟著設定
+        settings.current.let { tw.jptranslator.engine.vision.OverlayStyle.set(it.overlayFog, it.overlayOpacity) }
+        scope.launch {
+            settings.state.collect { tw.jptranslator.engine.vision.OverlayStyle.set(it.overlayFog, it.overlayOpacity) }
+        }
         // 溫度變化、模型載入都記進紀錄檔
         scope.launch {
             thermal.heat.collect { h ->

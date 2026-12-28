@@ -26,7 +26,7 @@ object InkSampler {
             ?: return@runCatching null
         // 霧要連淡出的邊緣一起蓋到，看的範圍比取底色時大一點
         val wide = box.inflate(ScreenLiveTracker.edge(ink)).clip(frame.width, frame.height)
-        ink.copy(fog = Fog.make(pixels(frame, wide, masked), wide, ink))
+        ink.copy(fog = Fog.make(pixels(frame, wide, masked), wide, ink, OverlayStyle.towardBase))
     }.getOrNull()
 
     /** [region] 的像素；[masked] 的地方是透明的（不知道）。 */

@@ -15,6 +15,7 @@ import android.text.TextPaint
 import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.Fog
 import tw.jptranslator.engine.vision.OverlayGeometry
+import tw.jptranslator.engine.vision.OverlayStyle
 import tw.jptranslator.engine.vision.TextInk
 import tw.jptranslator.engine.vision.VerticalText
 
@@ -94,7 +95,7 @@ class OverlayRenderer(private val dp: Float) {
             val key = FitKey(item.text, w, item.box.height(), maxSize.toInt())
             val layout = fitted[key] ?: fit(item.text, w, item.box.height(), maxSize)
             next[key] = layout
-            Laid(item.box, layout, ((item.box.height() - layout.height) / 2f).coerceAtLeast(0f), item.ink)
+            Laid(item.box, layout, OverlayGeometry.textTop(item.box.height(), layout.height, item.ink?.size ?: 0), item.ink)
         }
         fitted = next
         shaders = items.mapNotNull { it.ink?.fog }.associateWith { shaders[it] ?: shaderOf(it) }
@@ -123,15 +124,21 @@ class OverlayRenderer(private val dp: Float) {
         return Laid(item.box, null, 0f, item.ink, Vertical(cells, positions, grid, at.right, at.top))
     }
 
-    /** 找出放得進框裡、又不超過 [maxSize] 的最大字級。 */
+    /**
+     * 找出放得進框裡、又不超過 [maxSize] 的最大字級。
+     * 一行字的行高比字本身高（上下各有一點留白），那些留白超出框沒關係：
+     * 不然只有一行的框，譯文一定會比原文小一號。
+     */
     private fun fit(text: String, width: Int, height: Int, maxSize: Float): StaticLayout {
         var lo = minSize
         var hi = maxSize.coerceAtMost(height.toFloat()).coerceAtLeast(lo)
+        // 先試最大的：放得下就不用找了（短的譯文、一整段的框都是這樣）
+        build(text, width, hi).let { if (it.height - leading(it) <= height) return it }
         var best = build(text, width, lo)
         repeat(6) {
             val mid = (lo + hi) / 2
             val l = build(text, width, mid)
-            if (l.height <= height) {
+            if (l.height - leading(l) <= height) {
                 best = l
                 lo = mid
             } else {
@@ -140,6 +147,10 @@ class OverlayRenderer(private val dp: Float) {
         }
         return best
     }
+
+    /** 排好的字上下的留白一共多高：第一行的行高減掉字的大小。 */
+    private fun leading(l: StaticLayout): Float =
+        if (l.lineCount == 0) 0f else (l.getLineBottom(0) - l.getLineTop(0) - l.paint.textSize).coerceAtLeast(0f)
 
     private fun build(text: String, width: Int, size: Float): StaticLayout {
         // StaticLayout 畫的時候會用建立時的 TextPaint，所以每個字級各用一份
@@ -154,8 +165,10 @@ class OverlayRenderer(private val dp: Float) {
     fun draw(canvas: Canvas, sheet: Sheet) {
         for (l in sheet.laid) {
             drawFog(canvas, l, sheet)
+            // 字可以畫到淡出的邊緣上（一行字上下的留白、逗號的尾巴），再外面才切掉
+            val spill = COVER_PX + OverlayGeometry.fade(l.ink)
             boxRect.set(l.box)
-            boxRect.inset(-COVER_PX, -COVER_PX)
+            boxRect.inset(-spill, -spill)
             val v = l.vertical
             if (v != null) {
                 canvas.save()
@@ -195,7 +208,7 @@ class OverlayRenderer(private val dp: Float) {
         // 一圈一圈接著畫，不重疊（疊很多層淡的顏色，誤差會累積成一條看得到的線）；關掉反鋸齒，圈和圈之間才不會有縫
         boxPaint.isAntiAlias = false
         for (d in fade downTo 1) {
-            boxPaint.alpha = OverlayGeometry.fadeAlpha(d, fade)
+            boxPaint.alpha = OverlayStyle.alpha(OverlayGeometry.fadeAlpha(d, fade))
             boxRect.set(l.box)
             boxRect.inset(-COVER_PX - d, -COVER_PX - d)
             otherRect.set(boxRect)
@@ -204,10 +217,11 @@ class OverlayRenderer(private val dp: Float) {
         }
         boxPaint.isAntiAlias = true
         canvas.restore()
-        boxPaint.alpha = 255
+        boxPaint.alpha = OverlayStyle.alpha(255)
         boxRect.set(l.box)
         boxRect.inset(-COVER_PX, -COVER_PX)
         canvas.drawRoundRect(boxRect, corner, corner, boxPaint)
+        boxPaint.alpha = 255
         boxPaint.shader = null
     }
 

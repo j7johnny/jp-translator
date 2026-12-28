@@ -15,8 +15,11 @@ object OverlayGeometry {
     /** 譯文最小的字級（dp）：再小就看不清楚了，寧可超出去被切掉。 */
     const val MIN_SIZE_DP = 7f
 
-    /** 原文一行的高度裡，字本身大約佔多少（辨識到的框比字大一點點）。 */
-    const val ORIGINAL_SIZE_RATIO = 0.85f
+    /**
+     * 原文一行的高度裡，字本身大約佔多少（辨識到的框比字大一點點）。
+     * 譯文最大就到這麼大，看起來才會和原文差不多大（0.85 的時候實機上明顯比原文小一號）。
+     */
+    const val ORIGINAL_SIZE_RATIO = 0.9f
 
     /** 字和框的邊緣留多少（dp）。 */
     const val PAD_DP = 2f
@@ -33,6 +36,18 @@ object OverlayGeometry {
      */
     fun maxTextSize(glyph: Int, dp: Float): Float =
         if (glyph > 0) (glyph * ORIGINAL_SIZE_RATIO).toInt().toFloat() else (MAX_SIZE_DP * dp).toInt().toFloat()
+
+    /**
+     * 排好的譯文（高 [textHeight]）在框（高 [boxHeight]）裡往下移多少。[glyph]：原文一行多高（0 = 不知道）。
+     * 只有一行的框上下置中；一整段（好幾行）的框從最上面開始排，像原本那一段一樣——
+     * 中文通常比較短，置中的話上下各空一截，看起來像浮在中間。
+     * 一行字上下的留白可以超出框一點（見 OverlayRenderer.fit），所以置中時可能是負的。
+     */
+    fun textTop(boxHeight: Int, textHeight: Int, glyph: Int): Float =
+        if (glyph > 0 && boxHeight > glyph * PARAGRAPH_LINES && textHeight < boxHeight) 0f else (boxHeight - textHeight) / 2f
+
+    /** 框比原文一行高這麼多倍以上：是一整段，不是一行。 */
+    private const val PARAGRAPH_LINES = 1.8f
 
     /** 霧往框外淡出幾個像素：跟著字的大小（和比對畫面時避開的範圍是同一個數字，見 [ScreenLiveTracker.edge]）。 */
     fun fade(ink: TextInk?): Int = ScreenLiveTracker.edge(ink) - ScreenLiveTracker.MASK_MARGIN

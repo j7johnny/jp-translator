@@ -28,6 +28,7 @@ import tw.jptranslator.engine.ocr.paddle.PaddleParams
 import tw.jptranslator.engine.ocr.paddle.PaddleOcr
 import tw.jptranslator.engine.ocr.paddle.Pixels
 import tw.jptranslator.engine.vision.Box
+import tw.jptranslator.engine.vision.LooseLine
 import tw.jptranslator.engine.vision.TextGroup
 import tw.jptranslator.engine.vision.TextLayout
 import tw.jptranslator.engine.vision.TextLine
@@ -175,16 +176,23 @@ class OcrEngine(
         return blocks
     }
 
+    /**
+     * ML Kit 自己會分塊，但行距大一點的內文（網頁、文章）常常一行一塊：一行一行分開翻，句子是斷的。
+     * 所以它分好的塊照用（同一塊的幾行一定在一起），另外再把看起來是同一段折行的幾塊合起來，和 PP-OCR 那條路一樣。
+     */
     private fun toBlocks(text: Text, mergeVertical: Boolean): List<OcrBlock> {
-        val groups = text.textBlocks.mapNotNull { block ->
-            val lines = block.lines.mapNotNull { line ->
-                val box = line.boundingBox ?: return@mapNotNull null
+        val lines = ArrayList<LooseLine>()
+        text.textBlocks.forEachIndexed { n, block ->
+            for (line in block.lines) {
+                val r = line.boundingBox ?: continue
                 val t = line.text.trim()
-                if (t.isEmpty()) null else TextLine(t, Box(box.left, box.top, box.right, box.bottom))
+                if (t.isEmpty()) continue
+                val box = Box(r.left, r.top, r.right, r.bottom)
+                if (box.isEmpty) continue
+                lines += LooseLine(t, box, TextLayout.isColumn(TextLine(t, box)), minOf(box.width, box.height), id = lines.size, block = n)
             }
-            if (lines.isEmpty()) null else TextGroup(lines)
         }
-        return TextLayout.arrange(groups, mergeVertical).map(::toBlock)
+        return TextLayout.arrangeLoose(lines, mergeVertical).map(::toBlock)
     }
 
     // ── PP-OCR ──────────────────────────────────────────────────
