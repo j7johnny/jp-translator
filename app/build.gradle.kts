@@ -332,6 +332,10 @@ dependencies {
     // 模型下載
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // 文件翻譯：PDF 直接讀裡面的文字（不是把頁面當圖片辨識）；EPUB 的內文是 HTML
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("org.jsoup:jsoup:1.18.3")
+
     // 雲端備援：Claude API
     implementation("com.anthropic:anthropic-java:3.17.0")
 
