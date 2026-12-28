@@ -1,0 +1,352 @@
+package tw.jptranslator
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import tw.jptranslator.core.AppLog
+import tw.jptranslator.core.Glossary
+import tw.jptranslator.core.MemoryMode
+import tw.jptranslator.engine.llm.LlmPerf
+import tw.jptranslator.engine.selftest.SelfTestBlock
+import tw.jptranslator.engine.selftest.SelfTestCase
+import tw.jptranslator.engine.selftest.SelfTestLine
+import tw.jptranslator.engine.selftest.SelfTestRun
+import tw.jptranslator.engine.selftest.SelfTestScenes
+import tw.jptranslator.engine.selftest.SelfTestState
+import tw.jptranslator.engine.translate.BenchRow
+import tw.jptranslator.engine.translate.BenchState
+import tw.jptranslator.engine.translate.PageCompare
+import tw.jptranslator.engine.translate.TranslationMemory
+import tw.jptranslator.ui.settings.AboutPage
+import tw.jptranslator.ui.settings.AppearanceScreen
+import tw.jptranslator.ui.settings.DiagnosticsScreen
+import tw.jptranslator.ui.settings.EngineSettingsScreen
+import tw.jptranslator.ui.settings.ExportDiagnosticsContent
+import tw.jptranslator.ui.settings.KeptStats
+import tw.jptranslator.ui.settings.LanguageSettingsScreen
+import tw.jptranslator.ui.settings.LogPage
+import tw.jptranslator.ui.settings.LogRow
+import tw.jptranslator.ui.settings.LogScreen
+import tw.jptranslator.ui.settings.MemorySettingsPage
+import tw.jptranslator.ui.settings.MemoryUsage
+import tw.jptranslator.ui.settings.PerformanceScreen
+import tw.jptranslator.ui.settings.SelfTestSection
+import tw.jptranslator.ui.settings.SpeechSettingsScreen
+import tw.jptranslator.ui.settings.SpeedTestSection
+
+/** S9 設定：首頁和每一個主題、診斷、記住翻過的句子、紀錄檔、關於。 */
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w360dp-h780dp-xxhdpi")
+class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
+
+    /** 整頁可以捲的畫面：往上滑到底。 */
+    private val toBottom: () -> Unit = {
+        repeat(3) {
+            rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.8f, endY = top, durationMillis = 200) }
+            rule.mainClock.advanceTimeBy(1200)
+        }
+    }
+
+    // ── 設定首頁 ─────────────────────────────────────────────────
+
+    /**
+     * 例外：「專業模式」那個開關自己的說明是「選模型、看除錯資訊」——這是在告訴人專業模式有什麼，
+     * 不是畫面上出現了除錯資訊。
+     */
+    private val proSwitch = listOf("選模型、看除錯資訊")
+
+    @Test
+    fun homeSimple() {
+        standardModels()
+        app("S9-settings-home-simple", "settings", allow = proSwitch)
+    }
+
+    @Test
+    fun homePro() {
+        standardModels()
+        pro()
+        app("S9-settings-home-pro", "settings")
+    }
+
+    // ── 各個主題 ─────────────────────────────────────────────────
+
+    @Test
+    fun engine() {
+        standardModels()
+        shot("S9-settings-engine") { EngineSettingsScreen() }
+    }
+
+    @Test
+    fun engineBottom() {
+        standardModels()
+        shot("S9-settings-engine-bottom", before = toBottom) { EngineSettingsScreen() }
+    }
+
+    private fun withGlossaries(block: () -> Unit) {
+        val before = g.glossary.lists.value
+        g.glossary.update {
+            listOf(
+                Glossary("a", "轉生史萊姆", true, "リムル=利姆路 #主角\nテンペスト=坦派斯特\nヴェルドラ=維爾德拉"),
+                Glossary("b", "鬼滅之刃", false, "炭治郎=炭治郎\n禰豆子=禰豆子"),
+            )
+        }
+        try {
+            block()
+        } finally {
+            g.glossary.update { before }
+        }
+    }
+
+    @Test
+    fun language() {
+        standardModels()
+        withGlossaries { shot("S9-settings-language") { LanguageSettingsScreen() } }
+    }
+
+    @Test
+    fun speech() = shot("S9-settings-speech") { SpeechSettingsScreen() }
+
+    @Test
+    fun appearance() = shot("S9-settings-appearance") { AppearanceScreen() }
+
+    @Test
+    fun performance() {
+        standardModels()
+        shot("S9-settings-performance") { PerformanceScreen() }
+    }
+
+    @Test
+    fun performancePro() {
+        standardModels()
+        pro()
+        shot("S9-settings-performance-pro") { PerformanceScreen() }
+    }
+
+    // ── 診斷與實驗 ───────────────────────────────────────────────
+
+    /**
+     * 例外：測速和自我測試的結果可以出現模型名稱（設計規格 §6：診斷頁是給人比較、回報問題用的，
+     * 結果裡寫的是「測的是哪一個」）。除錯資訊的記號照樣檢查。
+     */
+    private val resultsMayNameModels get() = MODEL_NAMES
+
+    @Test
+    fun diagnosticsSimple() {
+        standardModels()
+        shot("S9-diagnostics-simple", allow = resultsMayNameModels) { DiagnosticsScreen() }
+    }
+
+    @Test
+    fun diagnosticsSimpleBottom() {
+        standardModels()
+        shot("S9-diagnostics-simple-bottom", before = toBottom, allow = resultsMayNameModels) { DiagnosticsScreen() }
+    }
+
+    @Test
+    fun diagnosticsPro() {
+        standardModels()
+        pro()
+        AppLog.i("螢幕", "開始：即時翻譯")
+        AppLog.w("模型", "NPU 載入失敗，改用 CPU", "QNN context 建立失敗（error 1002）")
+        AppLog.e("翻譯", "翻譯失敗", IllegalStateException("llama_decode 回傳 -3"), user = "翻譯失敗：模型沒有回應")
+        shot("S9-diagnostics-pro") { DiagnosticsScreen() }
+    }
+
+    /** 測速有結果（簡易模式也看得到這一塊；結果裡有模型名稱是白名單）。 */
+    private fun speedTest(name: String) {
+        fun perf(gen: Int, ms: Long) = LlmPerf(199, gen, ms - 80, ms, 60, 4, 8)
+        val rows = listOf(
+            BenchRow(4, 1, perf(300, 9100)), BenchRow(4, 4, perf(300, 4700)), BenchRow(4, 8, perf(300, 4100)),
+            BenchRow(6, 1, perf(300, 7800)), BenchRow(6, 4, perf(300, 3600)), BenchRow(6, 8, perf(300, 3300)),
+            BenchRow(8, 1, perf(300, 8900)), BenchRow(8, 4, perf(300, 4400)), BenchRow(8, 8, null, "記憶體不足"),
+        )
+        setField(g.benchmark, "_state", BenchState(false, "Hy-MT3 1.8B", rows, null, 9, page = PageCompare(8, 6, 8, 2400, 900, 3000, 400)))
+        try {
+            shot(name, allow = resultsMayNameModels) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SpeedTestSection()
+                }
+            }
+        } finally {
+            setField(g.benchmark, "_state", BenchState())
+        }
+    }
+
+    @Test
+    fun speedTestSimple() {
+        standardModels()
+        speedTest("S9-diagnostics-speedtest-simple")
+    }
+
+    @Test
+    fun speedTestPro() {
+        standardModels()
+        pro()
+        speedTest("S9-diagnostics-speedtest-pro")
+    }
+
+    /** 自我測試有結果。 */
+    @Test
+    fun selfTest() {
+        standardModels()
+        val sel = g.selfTest
+        @Suppress("UNCHECKED_CAST")
+        val flow = sel.javaClass.getDeclaredField("_state").apply { isAccessible = true }.get(sel) as MutableStateFlow<SelfTestState>
+        val old = flow.value
+        fun case(id: String, acc: Float, ocr: Long, tr: Long, n: Int) = SelfTestCase(
+            id, SelfTestScenes.title(id), ocr, n, acc,
+            listOf(SelfTestBlock("本当に？嘘でしょ…", "本当に？嘘でしょ・", 0.9f)), listOf(SelfTestLine("本日休業", "本日公休", 520)), tr, 520,
+        )
+        val latest = SelfTestRun(
+            1_765_400_000_000, "2.0.0", "PP-OCRv6 漫畫版", "本機・Hy-MT3 1.8B", 2100,
+            listOf(case("app", 1f, 402, 3900, 10), case("manga", 0.96f, 280, 2600, 4), case("signs", 1f, 173, 2100, 5), case("subtitle", 1f, 126, 900, 2)),
+        )
+        val prev = latest.copy(at = 1_765_300_000_000, version = "1.9.1", cases = latest.cases.map { it.copy(ocrMs = it.ocrMs + 60, accuracy = 0.94f) })
+        flow.value = SelfTestState(latest = latest, previous = prev, history = listOf(prev, latest))
+        try {
+            shot("S9-diagnostics-selftest", allow = resultsMayNameModels) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SelfTestSection()
+                }
+            }
+        } finally {
+            flow.value = old
+        }
+    }
+
+    /** 匯出診斷資料的面板（專業模式才有入口）。 */
+    @Test
+    fun exportDiagnostics() {
+        pro()
+        sheet("S9-sheet-export-diagnostics") { ExportDiagnosticsContent(withText = false, busy = false, onShare = {}, onSave = {}) }
+    }
+
+    @Test
+    fun exportDiagnosticsWithText() {
+        pro()
+        sheet("S9-sheet-export-diagnostics-text") { ExportDiagnosticsContent(withText = true, busy = true, onShare = {}, onSave = {}) }
+    }
+
+    // ── 記住翻過的句子 ───────────────────────────────────────────
+
+    private fun memory(name: String, mode: MemoryMode, kept: KeptStats? = null, usage: MemoryUsage? = null, before: () -> Unit = {}) =
+        shot(name, before = before) { MemorySettingsPage(mode, kept, usage, onBack = {}, onMode = {}, onClear = {}) }
+
+    @Test
+    fun memoryOff() = memory("S9-memory-off", MemoryMode.OFF)
+
+    @Test
+    fun memorySession() = memory("S9-memory-session", MemoryMode.SESSION)
+
+    /** 跨次保留：寫已經記住幾句、可以清除。 */
+    @Test
+    fun memoryKeep() = memory("S9-memory-keep", MemoryMode.KEEP, KeptStats(1284, 356_000, 20_000))
+
+    /** 專業模式：最下面多一組「這次用了幾次紀錄」。 */
+    @Test
+    fun memoryPro() {
+        pro()
+        memory(
+            "S9-memory-pro", MemoryMode.KEEP, KeptStats(1284, 356_000, 20_000),
+            MemoryUsage(listOf("相機" to TranslationMemory.Counts(), "螢幕" to TranslationMemory.Counts(41, 96, 5), "即時字幕" to TranslationMemory.Counts(3, 1, 0)), 12),
+            before = toBottom,
+        )
+    }
+
+    // ── 紀錄檔（專業模式）────────────────────────────────────────
+
+    private val rows = listOf(
+        LogRow(1, "12:01:03", "設定", AppLog.Level.INFO, "專業模式：開"),
+        LogRow(2, "12:01:10", "螢幕", AppLog.Level.INFO, "開始：即時翻譯，日文 → 中文"),
+        LogRow(3, "12:01:11", "模型", AppLog.Level.INFO, "載入 Hy-MT3 1.8B（NPU）"),
+        LogRow(4, "12:01:14", "模型", AppLog.Level.WARN, "NPU 載入失敗，改用 CPU", "QNN context 建立失敗（error 1002）\n裝置：Snapdragon 8 Gen 2"),
+        LogRow(5, "12:01:16", "模型", AppLog.Level.INFO, "載入 Hy-MT3 1.8B（CPU）花了 1.2 秒"),
+        LogRow(6, "12:01:20", "螢幕", AppLog.Level.INFO, "第 1 輪：辨識 212 毫秒・14 塊；翻譯 3.9 秒（新翻 14）"),
+        LogRow(
+            7, "12:01:31", "翻譯", AppLog.Level.ERROR, "翻譯失敗（41 字）",
+            "java.lang.IllegalStateException: llama_decode 回傳 -3\n  at tw.jptranslator.engine.llm.LocalLlm.generate(LocalLlm.kt:412)\n  at tw.jptranslator.engine.translate.TranslationService.translate(TranslationService.kt:188)\n當時：螢幕翻譯・即時・電池 39.2°C",
+        ),
+        LogRow(8, "12:01:40", "螢幕", AppLog.Level.INFO, "第 2 輪：辨識 198 毫秒・12 塊；翻譯 1.1 秒（新翻 2・這一次 10）"),
+        LogRow(9, "12:02:05", "字幕", AppLog.Level.WARN, "10 秒沒有聲音"),
+        LogRow(10, "12:02:30", "螢幕", AppLog.Level.INFO, "停止：使用者按了通知列的「停止」"),
+    )
+
+    private val previous = listOf(
+        LogRow(-1, "09:14:02", "影片", AppLog.Level.INFO, "開始辨識：旅番組_京都の朝ごはん.mkv"),
+        LogRow(-2, "09:20:44", "影片", AppLog.Level.ERROR, "NPU 沒有回應，App 重新開啟"),
+    )
+
+    private fun log(name: String, focus: Long? = null, withText: Boolean = false, rows: List<LogRow>? = this.rows, before: () -> Unit = {}) {
+        pro()
+        shot(name, before = before) { LogPage(rows, previous, focus, withText, onBack = {}, onCopyAll = {}, onCopyRow = {}, onExport = {}, onClear = {}) }
+    }
+
+    /** 警告和錯誤混在一般的紀錄裡（不能只靠顏色分）。 */
+    @Test
+    fun logMixed() = log("S9-log")
+
+    /** 從錯誤卡片的「看紀錄檔」跳過來：那一行展開詳細資訊。 */
+    @Test
+    fun logExpanded() = log("S9-log-expanded", focus = 7, withText = true)
+
+    @Test
+    fun logErrorsOnly() = log("S9-log-errors-only", before = {
+        rule.onNodeWithText("只看錯誤").performClick()
+        rule.mainClock.advanceTimeBy(600)
+    })
+
+    @Test
+    fun logEmpty() = log("S9-log-empty", rows = emptyList())
+
+    /**
+     * 簡易模式進到紀錄檔（舊的連結、通知）：只有一句說明。
+     * 例外：這一頁的標題和說明本來就要寫「紀錄檔」三個字，告訴人這裡為什麼是空的。
+     */
+    @Test
+    fun logLocked() = shot("S9-log-locked", allow = listOf("紀錄檔")) { LogScreen() }
+
+    // ── 關於 ─────────────────────────────────────────────────────
+
+    @Test
+    fun aboutTop() = shot("S9-about") { AboutPage("離線蒟蒻", "2.0.0-preview1（200）", systemInfo = "", onBack = {}) }
+
+    /**
+     * 捲到最下面、展開授權清單。
+     * 例外：開放原始碼授權的清單就是在列用到的模型和它們的授權，一定有模型名稱。
+     */
+    @Test
+    fun aboutLicenses() = shot("S9-about-licenses", before = toBottom, allow = MODEL_NAMES) {
+        AboutPage("離線蒟蒻", "2.0.0-preview1（200）", systemInfo = "", onBack = {}, licensesOpen = true)
+    }
+
+    @Test
+    fun aboutPro() {
+        pro()
+        shot("S9-about-pro", before = toBottom) {
+            AboutPage("離線蒟蒻", "2.0.0-preview1（200）", systemInfo = "llama.cpp b6123・NEON・dotprod・i8mm｜QNN 2.31", onBack = {})
+        }
+    }
+
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "dark={0}")
+        fun params() = bothThemes()
+    }
+}

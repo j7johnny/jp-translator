@@ -451,7 +451,14 @@ internal fun LiveContextBar(ui: LiveUi, onLang: (Lang?) -> Unit, modifier: Modif
 @Composable
 internal fun LiveSetup(modifier: Modifier = Modifier) {
     SetupCard(modifier, useCase = UseCase.LIVE_SUBTITLE)
-    AsrMissingBanner(UseCase.LIVE_SUBTITLE, modifier)
+    // 語音辨識能用（本機模型或雲端）就沒有要提醒的：提醒自己不知道這一頁選的是哪種語言，要在這裡先看
+    val g = App.graph
+    val settings by g.settings.state.collectAsState()
+    val states by g.models.states.collectAsState()
+    val hasAsr = remember(states, settings) {
+        g.asr.hasLocalModel(if (settings.subtitleAutoLang) null else FIXED_LANG, UseCase.LIVE_SUBTITLE) || settings.cloudAsrEnabled
+    }
+    if (!hasAsr) AsrMissingBanner(UseCase.LIVE_SUBTITLE, modifier)
 }
 
 /**
