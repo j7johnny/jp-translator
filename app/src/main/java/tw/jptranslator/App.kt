@@ -97,6 +97,8 @@ class App : Application() {
         // 改在這裡做，失敗也不會讓 App 打不開
         runCatching { com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(this) }
             .onFailure { Log.e("App", "ML Kit 初始化失敗", it) }
+        // 讀 PDF 文字要用的對照表（日文、中文 PDF 沒有它讀出來會是亂碼）；失敗只影響文件翻譯讀 PDF
+        runCatching { tw.jptranslator.engine.doc.PdfSupport.init(this) }.onFailure { Log.e("App", "PDF 元件初始化失敗", it) }
         try {
             graph = AppGraph(this)
         } catch (t: Throwable) {

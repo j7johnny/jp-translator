@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import tw.jptranslator.engine.video.JobKind
 import tw.jptranslator.engine.video.HeatLevel
 import tw.jptranslator.engine.video.PauseReason
 import tw.jptranslator.engine.video.VideoJob
@@ -91,6 +92,14 @@ internal class JobActions(
     val onNpuCheck: () -> Unit = {},
 )
 
+/** 完成之後「看原本的那個檔」的按鈕：看影片、聽錄音；文件是打開翻好的那一份；字幕檔沒有東西好開。 */
+internal fun watchLabel(kind: JobKind): String? = when (kind) {
+    JobKind.VIDEO -> "看影片"
+    JobKind.RECORDING -> "聽錄音"
+    JobKind.DOCUMENT -> "打開"
+    JobKind.SUBTITLE -> null
+}
+
 /** 工作的狀態晶片（清單的卡片和逐句內容頁共用）。 */
 @Composable
 internal fun JobStatusChip(job: VideoJob, modifier: Modifier = Modifier) {
@@ -98,7 +107,7 @@ internal fun JobStatusChip(job: VideoJob, modifier: Modifier = Modifier) {
     val (kind, text) = when (job.phase) {
         VideoJobPhase.QUEUED -> StatusKind.IDLE to "排隊中"
         // 太熱停下來時不轉圈：它真的沒在動
-        VideoJobPhase.RECOGNIZING -> if (cooling) StatusKind.IDLE to "降溫中" else StatusKind.BUSY to "辨識中"
+        VideoJobPhase.RECOGNIZING -> if (cooling) StatusKind.IDLE to "降溫中" else StatusKind.BUSY to if (job.kind.imported) "讀取中" else "辨識中"
         VideoJobPhase.TRANSLATING -> if (cooling) StatusKind.IDLE to "降溫中" else StatusKind.BUSY to "翻譯中"
         VideoJobPhase.SAVING -> StatusKind.BUSY to "存檔中"
         VideoJobPhase.PAUSED -> StatusKind.IDLE to "已暫停"
@@ -173,9 +182,9 @@ internal fun VideoJobCard(
                 // 做到哪裡
                 if (expanded) {
                     StepBar(steps(job))
-                    TimelineBar(timeline(job), job.durationMs)
+                    TimelineBar(timeline(job), job.durationMs, imported = job.kind.imported)
                 } else if (phase != VideoJobPhase.DONE) {
-                    TimelineBar(timeline(job), job.durationMs, legend = false)
+                    TimelineBar(timeline(job), job.durationMs, legend = false, imported = job.kind.imported)
                 }
 
                 // 為什麼變慢：溫度和電量
@@ -206,7 +215,7 @@ internal fun VideoJobCard(
                     val extra = job.outputs.count { it.extra }
                     val lines = listOfNotNull(
                         if (where.isNotEmpty()) "存在：${where.joinToString("、")}" else null,
-                        if (extra > 0) "另外多存了 $extra 個字幕檔" else null,
+                        if (extra > 0) "另外多存了 $extra 個檔" else null,
                         if (expanded && !phase.running) heatSummary(job) else null,
                     )
                     if (lines.isNotEmpty()) Text(lines.joinToString("\n"), style = small, color = scheme.onSurfaceVariant)
@@ -232,7 +241,7 @@ internal fun VideoJobCard(
                             if (hasContent) FilledTonalButton(onClick = actions.onOpen) { Text("看內容") }
                             if (job.canExport) OutlinedButton(onClick = actions.onExport) { Text("匯出") }
                             if (pro && job.versions.isNotEmpty()) OutlinedButton(onClick = actions.onCompare) { Text("對照") }
-                            if (job.outputs.isNotEmpty()) OutlinedButton(onClick = actions.onWatch) { Text("看影片") }
+                            if (job.outputs.isNotEmpty()) watchLabel(job.kind)?.let { OutlinedButton(onClick = actions.onWatch) { Text(it) } }
                             if (job.canResume) OutlinedButton(onClick = actions.onResume) { Text(resumeLabel(job)) }
                         }
                         else -> {
@@ -241,7 +250,7 @@ internal fun VideoJobCard(
                             if (hasContent) OutlinedButton(onClick = actions.onOpen) { Text("看內容") }
                             if (job.canExport) OutlinedButton(onClick = actions.onExport) { Text("匯出") }
                             if (pro && job.versions.isNotEmpty()) OutlinedButton(onClick = actions.onCompare) { Text("對照") }
-                            if (job.outputs.isNotEmpty()) OutlinedButton(onClick = actions.onWatch) { Text("看影片") }
+                            if (job.outputs.isNotEmpty()) watchLabel(job.kind)?.let { OutlinedButton(onClick = actions.onWatch) { Text(it) } }
                         }
                     }
                 }
@@ -272,7 +281,7 @@ private fun PauseNote(job: VideoJob) {
 private fun NpuHint(onCheck: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "開啟 NPU 加速可以比較不燙。要先做一次檢測（檢測時影片要暫停）。",
+            "開啟 NPU 加速可以比較不燙。要先做一次檢測（檢測時要先暫停）。",
             Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
@@ -290,7 +299,8 @@ private fun JobPreview(job: VideoJob) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         HorizontalDivider(Modifier.padding(bottom = 6.dp), color = scheme.outlineVariant)
         Text(
-            (if (translated) "剛翻好的" else "剛辨識到的") + "・${clock(line.startMs)}",
+            // 文件沒有時間（那個數字只是順序）
+            if (job.kind == JobKind.DOCUMENT) "剛翻好的" else (if (translated) "剛翻好的" else "剛辨識到的") + "・${clock(line.startMs)}",
             style = MaterialTheme.typography.labelMedium,
             color = scheme.onSurfaceVariant,
         )
@@ -352,9 +362,9 @@ private fun JobMenu(job: VideoJob, pro: Boolean, actions: JobActions) {
         DropdownMenu(expanded = open, onDismissRequest = close) {
             if (job.phase.active) {
                 // 已經辨識、翻譯好的會留著，之後可以按「繼續」
-                MenuItem("取消這部影片", Icons.Outlined.Close, close, actions.onCancel)
+                MenuItem("取消這${job.kind.text.unit}${job.kind.text.item}", Icons.Outlined.Close, close, actions.onCancel)
             } else {
-                if (job.outputs.isNotEmpty()) MenuItem("分享字幕檔", Icons.Outlined.Share, close, actions.onShare)
+                if (job.outputs.isNotEmpty()) MenuItem("分享${job.kind.text.result}", Icons.Outlined.Share, close, actions.onShare)
                 if (pro && job.canRetranslate) MenuItem("換模型重翻", Icons.Outlined.Translate, close, actions.onRetranslate)
                 if (pro && job.versions.isNotEmpty()) MenuItem("對照譯文", Icons.AutoMirrored.Outlined.CompareArrows, close, actions.onCompare)
                 MenuItem("移除", Icons.Outlined.Delete, close, actions.onRemove)

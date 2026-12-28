@@ -233,7 +233,7 @@ private fun Preview(
 }
 
 @Composable
-private fun SavedFile(o: SavedSubtitle, pro: Boolean, onShare: () -> Unit, onSaveAs: () -> Unit, onDelete: (() -> Unit)?) {
+internal fun SavedFile(o: SavedSubtitle, pro: Boolean, onShare: () -> Unit, onSaveAs: () -> Unit, onDelete: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val side = Modifier.padding(horizontal = PagePadding)
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {

@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.engine.video.JobKind
 import tw.jptranslator.ui.components.AppTopBar
 import tw.jptranslator.ui.components.isProMode
 import tw.jptranslator.ui.nav.LocalAppNav
@@ -28,10 +29,10 @@ private data class VideoLayer(val depth: Int, val jobId: String?)
  * 各部分在 VideoSubtitlePage.kt、VideoTranscriptPage.kt、VideoComparePage.kt。
  */
 @Composable
-fun VideoSubtitleScreen() {
+fun VideoSubtitleScreen(kind: JobKind = JobKind.VIDEO) {
     val nav = LocalAppNav.current
     // 狀態放在這一層：打開逐句內容再回來，選好的東西和捲到的位置都還在；選檔的結果也才收得到
-    val video = rememberVideoPageState()
+    val video = rememberVideoPageState(kind)
     val jobs by VideoSubtitleBus.jobs.collectAsState()
     val pro = isProMode()
 
@@ -64,7 +65,7 @@ fun VideoSubtitleScreen() {
             else -> Scaffold(
                 topBar = {
                     Column {
-                        AppTopBar("影片轉字幕", onBack = nav.back) { VideoActions() }
+                        AppTopBar(kind.text.title, onBack = nav.back) { VideoActions(kind) }
                         VideoContextBar(video)
                     }
                 },
@@ -74,4 +75,5 @@ fun VideoSubtitleScreen() {
     }
 
     if (video.optionsOpen) VideoOptionsSheet(video)
+    if (video.recording) RecordSheet(onDone = video.recorded, onDismiss = video.stopRecording)
 }

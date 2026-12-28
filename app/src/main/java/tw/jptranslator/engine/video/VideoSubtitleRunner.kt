@@ -16,6 +16,10 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.AppGraph
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.doc.DocException
+import tw.jptranslator.engine.doc.DocFormat
+import tw.jptranslator.engine.doc.DocOutput
+import tw.jptranslator.engine.doc.DocWriter
 import tw.jptranslator.engine.llm.NpuPlan
 import tw.jptranslator.engine.translate.LlmChoice
 import tw.jptranslator.engine.translate.Purpose
@@ -218,6 +222,15 @@ class VideoSubtitleRunner(
         }
 
         var checkpoint = withContext(Dispatchers.IO) { store.loadRecognition(id) }
+        // 字幕檔、文件：第一次先把檔案裡的字讀進來存好（之後重翻、繼續都不用再讀原檔）
+        if (initial.kind.imported && !checkpoint.complete) {
+            log.i(id, "讀取檔案：${initial.displayName}")
+            checkpoint = withContext(Dispatchers.IO) {
+                store.importSegments(id, JobImport.read(initial.kind, store.get(id)?.displayName ?: initial.displayName, from = initial.options.from) { open(uri) })
+                store.loadRecognition(id)
+            }
+            store.update(id, save = true) { it.copy(recognitionProgress = 1f, recognizedCount = checkpoint.segments.size, audioReady = true) }
+        }
         val choice = initial.options.llmModelId?.let { LlmChoice(it, initial.options.llmDevice) }
         val from = initial.options.from
         val saved = withContext(Dispatchers.IO) { store.loadTranslations(id) }
@@ -241,7 +254,7 @@ class VideoSubtitleRunner(
             by = { if (mixed) translator.shown else null },
         )
         clock.lane = lane
-        lane.show(CueBuilder.build(checkpoint.segments))
+        lane.show(checkpoint.cues())
         if (!checkpoint.complete) {
             // 已經辨識完的（換模型重翻）用不到語音模型，刪掉了也沒關係
             val model = resolveModel(initial.options)
@@ -254,7 +267,7 @@ class VideoSubtitleRunner(
             checkpoint = if (together) {
                 lane.alongside(
                     recognized = { done ->
-                        val cues = CueBuilder.build(done.segments)
+                        val cues = done.cues()
                         if (cues.isNotEmpty()) startTranslating(id, cues, lane, clock)
                     },
                 ) { onCues -> recognize(id, uri, lang, model, start, clock, lane, onCues) }
@@ -263,16 +276,29 @@ class VideoSubtitleRunner(
             }
         }
 
-        val cues = CueBuilder.build(checkpoint.segments)
+        val cues = checkpoint.cues()
         if (cues.isEmpty()) {
             // 把辨識結果丟掉：之後按「繼續」會重新辨識一次，而不是馬上又得到同樣的錯誤
             withContext(Dispatchers.IO) { store.resetRecognition(id) }
-            throw VideoJobException("這部影片沒有辨識到任何語音（可能沒有人說話，或說的不是所選的語言）。按「重試」會重新辨識一次")
+            throw VideoJobException(
+                when (initial.kind) {
+                    JobKind.RECORDING -> "這段錄音沒有辨識到任何語音（可能沒有人說話，或說的不是所選的語言）。按「重試」會重新辨識一次"
+                    JobKind.VIDEO -> "這部影片沒有辨識到任何語音（可能沒有人說話，或說的不是所選的語言）。按「重試」會重新辨識一次"
+                    else -> "這個檔案裡沒有可以翻的字。"
+                },
+            )
         }
         // 換模型重翻、接著翻的：聲音早就讀過了
         store.update(id) { it.copy(recognitionProgress = 1f, recognizedCount = checkpoint.segments.size, audioReady = true) }
         save(id, translate(id, cues, lane, clock), clock)
     }
+
+    /** 開原本的檔案（字幕檔、文件）。檔案被刪掉、搬走了會丟出看得懂的說明。 */
+    private fun open(uri: Uri): java.io.InputStream = try {
+        context.contentResolver.openInputStream(uri)
+    } catch (e: Exception) {
+        null
+    } ?: throw DocException("讀不到原本的檔案，可能被刪掉或搬走了。")
 
     /**
      * 這個工作要用的本機語音模型。回傳 null 代表沒有合適的本機模型，交給 [tw.jptranslator.engine.asr.AsrEngine.transcribe]
@@ -537,7 +563,7 @@ class VideoSubtitleRunner(
         val (outputs, exportNote) = exportLock.withLock {
             withContext(Dispatchers.IO) {
                 store.saveCues(id, cues)
-                writeAndExport(job, cues, job.options.outputMode)
+                writeMain(job, cues, job.options.outputMode)
             }
         }
         // 影片沒有讀完的話，字幕只到那裡：要讓使用者知道
@@ -560,7 +586,7 @@ class VideoSubtitleRunner(
                 finishedAt = System.currentTimeMillis(),
             )
         }
-        log.i(id, "完成：存了 ${outputs.count { !it.extra }} 個字幕檔" + (note?.let { "（${it.replace('\n', '；')}）" } ?: ""))
+        log.i(id, "完成：存了 ${outputs.count { !it.extra }} 個檔" + (note?.let { "（${it.replace('\n', '；')}）" } ?: ""))
     }
 
     /**
@@ -568,21 +594,42 @@ class VideoSubtitleRunner(
      * @param mode 換一種輸出方式；null = 維持原本的
      * @return 更新後的工作；工作不存在或還沒完成時回傳 null
      */
-    suspend fun reexport(jobId: String, mode: SrtMode? = null): VideoJob? {
+    suspend fun reexport(jobId: String, mode: SrtMode? = null, docTarget: String? = null): VideoJob? {
         val job = store.get(jobId)?.takeIf { it.phase == VideoJobPhase.DONE } ?: return null
         return exportLock.withLock {
             withContext(Dispatchers.IO) {
                 val cues = store.loadCues(jobId) ?: return@withContext null
                 val target = mode ?: job.options.outputMode
-                val (outputs, note) = writeAndExport(job, cues, target)
+                val options = job.options.copy(outputMode = target, docTarget = docTarget ?: job.options.docTarget)
+                val (outputs, note) = writeMain(job.copy(options = options), cues, target)
                 store.update(jobId, save = true) {
                     if (it.phase != VideoJobPhase.DONE) {
                         it
                     } else {
-                        it.copy(outputs = outputs, note = note, options = it.options.copy(outputMode = target))
+                        it.copy(outputs = outputs, note = note, options = it.options.copy(outputMode = target, docTarget = options.docTarget))
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * 另外多存一個檔（原本的留著）：文件換一種格式或換成對照；錄音多存一份字幕檔（[srt]）。
+     * @return 這次存好的檔；工作還在處理或沒有內容時是 null
+     */
+    suspend fun exportExtra(jobId: String, mode: SrtMode, docTarget: String? = null, srt: Boolean = false): List<SavedSubtitle>? = exportLock.withLock {
+        withContext(Dispatchers.IO) {
+            val job = store.get(jobId)?.takeIf { it.canExport } ?: return@withContext null
+            val cues = store.exportCues(job)
+            if (cues.isEmpty()) return@withContext null
+            val before = job.outputs.map { it.fileName }.toSet()
+            val (outputs, note) = when {
+                job.kind == JobKind.DOCUMENT -> writeDocument(job, cues, JobImport.output(mode), docTarget, extra = true)
+                srt -> writeAndExport(job, SrtWriter.files(SubtitlePaths.baseName(job.displayName), cues, mode, job.options.sourceLang), extra = true)
+                else -> return@withContext null
+            }
+            store.update(jobId, save = true) { it.copy(outputs = outputs, note = note ?: it.note) }
+            outputs.filter { it.fileName !in before || it.extra }.takeLast(2)
         }
     }
 
@@ -598,7 +645,8 @@ class VideoSubtitleRunner(
             val used = layout.files.flatten()
             if (used.any { it !in names }) return@withContext null
             val composer = SubtitleComposer(store.exportCues(job), used.mapNotNull { it.version }.associateWith { store.loadTranslations(jobId, it) })
-            val base = SubtitlePaths.baseName(job.displayName)
+            // 字幕檔翻譯：原本的字幕檔就在旁邊，檔名要加上譯文的語言才不會撞名
+            val base = if (job.kind == JobKind.SUBTITLE) JobImport.subtitleBase(job.displayName, job.options.to) else SubtitlePaths.baseName(job.displayName)
             val files = composer.files(base, layout, replace, job.options.from, job.options.to) { names.getValue(it) }
             val (outputs, note) = writeAndExport(job, files, extra = !replace)
             store.update(jobId, save = true) {
@@ -636,26 +684,72 @@ class VideoSubtitleRunner(
         }
     }
 
-    private fun writeAndExport(job: VideoJob, cues: List<SubtitleCue>, mode: SrtMode): Pair<List<SavedSubtitle>, String?> =
-        writeAndExport(job, SrtWriter.files(SubtitlePaths.baseName(job.displayName), cues, mode, job.options.sourceLang), extra = false)
+    /**
+     * 這個工作最主要的那個檔（重翻、補翻之後會被新的取代）：影片和字幕檔是 .srt，錄音是逐字稿，文件是翻好的文件。
+     */
+    private fun writeMain(job: VideoJob, cues: List<SubtitleCue>, mode: SrtMode): Pair<List<SavedSubtitle>, String?> = when (job.kind) {
+        JobKind.VIDEO -> writeAndExport(job, SrtWriter.files(SubtitlePaths.baseName(job.displayName), cues, mode, job.options.sourceLang), extra = false)
+        JobKind.SUBTITLE -> {
+            // 原本的字幕檔就在旁邊，不用再存一份原文（「中文、原文各一個檔」當成只存中文）
+            val one = if (mode == SrtMode.TWO_FILES || mode == SrtMode.SOURCE_ONLY) SrtMode.ZH_ONLY else mode
+            writeAndExport(job, SrtWriter.files(JobImport.subtitleBase(job.displayName, job.options.to), cues, one, job.options.sourceLang), extra = false)
+        }
+        JobKind.RECORDING -> writeAndExport(job, listOf(TranscriptWriter.file(job.displayName, cues, mode)), extra = false)
+        JobKind.DOCUMENT -> writeDocument(job, cues, JobImport.output(mode), job.options.docTarget, extra = false)
+    }
+
+    /**
+     * 把翻好的文件存成檔案。和原檔同一種格式時是在原檔上換字（版面、圖片都留著），所以要讀得到原檔；
+     * 讀不到（被刪掉、搬走）就改存成純文字，並且說一聲。
+     */
+    private fun writeDocument(job: VideoJob, cues: List<SubtitleCue>, output: DocOutput, wanted: String?, extra: Boolean): Pair<List<SavedSubtitle>, String?> {
+        val source = DocFormat.of(job.displayName) ?: DocFormat.TXT
+        val blocks = JobImport.blocks(cues)
+        val uri = Uri.parse(job.uri)
+        fun write(target: DocFormat): ByteArray = java.io.ByteArrayOutputStream().also { out ->
+            DocWriter.write(source, target, { open(uri) }, blocks.sources, blocks.translations, output, out)
+        }.toByteArray()
+        var target = JobImport.target(source, wanted)
+        var fallbackNote: String? = null
+        val bytes = try {
+            write(target)
+        } catch (e: Exception) {
+            if (target == DocFormat.TXT) throw e
+            Log.w(TAG, "存成 ${target.label} 失敗，改存純文字：${e.message}")
+            fallbackNote = "沒辦法存成 ${target.label}（${e.message ?: "讀不到原本的檔案"}），已改存成純文字"
+            target = DocFormat.TXT
+            write(target)
+        }
+        val label = (if (output == DocOutput.BILINGUAL) "對照" else "譯文") + "・" + target.label
+        val kind = if (output == DocOutput.BILINGUAL) SubtitleKind.BILINGUAL else SubtitleKind.ZH
+        val file = SrtFile(kind, JobImport.docFileName(job.displayName, target, output, job.options.to), "", label)
+        val (outputs, note) = writeAndExport(job, listOf(file), extra, bytes = mapOf(file.fileName to bytes))
+        return outputs to listOfNotNull(fallbackNote, note).joinToString("\n").ifBlank { null }
+    }
 
     /**
      * 寫出字幕檔（私有空間一定有一份），再匯出到影片旁邊或下載資料夾。在背景執行緒上呼叫。
      * [extra] 是 false 時取代原本的，另外多存的留著。
      * @return 這個工作現在所有的字幕檔，和要給使用者看的提醒
      */
-    private fun writeAndExport(job: VideoJob, files: List<SrtFile>, extra: Boolean): Pair<List<SavedSubtitle>, String?> {
+    private fun writeAndExport(
+        job: VideoJob,
+        files: List<SrtFile>,
+        extra: Boolean,
+        /** 不是文字的檔（epub、docx）：檔名 → 內容。有給的用這個，不用 [SrtFile.content] */
+        bytes: Map<String, ByteArray> = emptyMap(),
+    ): Pair<List<SavedSubtitle>, String?> {
         val merge = SubtitleOutputs.plan(job.outputs, files.map { it.fileName }, extra)
         val dir = store.outputDir(job.id)
-        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("無法建立存放字幕的資料夾")
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("無法建立存放檔案的資料夾")
         for (old in merge.dropped) File(old.privatePath).delete()
 
         val location = exporter.locateVideo(Uri.parse(job.uri))
         val results = files.map { f ->
             val file = File(dir, f.fileName)
-            file.writeText(f.content, Charsets.UTF_8)
+            bytes[f.fileName]?.let(file::writeBytes) ?: file.writeText(f.content, Charsets.UTF_8)
             val previous = job.outputs.firstOrNull { it.fileName == f.fileName }?.exportedUri?.let(Uri::parse)
-            val exported = exporter.export(file, f.fileName, location, previous)
+            val exported = exporter.export(file, f.fileName, location, previous, fallbackDir = fallbackDir(job.kind))
             val saved = SavedSubtitle(
                 kind = f.kind,
                 fileName = f.fileName,
@@ -674,12 +768,14 @@ class VideoSubtitleRunner(
             val uri = old.exportedUri ?: continue
             if (uri !in kept) exporter.delete(Uri.parse(uri))
         }
+        val video = job.kind == JobKind.VIDEO
         val note = when {
             results.any { it.second == null } ->
-                "字幕存在 App 裡了，但無法存到手機的共用儲存空間；可以用「分享」或「另存新檔」取出"
-            results.any { it.second?.nextToVideo == false } ->
+                (if (video) "字幕" else "檔案") + "存在 App 裡了，但無法存到手機的共用儲存空間；可以用「分享」或「另存新檔」取出"
+            // 影片的字幕要在影片旁邊播放器才會自動載入，所以不在旁邊要說；其他的本來就是自己打開，說存在哪裡就好（卡片上有寫）
+            video && results.any { it.second?.nextToVideo == false } ->
                 "無法存在影片旁邊（看不出影片的位置，或系統不允許 App 在那個資料夾建立檔案），已改存到「下載/離線蒟蒻字幕」"
-            results.any { it.second?.renamed == true } ->
+            video && results.any { it.second?.renamed == true } ->
                 "影片旁邊已經有同名的字幕檔，新的字幕存成了另一個檔名，播放器不會自動載入"
             else -> null
         }
@@ -688,6 +784,10 @@ class VideoSubtitleRunner(
 
     companion object {
         private const val TAG = "VideoSubtitleRunner"
+
+        /** 沒辦法存在原檔旁邊時改存哪裡。 */
+        internal fun fallbackDir(kind: JobKind): String =
+            if (kind == JobKind.VIDEO || kind == JobKind.SUBTITLE) SubtitlePaths.FALLBACK_DIR else SubtitlePaths.FALLBACK_DIR_FILES
         const val NPU_STUCK_MESSAGE = "NPU 沒有回應，先停下來了。做好的都有保留，按「重試」會重新開啟 App，從停下的地方接著翻"
         const val CANCELLED_MESSAGE = "已取消，可以按「繼續」從停下來的地方接著做"
 

@@ -39,6 +39,25 @@ enum class VideoJobPhase(val label: String) {
     val running: Boolean get() = this == RECOGNIZING || this == TRANSLATING || this == SAVING
 }
 
+/**
+ * 這個工作的來源是什麼。流程都是同一條（排隊、翻譯、放慢降溫、多份譯文對照），差在一開始的內容怎麼來、最後存成什麼：
+ * 影片和錄音要先辨識語音；字幕檔和文件直接把檔案裡的字讀進來。
+ */
+@Serializable
+enum class JobKind(
+    /** 不用語音辨識：內容是從檔案讀進來的 */
+    val imported: Boolean,
+) {
+    /** 影片 → 字幕檔 */
+    VIDEO(false),
+    /** 現成的字幕檔（.srt…）→ 翻好的字幕檔 */
+    SUBTITLE(true),
+    /** 錄音 → 逐字稿（文字檔） */
+    RECORDING(false),
+    /** 文件（txt、epub、Word、PDF）→ 翻好的文件 */
+    DOCUMENT(true),
+}
+
 /** 每個工作各自的選項。 */
 @Serializable
 data class VideoJobOptions(
@@ -56,6 +75,8 @@ data class VideoJobOptions(
     val llmDevice: LlmDevice? = null,
     /** 這個工作指定用雲端服務翻（[llmModelId] 是 null），不看設定的翻譯模式 */
     val llmCloud: Boolean = false,
+    /** 文件：存成哪一種格式（DocFormat 的名稱）；null = 這種來源預設的（多半和原檔一樣） */
+    val docTarget: String? = null,
 ) {
     /** 要翻的語言和翻成的語言：中文影片翻成日文，其他（日文、自動判斷）翻成中文。 */
     val from: Lang get() = sourceLang ?: Lang.JA
@@ -191,6 +212,8 @@ data class VideoJob(
      * 不是的話是 null。這時 [translatorName] 固定是 [MIX_NAME]。
      */
     val mixBase: String? = null,
+    /** 來源是什麼（見 [JobKind]）；舊的存檔都是影片 */
+    val kind: JobKind = JobKind.VIDEO,
 ) {
     /** 目前這個階段的進度 0～1。 */
     val progress: Float
@@ -201,9 +224,13 @@ data class VideoJob(
             else -> 0f
         }
 
-    /** 整個工作的大略進度 0～1（辨識、翻譯各算一半）。 */
+    /** 整個工作的大略進度 0～1（辨識、翻譯各算一半；從檔案讀進來的只有翻譯）。 */
     val overallProgress: Float
-        get() = if (phase == VideoJobPhase.DONE) 1f else (recognitionProgress + translationProgress) / 2f
+        get() = when {
+            phase == VideoJobPhase.DONE -> 1f
+            kind.imported -> translationProgress
+            else -> (recognitionProgress + translationProgress) / 2f
+        }
 
     /** 可以按「繼續」：失敗、取消的工作，或完成但有幾句翻譯失敗（會只重翻那幾句）。 */
     val canResume: Boolean
@@ -232,6 +259,8 @@ data class RecognitionState(
     val complete: Boolean = false,
     /** 上次讀到這個時間就沒有資料了（離結尾還很遠）；-1 = 沒發生過。同一個地方連續兩次就當作影片只到這裡 */
     val truncatedAtMs: Long = -1,
+    /** 內容是從字幕檔、文件讀進來的：一段就是一句，不拆句、不調時間（見 [CueBuilder.build]） */
+    val verbatim: Boolean = false,
 )
 
 /** 辨識階段目前的存檔內容。 */
@@ -240,7 +269,11 @@ data class RecognitionCheckpoint(
     val resumeMs: Long,
     val complete: Boolean,
     val truncatedAtMs: Long = -1,
-)
+    val verbatim: Boolean = false,
+) {
+    /** 到目前為止的字幕。 */
+    fun cues(): List<SubtitleCue> = CueBuilder.build(segments, verbatim)
+}
 
 /** 一句已處理的翻譯（存檔用）。 */
 @Serializable
@@ -384,14 +417,26 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
     }
 
     fun loadRecognition(id: String): RecognitionCheckpoint {
+        val state = recognitionState(id)
         val segments = readLines(segmentsFile(id)) { json.decodeFromString<RecognizedSegment>(it) }
-            .sortedBy { it.startMs }
-        val state = runCatching {
-            json.decodeFromString<RecognitionState>(recognitionFile(id).readText())
-        }.getOrDefault(RecognitionState())
+            // 讀進來的照檔案裡的順序，不重排（文件沒有時間；穩定排序對字幕檔也沒有影響，但不排最單純）
+            .let { if (state.verbatim) it else it.sortedBy { s -> s.startMs } }
         // 段落是先寫的：中斷點至少要在最後一段的結尾，否則繼續時同一段會被辨識兩次
         val resumeMs = maxOf(state.resumeMs, segments.maxOfOrNull { it.endMs } ?: 0L)
-        return RecognitionCheckpoint(segments, resumeMs, state.complete, state.truncatedAtMs)
+        return RecognitionCheckpoint(segments, resumeMs, state.complete, state.truncatedAtMs, state.verbatim)
+    }
+
+    private fun recognitionState(id: String): RecognitionState = runCatching {
+        json.decodeFromString<RecognitionState>(recognitionFile(id).readText())
+    }.getOrDefault(RecognitionState())
+
+    /**
+     * 字幕檔、文件：把讀進來的內容一次存好，當成「已經辨識完」。之後換模型重翻、繼續，都不用再讀原檔。
+     */
+    fun importSegments(id: String, segments: List<RecognizedSegment>) {
+        dir(id).mkdirs()
+        writeAtomically(segmentsFile(id), segments.joinToString("") { "\n" + json.encodeToString(it) })
+        saveRecognitionState(id, RecognitionState(complete = true, verbatim = true))
     }
 
     fun appendTranslation(id: String, line: TranslatedLine) =
@@ -561,7 +606,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
     }
 
     /** 邊處理邊看全部內容用的（見 [VideoTranscript]）。 */
-    fun transcript(id: String) = VideoTranscript(dir(id))
+    fun transcript(id: String) = VideoTranscript(dir(id), verbatim = { recognitionState(id).verbatim })
 
     fun saveCues(id: String, cues: List<SubtitleCue>) {
         dir(id).mkdirs()

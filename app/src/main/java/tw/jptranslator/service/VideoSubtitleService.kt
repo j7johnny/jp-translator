@@ -51,6 +51,8 @@ import tw.jptranslator.engine.video.PauseReason
 import tw.jptranslator.engine.video.SubtitlePaths
 import tw.jptranslator.engine.video.VideoAudioDecoder
 import tw.jptranslator.engine.video.VideoFailure
+import tw.jptranslator.engine.video.JobImport
+import tw.jptranslator.engine.video.JobKind
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobException
 import tw.jptranslator.engine.video.VideoJobOptions
@@ -517,11 +519,12 @@ class VideoSubtitleService : LifecycleService() {
         }
     }
 
-    private fun openAppIntent(requestCode: Int): PendingIntent = PendingIntent.getActivity(
+    /** 點通知打開 App，停在那一種工具的頁面（[kind] 不知道就是影片轉字幕）。 */
+    private fun openAppIntent(requestCode: Int, kind: JobKind? = null): PendingIntent = PendingIntent.getActivity(
         this,
         requestCode,
         Intent(this, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_TAB, NOTIFICATION_TAB)
+            .putExtra(MainActivity.EXTRA_TAB, tabKey(kind ?: JobKind.VIDEO))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -551,13 +554,13 @@ class VideoSubtitleService : LifecycleService() {
         val notification = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(OverlayPalette.PRIMARY)
-            .setContentTitle("影片字幕已暫停：${job.displayName}")
+            .setContentTitle("${kindNotice(job.kind)}已暫停：${job.displayName}")
             .setContentText(
                 (if (job.pauseReason == PauseReason.BATTERY) "電量太低，充電後再繼續。" else "") +
-                    "做到 ${(job.overallProgress * 100).toInt()}%，會從這裡接著做" + if (waiting > 0) "・還有 $waiting 部" else "",
+                    "做到 ${(job.overallProgress * 100).toInt()}%，會從這裡接著做" + if (waiting > 0) "・還有 $waiting 個" else "",
             )
             .setProgress(100, (job.overallProgress * 100).toInt(), false)
-            .setContentIntent(openAppIntent(5))
+            .setContentIntent(openAppIntent(5, job.kind))
             .addAction(0, "繼續", resume)
             .build()
         runCatching { getSystemService(NotificationManager::class.java).notify(PAUSED_NOTIFICATION_ID, notification) }
@@ -578,14 +581,15 @@ class VideoSubtitleService : LifecycleService() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setContentIntent(openAppIntent(0))
+            .setContentIntent(openAppIntent(0, job?.kind))
         if (job == null) {
-            return builder.setContentTitle("影片字幕").setContentText("準備中…").setProgress(0, 0, true).build()
+            return builder.setContentTitle("背景處理").setContentText("準備中…").setProgress(0, 0, true).build()
         }
         val percent = (job.progress * 100).toInt()
         val text = buildString {
-            append(job.phase.label)
-            when (job.phase) {
+            val reading = job.phase == VideoJobPhase.RECOGNIZING && job.kind.imported
+            append(if (reading) "讀取檔案" else job.phase.label)
+            when (job.phase.takeIf { !reading }) {
                 VideoJobPhase.RECOGNIZING -> {
                     if (job.durationMs > 0) append(" $percent%") else append("（已辨識 ${job.recognizedCount} 段）")
                     if (job.translatedCues > 0) append("・已翻 ${job.translatedCues} 句")
@@ -594,13 +598,13 @@ class VideoSubtitleService : LifecycleService() {
                 else -> {}
             }
             job.etaMs?.let { append("・").append(formatRemaining(it)) }
-            if (waiting > 0) append("・還有 $waiting 部在排隊")
+            if (waiting > 0) append("・還有 $waiting 個在排隊")
             job.heat?.let { append("\n").append(it) }
         }
         val indeterminate = job.phase == VideoJobPhase.QUEUED || job.phase == VideoJobPhase.SAVING ||
             (job.phase == VideoJobPhase.RECOGNIZING && job.durationMs <= 0)
         builder
-            .setContentTitle("影片字幕：${job.displayName}")
+            .setContentTitle("${kindNotice(job.kind)}：${job.displayName}")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setProgress(100, percent, indeterminate)
@@ -616,9 +620,9 @@ class VideoSubtitleService : LifecycleService() {
             VideoJobPhase.DONE -> {
                 val where = job.outputs.firstNotNullOfOrNull { it.exportedPath } ?: "已存在 App 裡"
                 val failed = if (job.failedCues > 0) "（${job.failedCues} 句翻譯失敗，以原文顯示）" else ""
-                "字幕完成：${job.displayName}" to "$where$failed"
+                "${kindNotice(job.kind)}完成：${job.displayName}" to "$where$failed"
             }
-            VideoJobPhase.FAILED -> "字幕失敗：${job.displayName}" to (job.error ?: "發生錯誤")
+            VideoJobPhase.FAILED -> "${kindNotice(job.kind)}失敗：${job.displayName}" to (job.error ?: "發生錯誤")
             else -> return // 使用者自己取消的不用通知
         }
         val stuck = job.phase == VideoJobPhase.FAILED && App.graph.needsRestart(job)
@@ -630,7 +634,7 @@ class VideoSubtitleService : LifecycleService() {
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
-            .setContentIntent(if (stuck) continueIntent(requestCode, job.id) else openAppIntent(requestCode))
+            .setContentIntent(if (stuck) continueIntent(requestCode, job.id) else openAppIntent(requestCode, job.kind))
             .apply { if (stuck) addAction(0, "重新開啟並接著翻", continueIntent(requestCode, job.id)) }
             .build()
         runCatching {
@@ -648,6 +652,17 @@ class VideoSubtitleService : LifecycleService() {
 
         /** 點通知時打開主畫面的哪個分頁（[MainActivity.EXTRA_TAB]）；影片字幕的畫面放在別的分頁時改這裡。 */
         const val NOTIFICATION_TAB = "video"
+
+        /** 通知要打開哪一頁（外殼照這個字把「更多」裡的那一頁推進去）。 */
+        fun tabKey(kind: JobKind): String = when (kind) {
+            JobKind.VIDEO -> NOTIFICATION_TAB
+            JobKind.SUBTITLE -> "tool-subtitle"
+            JobKind.RECORDING -> "tool-recording"
+            JobKind.DOCUMENT -> "tool-document"
+        }
+
+        /** [tabKey] 反過來；不是工具的頁面是 null。 */
+        fun kindOfTab(key: String?): JobKind? = JobKind.entries.firstOrNull { tabKey(it) == key }
 
         private const val CHANNEL_PROGRESS = "video_subtitles"
         private const val CHANNEL_DONE = "video_subtitles_done"
@@ -713,7 +728,7 @@ class VideoSubtitleService : LifecycleService() {
          *   這裡會保留長期讀取權限，App 被關掉後工作才有辦法繼續；其他來源的 Uri 只能在這次開著 App 時處理。
          * @return 工作 id
          */
-        fun enqueue(context: Context, uri: Uri, options: VideoJobOptions = VideoJobOptions()): String {
+        fun enqueue(context: Context, uri: Uri, options: VideoJobOptions = VideoJobOptions(), kind: JobKind = JobKind.VIDEO): String {
             val app = context.applicationContext
             runCatching {
                 app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -726,12 +741,15 @@ class VideoSubtitleService : LifecycleService() {
                     displayName = fallbackName(uri),
                     options = options,
                     createdAt = System.currentTimeMillis(),
+                    kind = kind,
                 ),
             )
             log.i(id, "加入：${options.sourceLang?.label ?: "自動判斷"}・${options.outputMode.name}" + (options.asrModelId?.let { "・語音模型 $it" } ?: ""))
             // 檔名和長度在背景查，查到就更新（排隊中的工作也看得到正確的名稱）
             App.graph.scope.launch(Dispatchers.IO) {
                 SubtitleExporter(app).displayName(uri)?.let { name -> store.update(id) { it.copy(displayName = name) } }
+                // 字幕檔、文件沒有聲音可以量長度
+                if (kind.imported) return@launch
                 runCatching { VideoAudioDecoder.probe(app, uri, options.sourceLang) }.onSuccess { info ->
                     store.update(id, save = true) { if (it.durationMs == 0L) it.copy(durationMs = info.durationMs) else it }
                 }
@@ -1012,8 +1030,12 @@ class VideoSubtitleService : LifecycleService() {
          * @param mode 換一種輸出方式；null = 維持原本的
          * @return 更新後的工作（[VideoJob.outputs] 是新的存檔位置）；工作還沒完成時回傳 null
          */
-        suspend fun reexport(context: Context, jobId: String, mode: SrtMode? = null): VideoJob? =
-            VideoSubtitleRunner(context.applicationContext, store, App.graph).reexport(jobId, mode)
+        suspend fun reexport(context: Context, jobId: String, mode: SrtMode? = null, docTarget: String? = null): VideoJob? =
+            VideoSubtitleRunner(context.applicationContext, store, App.graph).reexport(jobId, mode, docTarget)
+
+        /** 另外多存一個檔（見 [VideoSubtitleRunner.exportExtra]）。 */
+        suspend fun exportExtra(context: Context, jobId: String, mode: SrtMode, docTarget: String? = null, srt: Boolean = false): List<SavedSubtitle>? =
+            VideoSubtitleRunner(context.applicationContext, store, App.graph).exportExtra(jobId, mode, docTarget, srt)
 
         /**
          * 把字幕檔另存到使用者選的位置（ACTION_CREATE_DOCUMENT 回傳的 Uri，建議檔名用 [SavedSubtitle.fileName]）。
@@ -1043,10 +1065,10 @@ class VideoSubtitleService : LifecycleService() {
             } else {
                 Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
             }
-            send.type = SubtitlePaths.MIME_SRT
+            send.type = outputs.map { JobImport.mime(it.fileName) }.distinct().singleOrNull() ?: "*/*"
             send.clipData = clipOf(context, uris)
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            return Intent.createChooser(send, "分享字幕檔").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            return Intent.createChooser(send, "分享").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
         /**
@@ -1075,6 +1097,25 @@ class VideoSubtitleService : LifecycleService() {
             return Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, type)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        /** 通知標題的開頭。 */
+        internal fun kindNotice(kind: JobKind): String = when (kind) {
+            JobKind.VIDEO -> "影片字幕"
+            JobKind.SUBTITLE -> "字幕檔翻譯"
+            JobKind.RECORDING -> "逐字稿"
+            JobKind.DOCUMENT -> "文件翻譯"
+        }
+
+        /** 用其他 App 打開做好的那個檔（翻好的文件、逐字稿）；還沒有是 null。 */
+        fun openOutputIntent(context: Context, jobId: String): Intent? {
+            val output = store.get(jobId)?.outputs?.firstOrNull { !it.extra } ?: return null
+            val uri = privateUri(context, output) ?: return null
+            val view = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, JobImport.mime(output.fileName))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            view.clipData = clipOf(context, listOf(uri))
+            return Intent.createChooser(view, "打開").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
         /** 可以給這個語言用的已下載語音模型（給「這個工作要用哪個模型」的選單；null = 自動判斷中日文）。 */

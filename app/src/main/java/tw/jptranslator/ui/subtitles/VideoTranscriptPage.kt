@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import tw.jptranslator.core.Lang
+import tw.jptranslator.engine.video.JobKind
 import tw.jptranslator.engine.video.SubtitleCue
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobPhase
@@ -170,7 +171,7 @@ internal fun VideoTranscriptView(
                         if (pro && job.versions.isNotEmpty()) TextButton(onClick = onCompare) { Text("對照 ${job.versions.size + 1} 份譯文") }
                         if (pro && job.canRetranslate) TextButton(onClick = onRetranslate) { Text("換模型重翻") }
                     }
-                    if (job.phase != VideoJobPhase.DONE) TimelineBar(timeline(job), job.durationMs, legend = false)
+                    if (job.phase != VideoJobPhase.DONE) TimelineBar(timeline(job), job.durationMs, legend = false, imported = job.kind.imported)
                     Text(
                         if (job.phase.active) progressText(job, pro) else "共 ${shown.size} 句，已翻 ${shown.count { it.translation.isNotBlank() }} 句",
                         style = small, color = scheme.onSurfaceVariant,
@@ -208,9 +209,9 @@ internal fun VideoTranscriptView(
             if (cues != null && shown.isEmpty()) {
                 EmptyState(
                     Icons.Outlined.Subtitles,
-                    if (active) "還沒有辨識到內容" else "沒有內容",
+                    if (active) (if (job.kind.imported) "正在讀取檔案" else "還沒有辨識到內容") else "沒有內容",
                     Modifier.padding(top = 24.dp),
-                    body = if (active) "辨識出來就會出現在這裡。" else null,
+                    body = if (active) (if (job.kind.imported) "讀好就會出現在這裡。" else "辨識出來就會出現在這裡。") else null,
                 )
             }
             LazyColumn(
@@ -219,7 +220,7 @@ internal fun VideoTranscriptView(
                 contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 12.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(shown, key = { it.index }) { CueRow(it, active, job.options.to) }
+                items(shown, key = { it.index }) { CueRow(it, active, job.options.to, timed = job.kind != JobKind.DOCUMENT) }
             }
             if (active && !following) {
                 ExtendedFloatingActionButton(
@@ -235,17 +236,18 @@ internal fun VideoTranscriptView(
 
 /** 一句：時間、原文、譯文（還沒翻、沒翻成功的照實寫）。 */
 @Composable
-private fun CueRow(cue: SubtitleCue, active: Boolean, to: Lang) {
+private fun CueRow(cue: SubtitleCue, active: Boolean, to: Lang, timed: Boolean = true) {
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth()) {
-        Text(clock(cue.startMs), Modifier.width(56.dp).padding(top = 2.dp), style = MaterialTheme.typography.labelMedium, color = scheme.outline)
+        // 文件沒有時間，整行都拿來放字
+        if (timed) Text(clock(cue.startMs), Modifier.width(56.dp).padding(top = 2.dp), style = MaterialTheme.typography.labelMedium, color = scheme.outline)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val from = Lang.fromCode(cue.lang) ?: to.other
             Text(cue.source, style = MaterialTheme.typography.bodyMedium.forLang(from), color = scheme.onSurfaceVariant)
             when {
                 cue.translation.isNotBlank() ->
                     Text(cue.translation, style = MaterialTheme.typography.bodyLarge.forLang(to), color = scheme.onSurface)
-                cue.failed -> Text("沒翻成功（字幕用原文）", style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                cue.failed -> Text("沒翻成功（用原文頂替）", style = MaterialTheme.typography.bodySmall, color = scheme.error)
                 else -> Text(if (active) "等待翻譯…" else "還沒翻", style = MaterialTheme.typography.bodySmall, color = scheme.outline)
             }
         }

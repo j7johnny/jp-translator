@@ -74,7 +74,7 @@ internal fun steps(job: VideoJob): List<JobStep> {
     }.let { if (it >= 0 && done[it]) first else it }
     // 翻譯要等辨識完才接著翻（兩邊都用 CPU）：先前翻的那些停著
     val translationWaits = phase == VideoJobPhase.RECOGNIZING && job.translatingTogether == false
-    return STEP_LABELS.mapIndexed { i, label ->
+    val all = STEP_LABELS.mapIndexed { i, label ->
         val partly = started[i] && part[i] != null
         val state = when {
             done[i] -> StepState.DONE
@@ -90,6 +90,8 @@ internal fun steps(job: VideoJob): List<JobStep> {
         }
         JobStep(label, state, part[i].takeIf { state != StepState.DONE && state != StepState.TODO })
     }
+    // 字幕檔、文件沒有聲音要取、要辨識：前兩格併成「讀取檔案」
+    return if (job.kind.imported) listOf(all[1].copy(label = "讀取檔案", percent = null)) + all.drop(2) else all
 }
 
 private val STEP_LABELS = listOf("取出聲音", "辨識語音", "翻譯", "存檔")

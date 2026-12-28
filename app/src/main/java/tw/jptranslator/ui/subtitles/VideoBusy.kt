@@ -25,6 +25,7 @@ import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.components.AppTopBar
 import tw.jptranslator.ui.components.EmptyState
 import tw.jptranslator.ui.components.PagePadding
+import tw.jptranslator.engine.video.JobKind
 import tw.jptranslator.ui.nav.LocalAppNav
 
 /**
@@ -33,7 +34,7 @@ import tw.jptranslator.ui.nav.LocalAppNav
  */
 @Composable
 fun VideoBusyScreen(title: String, onBack: (() -> Unit)? = null) {
-    Scaffold(topBar = { AppTopBar(if (onBack == null) title else "正在處理影片", onBack = onBack) }) { padding ->
+    Scaffold(topBar = { AppTopBar(if (onBack == null) title else "正在背景處理", onBack = onBack) }) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.Center,
@@ -51,10 +52,12 @@ fun VideoBusyCard(feature: String, modifier: Modifier = Modifier) {
     val jobs by VideoSubtitleBus.jobs.collectAsState()
     val job = jobs.firstOrNull { it.phase.running }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // 在跑的可能是影片、字幕檔、錄音或文件，說法跟著換
+        val what = job?.kind?.text?.item ?: "影片"
         EmptyState(
-            Icons.Outlined.Movie,
-            "正在處理影片，「$feature」先停用",
-            body = "處理影片會把手機的運算能力用滿。先暫停影片就能用，之後會從停下來的地方接著做。",
+            job?.kind?.text?.icon ?: Icons.Outlined.Movie,
+            "正在處理$what，「$feature」先停用",
+            body = "處理${what}會把手機的運算能力用滿。先暫停就能用，之後會從停下來的地方接著做。",
         )
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = PagePadding),
@@ -65,7 +68,7 @@ fun VideoBusyCard(feature: String, modifier: Modifier = Modifier) {
                 if (job != null) {
                     Text(job.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     // 和影片轉字幕那一頁同一條時間軸：淺色是辨識好的，深色是翻好的
-                    TimelineBar(timeline(job), job.durationMs, legend = false)
+                    TimelineBar(timeline(job), job.durationMs, legend = false, imported = job.kind.imported)
                     Text(subtitleLine(job), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     heatAdvice(job.heatLevel, job.charging)?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -76,8 +79,8 @@ fun VideoBusyCard(feature: String, modifier: Modifier = Modifier) {
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = PagePadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { VideoSubtitleService.pause() }, Modifier.fillMaxWidth(), enabled = job != null) { Text("暫停影片") }
-            OutlinedButton(onClick = { nav.openVideo() }, Modifier.fillMaxWidth()) { Text("看處理進度") }
+            Button(onClick = { VideoSubtitleService.pause() }, Modifier.fillMaxWidth(), enabled = job != null) { Text("暫停") }
+            OutlinedButton(onClick = { nav.openTool(job?.kind ?: JobKind.VIDEO) }, Modifier.fillMaxWidth()) { Text("看處理進度") }
         }
     }
 }

@@ -224,7 +224,7 @@ abstract class VisualBase(protected val dark: Boolean) {
         screen: Boolean = false,
         allow: List<String> = emptyList(),
     ) {
-        val requested = tab.takeIf { it == "video" || it == "settings" || it == "models" }
+        val requested = tab.takeIf { it == "video" || it.startsWith("tool-") || it == "settings" || it == "models" }
         if (requested == null) g.settings.update { it.copy(lastTab = tab) }
         shot(name, before, onboarded, whatsNew, screen, allow) {
             AppRoot(MutableStateFlow(null), MutableStateFlow(requested), MutableStateFlow(null))

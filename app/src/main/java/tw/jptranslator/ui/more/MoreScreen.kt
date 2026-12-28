@@ -30,6 +30,8 @@ import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.Recommended
 import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.engine.video.JobKind
+import tw.jptranslator.ui.subtitles.text
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.FeaturePage
 import tw.jptranslator.ui.components.PagePadding
@@ -71,8 +73,16 @@ fun MoreScreen() {
                 )
             }
             SettingsGroup("工具") {
-                SettingsItem("影片轉字幕", body = videoLine(jobs), icon = Icons.Outlined.Movie, onClick = { nav.openVideo() })
-                HorizontalDivider(Modifier.padding(start = 56.dp))
+                // 這四個用的是同一條背景佇列，每一列寫自己那一種現在的狀況
+                JobKind.entries.forEach { kind ->
+                    SettingsItem(
+                        kind.text.title,
+                        body = toolLine(kind, jobs),
+                        icon = kind.text.icon,
+                        onClick = { nav.openTool(kind) },
+                    )
+                    HorizontalDivider(Modifier.padding(start = 56.dp))
+                }
                 SettingsItem(
                     "常用句",
                     body = "${Phrases.categories.size} 類・${Phrases.categories.sumOf { it.items.size }} 句",
@@ -101,23 +111,38 @@ fun MoreScreen() {
     }
 }
 
-/** 影片轉字幕那一列的狀態：「2 部處理中・第 1 部 62%」「3 個字幕檔」。 */
-internal fun videoLine(jobs: List<VideoJob>): String {
+/** 工具那幾列的狀態：「2 部處理中・第 1 部 62%」「3 個做好了」；還沒用過就寫它是做什麼的。 */
+internal fun toolLine(kind: JobKind, all: List<VideoJob>): String {
+    val words = kind.text
+    val jobs = all.filter { it.kind == kind }
     val active = jobs.filter { it.phase.running || it.phase == VideoJobPhase.QUEUED }
     val running = jobs.firstOrNull { it.phase.running }
     val paused = jobs.count { it.phase == VideoJobPhase.PAUSED }
     val done = jobs.count { it.phase == VideoJobPhase.DONE }
+    val finished = when (kind) {
+        JobKind.VIDEO, JobKind.SUBTITLE -> "$done 個字幕檔"
+        JobKind.RECORDING -> "$done 份逐字稿"
+        JobKind.DOCUMENT -> "$done 份翻好了"
+    }
     return when {
         running != null -> {
             val percent = "${(running.overallProgress.coerceIn(0f, 1f) * 100).toInt()}%"
-            if (active.size > 1) "${active.size} 部處理中・第 1 部 $percent" else "處理中・$percent"
+            if (active.size > 1) "${active.size} ${words.unit}處理中・第 1 ${words.unit} $percent" else "處理中・$percent"
         }
-        active.isNotEmpty() -> "${active.size} 部排隊中"
-        paused > 0 -> "$paused 部已暫停" + if (done > 0) "・$done 個字幕檔" else ""
-        done > 0 -> "$done 個字幕檔"
-        else -> "還沒有轉過影片"
+        active.isNotEmpty() -> "${active.size} ${words.unit}排隊中"
+        paused > 0 -> "$paused ${words.unit}已暫停" + if (done > 0) "・$finished" else ""
+        done > 0 -> finished
+        else -> when (kind) {
+            JobKind.VIDEO -> "還沒有轉過影片"
+            JobKind.SUBTITLE -> "把現成的 .srt 翻成中文"
+            JobKind.RECORDING -> "現場錄音或選錄音檔"
+            JobKind.DOCUMENT -> "txt、epub、Word、PDF"
+        }
     }
 }
+
+/** 影片轉字幕那一列的狀態（舊的名字，測試還在用）。 */
+internal fun videoLine(jobs: List<VideoJob>): String = toolLine(JobKind.VIDEO, jobs)
 
 /** 下載內容那一列的狀態：「標準・已下載 3.9 GB」「標準・還缺 1.4 GB」「正在下載 42%」「1 個下載失敗」。 */
 internal fun downloadsLine(settings: Settings, states: Map<String, InstallState>, models: ModelManager): String {

@@ -79,7 +79,13 @@ class SubtitleExporter(private val context: Context) {
      * @param previous 這個工作上次匯出同一個檔的 Uri；還在的話直接覆蓋，不會多出「檔名 (1).srt」
      * @return 存到哪裡；兩個地方都存不進去時回傳 null（私有空間那一份還在）
      */
-    fun export(file: File, fileName: String, location: VideoLocation?, previous: Uri? = null): Exported? {
+    fun export(
+        file: File,
+        fileName: String,
+        location: VideoLocation?,
+        previous: Uri? = null,
+        fallbackDir: String = SubtitlePaths.FALLBACK_DIR,
+    ): Exported? {
         if (location != null && location.relativeDir.isNotEmpty()) {
             val volume = mediaVolume(location.volume)
             if (volume != null) {
@@ -94,8 +100,8 @@ class SubtitleExporter(private val context: Context) {
         val downloads = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         // 下載資料夾裡同名的檔可能是另一部同名影片的字幕，只有確定是這個工作上次存的才覆蓋
         val reusable = previous?.takeIf { it.authority == MediaStore.AUTHORITY && sameName(it, fileName) }
-        return save(file, fileName, downloads, SubtitlePaths.FALLBACK_DIR, reusable)?.let { uri ->
-            describe(uri, SubtitlePaths.PRIMARY, SubtitlePaths.FALLBACK_DIR, fileName, nextToVideo = false)
+        return save(file, fileName, downloads, fallbackDir, reusable)?.let { uri ->
+            describe(uri, SubtitlePaths.PRIMARY, fallbackDir, fileName, nextToVideo = false)
         }
     }
 
@@ -151,7 +157,7 @@ class SubtitleExporter(private val context: Context) {
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, SubtitlePaths.MIME_SRT)
+            put(MediaStore.MediaColumns.MIME_TYPE, JobImport.mime(fileName))
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
             // 寫完之前先標成處理中，其他 App 不會讀到寫到一半的檔
             put(MediaStore.MediaColumns.IS_PENDING, 1)

@@ -64,6 +64,9 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.service.SubtitleBus
 import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.engine.video.JobKind
+import tw.jptranslator.ui.nav.toolPage
+import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.camera.CameraScreen
 import tw.jptranslator.ui.camera.CameraViewModel
 import tw.jptranslator.ui.common.CrashReportDialog
@@ -130,7 +133,7 @@ internal fun AppRoot(
     }
     val stack = rememberSaveable(saver = RouteStackSaver) {
         // 影片轉字幕的通知：一開始就停在「更多」裡的那一頁
-        if (requestedTab.value == "video") mutableStateListOf(Route(Page.VIDEO)) else mutableStateListOf()
+        VideoSubtitleService.kindOfTab(requestedTab.value)?.let { mutableStateListOf(Route(toolPage(it))) } ?: mutableStateListOf()
     }
     val requested by requestedTab.collectAsState()
     val start by requestedStart.collectAsState()
@@ -148,8 +151,8 @@ internal fun AppRoot(
                 // 模型下載的通知
                 "models" -> stack.add(Route(Page.DOWNLOADS))
                 "settings" -> stack.add(Route(Page.SETTINGS))
-                // 影片轉字幕的通知：「更多」裡的那一頁
-                "video" -> stack.add(Route(Page.VIDEO))
+                // 影片轉字幕（和其他三個工具）的通知：「更多」裡的那一頁
+                else -> VideoSubtitleService.kindOfTab(key)?.let { stack.add(Route(toolPage(it))) }
             }
             (Tab.fromKey(key) ?: Tab.MORE.takeIf { key == "models" || key == "settings" })?.let { go(it) }
             requestedTab.value = null
@@ -347,6 +350,9 @@ private fun RoutePage(route: Route, videoRunning: Boolean) {
         Page.SETTINGS -> SettingsHome()
         Page.BUBBLE_LOOK -> SubPage("浮動按鈕外觀", onBack = nav.back) { BubbleLookPanel() }
         Page.VIDEO -> VideoSubtitleScreen()
+        Page.SUBTITLE_FILES -> VideoSubtitleScreen(JobKind.SUBTITLE)
+        Page.RECORDINGS -> VideoSubtitleScreen(JobKind.RECORDING)
+        Page.DOCUMENTS -> VideoSubtitleScreen(JobKind.DOCUMENT)
         Page.PHRASES -> PhrasesScreen()
         Page.DOWNLOADS -> DownloadsScreen()
         Page.MEMORY -> MemorySettingsScreen()

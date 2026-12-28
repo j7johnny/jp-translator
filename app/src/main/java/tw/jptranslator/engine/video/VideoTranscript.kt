@@ -12,7 +12,7 @@ import java.io.RandomAccessFile
  * 處理中會一直重讀，所以記住讀到哪裡，每次只讀新加的幾行：長片有上千句，每秒整個重讀一次只會讓手機更熱。
  * 不是執行緒安全的，同一個物件不要同時呼叫。
  */
-class VideoTranscript(private val dir: File) {
+class VideoTranscript(private val dir: File, private val verbatim: () -> Boolean = { false }) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
     private inner class Tail(name: String, val onLine: (String) -> Boolean, val onReset: () -> Unit) {
@@ -71,7 +71,7 @@ class VideoTranscript(private val dir: File) {
         val a = runCatching { segmentTail.read() }.getOrDefault(false)
         val b = runCatching { lineTail.read() }.getOrDefault(false)
         if (a || b) {
-            cues = CueBuilder.build(segments).map { cue ->
+            cues = CueBuilder.build(segments, verbatim()).map { cue ->
                 val line = lines[cue.index]?.takeIf { it.source == cue.source } ?: return@map cue
                 if (line.ok && line.translation.isNotBlank()) cue.copy(translation = line.translation) else cue.copy(failed = true)
             }

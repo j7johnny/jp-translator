@@ -135,13 +135,20 @@ private fun StepDot(step: JobStep) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TimelineBar(timeline: Timeline, durationMs: Long, modifier: Modifier = Modifier, legend: Boolean = true) {
+internal fun TimelineBar(
+    timeline: Timeline,
+    durationMs: Long,
+    modifier: Modifier = Modifier,
+    legend: Boolean = true,
+    /** 字幕檔、文件：沒有「辨識」這一段，整條只有翻好多少 */
+    imported: Boolean = false,
+) {
     val scheme = MaterialTheme.colorScheme
     val small = MaterialTheme.typography.labelMedium
     val dark = scheme.primary
     // 同一個顏色調淡：深色主題、跟隨系統色彩時一樣分得出深淺
     val light = scheme.primary.copy(alpha = 0.38f)
-    val spoken = "已翻好 ${percent(timeline.translated)}%，已辨識 ${percent(timeline.recognized)}%"
+    val spoken = "已翻好 ${percent(timeline.translated)}%" + if (imported) "" else "，已辨識 ${percent(timeline.recognized)}%"
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
             Modifier
@@ -151,16 +158,18 @@ internal fun TimelineBar(timeline: Timeline, durationMs: Long, modifier: Modifie
                 .background(scheme.surfaceContainerHighest)
                 .clearAndSetSemantics { contentDescription = spoken },
         ) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(timeline.recognized).background(light))
+            if (!imported) Box(Modifier.fillMaxHeight().fillMaxWidth(timeline.recognized).background(light))
             Box(Modifier.fillMaxHeight().fillMaxWidth(timeline.translated).background(dark))
         }
         if (legend) {
             // 字體放大時放不下一行就換行
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 LegendItem(dark, "翻好 ${percent(timeline.translated)}%")
-                LegendItem(light, "辨識好 ${percent(timeline.recognized)}%")
-                Spacer(Modifier.weight(1f))
-                Text(if (durationMs > 0) "共 ${clock(durationMs)}" else "長度還不知道", style = small, color = scheme.onSurfaceVariant, maxLines = 1)
+                if (!imported) {
+                    LegendItem(light, "辨識好 ${percent(timeline.recognized)}%")
+                    Spacer(Modifier.weight(1f))
+                    Text(if (durationMs > 0) "共 ${clock(durationMs)}" else "長度還不知道", style = small, color = scheme.onSurfaceVariant, maxLines = 1)
+                }
             }
         }
     }

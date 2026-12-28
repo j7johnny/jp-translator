@@ -78,14 +78,14 @@ internal fun pauseText(job: VideoJob): String = when (job.pauseReason) {
     // 電量低的訊息裡有當時剩多少
     PauseReason.BATTERY -> job.error ?: "電量太低，先停下來了。充電後按「繼續」會從停下的地方接著做"
     PauseReason.RESTART -> "NPU 沒有回應，要重新開啟 App 才能接著翻。按「繼續」會自己重新開啟。"
-    null -> "已辨識 ${job.recognizedCount} 句、翻好 ${job.translatedCues} 句，按「繼續」從這裡接著做。"
+    null -> (if (job.kind.imported) "" else "已辨識 ${job.recognizedCount} 句、") + "翻好 ${job.translatedCues} 句，按「繼續」從這裡接著做。"
 }
 
 /** 失敗時停在哪裡，一行：「停在辨識語音 12:03」「停在翻譯第 132 句」。 */
 internal fun failureShort(job: VideoJob): String {
     val f = job.failure ?: return "失敗・做到 ${percent(job.overallProgress)}%"
     return when (f.step) {
-        VideoJobPhase.RECOGNIZING -> "停在辨識語音" + (f.atMs?.let { " ${clock(it)}" } ?: "")
+        VideoJobPhase.RECOGNIZING -> if (job.kind.imported) "停在讀取檔案" else "停在辨識語音" + (f.atMs?.let { " ${clock(it)}" } ?: "")
         VideoJobPhase.TRANSLATING -> "停在翻譯" + (f.cue?.let { "第 $it 句" } ?: "")
         VideoJobPhase.SAVING -> "停在存檔"
         else -> "還沒開始就停了"
@@ -95,8 +95,8 @@ internal fun failureShort(job: VideoJob): String {
 /** 處理中的進度，一行字（通知、逐句內容頁、「處理影片中」的說明用）。[pro]：專業模式才寫模型名稱。 */
 internal fun progressText(job: VideoJob, pro: Boolean = false): String = buildString {
     when (job.phase) {
-        VideoJobPhase.QUEUED -> append("等前面的影片處理完")
-        VideoJobPhase.RECOGNIZING -> {
+        VideoJobPhase.QUEUED -> append("等前面的處理完")
+        VideoJobPhase.RECOGNIZING -> if (job.kind.imported) append("讀取檔案") else {
             append("辨識語音 ${percent(job.recognitionProgress)}%")
             if (job.recognizedCount > 0) append("・已辨識 ${job.recognizedCount} 句")
             if (job.translatedCues > 0) append("・已翻 ${job.translatedCues} 句")
@@ -134,7 +134,7 @@ internal fun heatSummary(job: VideoJob): String? = listOfNotNull(
 internal fun detailLines(job: VideoJob): List<String> {
     val s = job.stats
     val lines = ArrayList<String>()
-    lines += "辨識：" + listOfNotNull(
+    if (!job.kind.imported) lines += "辨識：" + listOfNotNull(
         job.asrWhere() ?: "還沒開始",
         s.recognizeSpeed?.let {
             "%.1f 倍速（影片 %s／用了 %s）".format(Locale.US, it, clock(s.audioMs), duration(s.recognizeMs - s.recognizeRestMs))
@@ -143,7 +143,7 @@ internal fun detailLines(job: VideoJob): List<String> {
     lines += "翻譯：" + listOfNotNull(
         job.translatorName ?: "還沒開始",
         s.linesPerSecond?.let { "每秒 %.1f 句（%d 句／%s）".format(Locale.US, it, s.lines, duration(s.translateMs)) },
-        when (job.translatingTogether) {
+        when (job.translatingTogether.takeIf { !job.kind.imported }) {
             true -> "和辨識同時"
             false -> "等辨識完才翻"
             null -> null

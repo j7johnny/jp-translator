@@ -14,6 +14,8 @@ data class RecognizedSegment(
     val text: String,
     /** 這段話的語言（Lang.code：ja / zh） */
     val lang: String = "ja",
+    /** 文件才有：這一句屬於原檔的第幾段（太長的段落會拆成幾句翻，存檔時照這個接回去）；其他是 -1 */
+    val block: Int = -1,
 )
 
 /** 一句字幕。 */
@@ -31,6 +33,8 @@ data class SubtitleCue(
     val translation: String = "",
     /** 翻譯失敗（字幕檔裡這一句會用原文頂替） */
     val failed: Boolean = false,
+    /** 文件才有：屬於原檔的第幾段（見 [RecognizedSegment.block]）；其他是 -1 */
+    val block: Int = -1,
 ) {
     /** 中文字幕要顯示的文字：沒有譯文時用原文頂替。 */
     val display: String get() = translation.ifBlank { source }
@@ -116,6 +120,13 @@ object CueBuilder {
 
     /** [segment] 是第幾段話：同一段話拆出來的幾句，交界時間只是依字數估的。 */
     private class Draft(var start: Long, var end: Long, val text: String, val lang: String, val weight: Int, val segment: Int)
+
+    /**
+     * [verbatim]：這些不是辨識出來的，是從字幕檔、文件讀進來的——一段就是一句，時間和文字都不動
+     * （不拆句、不調時間；字幕檔本來的時間最準，文件根本沒有時間）。
+     */
+    fun build(segments: List<RecognizedSegment>, verbatim: Boolean, config: CueConfig = CueConfig()): List<SubtitleCue> =
+        if (verbatim) segments.mapIndexed { i, s -> SubtitleCue(i + 1, s.startMs, s.endMs, s.text, s.lang, block = s.block) } else build(segments, config)
 
     fun build(segments: List<RecognizedSegment>, config: CueConfig = CueConfig()): List<SubtitleCue> {
         val drafts = ArrayList<Draft>()

@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.nav
 
+import tw.jptranslator.engine.video.JobKind
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
@@ -35,7 +36,7 @@ enum class Tab(val key: String, val label: String, val icon: ImageVector, val se
          */
         fun fromKey(key: String?): Tab? = when (key) {
             "text", "conversation" -> TRANSLATE
-            "video" -> MORE
+            "video", "tool-subtitle", "tool-recording", "tool-document" -> MORE
             else -> entries.firstOrNull { it.key == key }
         }
     }
@@ -50,6 +51,9 @@ enum class Page {
 
     /** 影片轉字幕：工作清單 → 逐句內容。 */
     VIDEO,
+    SUBTITLE_FILES,
+    RECORDINGS,
+    DOCUMENTS,
 
     /** 常用句。 */
     PHRASES,
@@ -109,6 +113,9 @@ class AppNav(
     /** 影片轉字幕（在「更多」裡）。 */
     fun openVideo() = open(Route(Page.VIDEO))
 
+    /** 「更多 → 工具」的四個工具：影片轉字幕、字幕檔翻譯、錄音轉逐字稿、文件翻譯。 */
+    fun openTool(kind: JobKind) = open(Route(toolPage(kind)))
+
     fun openPhrases() = open(Route(Page.PHRASES))
 
     /** 下載內容：換組合、補下載。 */
@@ -133,3 +140,11 @@ val LocalAppNav = staticCompositionLocalOf { AppNav() }
 
 /** 目前這一頁是哪一種功能（決定引擎晶片顯示、引擎面板切換的是哪一組模型）。 */
 val LocalUseCase = staticCompositionLocalOf<UseCase?> { null }
+
+/** 四個工具各自的頁面。 */
+fun toolPage(kind: JobKind): Page = when (kind) {
+    JobKind.VIDEO -> Page.VIDEO
+    JobKind.SUBTITLE -> Page.SUBTITLE_FILES
+    JobKind.RECORDING -> Page.RECORDINGS
+    JobKind.DOCUMENT -> Page.DOCUMENTS
+}

@@ -112,6 +112,9 @@ object SubtitlePaths {
     /** 沒辦法存在影片旁邊時改存這裡。 */
     const val FALLBACK_DIR = "Download/離線蒟蒻字幕/"
 
+    /** 逐字稿、翻好的文件沒辦法存在原檔旁邊時存這裡。 */
+    const val FALLBACK_DIR_FILES = "Download/離線蒟蒻/"
+
     const val MIME_SRT = "application/x-subrip"
 
     private val EXTENSION = Regex("""\.[A-Za-z0-9]{1,5}$""")

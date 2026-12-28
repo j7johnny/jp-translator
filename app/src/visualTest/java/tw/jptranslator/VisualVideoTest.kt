@@ -17,6 +17,8 @@ import org.robolectric.annotation.GraphicsMode
 import tw.jptranslator.core.AppLog
 import tw.jptranslator.core.NpuCheckState
 import tw.jptranslator.engine.video.HeatLevel
+import tw.jptranslator.engine.video.JobKind
+import tw.jptranslator.engine.video.VideoJobOptions
 import tw.jptranslator.engine.video.PauseReason
 import tw.jptranslator.engine.video.PreviewLine
 import tw.jptranslator.engine.video.RecognizedSegment
@@ -33,6 +35,9 @@ import tw.jptranslator.engine.video.VideoStats
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.subtitles.ExportContent
+import tw.jptranslator.ui.subtitles.FileExportContent
+import tw.jptranslator.ui.subtitles.RecordContent
+import tw.jptranslator.ui.subtitles.ToolHelpContent
 import tw.jptranslator.ui.subtitles.RetranslateContent
 import tw.jptranslator.ui.subtitles.VideoCompareView
 import tw.jptranslator.ui.subtitles.VideoHelpContent
@@ -416,6 +421,125 @@ class VisualVideoTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun helpOpen() = sheet("S7-sheet-help-open") { VideoHelpContent(expanded = setOf(0)) }
+
+    // ── S15 字幕檔翻譯、錄音轉逐字稿、文件翻譯 ────────────────────
+
+    private fun novel(phase: VideoJobPhase = VideoJobPhase.TRANSLATING) = VideoJob(
+        id = "n", uri = "content://x/9", displayName = "吾輩は猫である.epub", kind = JobKind.DOCUMENT, phase = phase,
+        recognitionProgress = 1f, translationProgress = 0.37f, recognizedCount = 4210, totalCues = 4210, translatedCues = 1558,
+        elapsedMs = 31 * 60_000L, etaMs = 52 * 60_000L, translatorName = "Hy-MT3 1.8B（翻譯專用）・CPU",
+        heatLevel = HeatLevel.COOL, batteryC = 37.1f, batteryPercent = 64, charging = true, createdAt = 5,
+        preview = listOf(PreviewLine(1557, "吾輩は猫である。名前はまだ無い。", "我是貓。還沒有名字。")),
+    )
+
+    private fun report() = VideoJob(
+        id = "r", uri = "content://x/8", displayName = "取扱説明書.pdf", kind = JobKind.DOCUMENT, phase = VideoJobPhase.DONE,
+        recognitionProgress = 1f, translationProgress = 1f, recognizedCount = 380, totalCues = 380, translatedCues = 380,
+        elapsedMs = 6 * 60_000L, translatorName = "Hy-MT3 1.8B（翻譯專用）・CPU", createdAt = 4, finishedAt = 6,
+        options = VideoJobOptions(outputMode = SrtMode.ZH_ONLY),
+        outputs = listOf(SavedSubtitle(SubtitleKind.ZH, "取扱説明書.zh-TW.docx", "/x", "content://y", "內部儲存空間/Download/離線蒟蒻/取扱説明書.zh-TW.docx", true, label = "只有譯文・Word")),
+    )
+
+    private fun subs() = VideoJob(
+        id = "s", uri = "content://x/7", displayName = "孤独のグルメ 第4話.ja.srt", kind = JobKind.SUBTITLE, phase = VideoJobPhase.DONE,
+        durationMs = 24 * 60_000L, recognitionProgress = 1f, translationProgress = 1f, recognizedCount = 331, totalCues = 331, translatedCues = 331,
+        elapsedMs = 3 * 60_000L, translatorName = "Hy-MT3 1.8B（翻譯專用）・CPU", createdAt = 4, finishedAt = 6,
+        outputs = listOf(SavedSubtitle(SubtitleKind.ZH, "孤独のグルメ 第4話.zh-TW.srt", "/x", "content://y", "內部儲存空間/Movies/孤独のグルメ 第4話.zh-TW.srt", true)),
+    )
+
+    private fun memo() = VideoJob(
+        id = "m", uri = "content://x/6", displayName = "錄音 2026-12-28 14.05.11.m4a", kind = JobKind.RECORDING, phase = VideoJobPhase.DONE,
+        durationMs = 18 * 60_000L, recognitionProgress = 1f, translationProgress = 1f, recognizedCount = 142, totalCues = 142, translatedCues = 142,
+        elapsedMs = 5 * 60_000L, asrModelName = "Haas-ja v1.5", translatorName = "Hy-MT3 1.8B（翻譯專用）・CPU", createdAt = 4, finishedAt = 6,
+        options = VideoJobOptions(outputMode = SrtMode.SOURCE_FIRST),
+        outputs = listOf(SavedSubtitle(SubtitleKind.BILINGUAL, "錄音 2026-12-28 14.05.11.逐字稿.txt", "/x", "content://y", "內部儲存空間/Download/離線蒟蒻/錄音 2026-12-28 14.05.11.逐字稿.txt", true, label = "逐字稿・原文和譯文")),
+    )
+
+    @Test
+    fun toolsInMore() {
+        standardModels()
+        withJobs(done(), novel(), subs(), running = true) { app("S15-more-tools", "more") }
+    }
+
+    @Test
+    fun subtitleFilesEmpty() {
+        standardModels()
+        app("S15-subtitle-empty", "tool-subtitle")
+    }
+
+    @Test
+    fun subtitleFilesDone() {
+        standardModels()
+        withJobs(subs()) { app("S15-subtitle-done", "tool-subtitle") }
+    }
+
+    @Test
+    fun recordingsEmpty() {
+        standardModels()
+        app("S15-recording-empty", "tool-recording")
+    }
+
+    @Test
+    fun recordingsDone() {
+        standardModels()
+        withJobs(memo()) { app("S15-recording-done", "tool-recording") }
+    }
+
+    @Test
+    fun documentsEmpty() {
+        standardModels()
+        app("S15-document-empty", "tool-document")
+    }
+
+    @Test
+    fun documentsWorking() {
+        standardModels()
+        withJobs(report(), novel(), running = true) { app("S15-document-working", "tool-document") }
+    }
+
+    /** 別的工具正在跑：這一頁說明要排隊。 */
+    @Test
+    fun documentsWhileVideoRuns() {
+        standardModels()
+        withJobs(working(), running = true) { app("S15-document-other-running", "tool-document") }
+    }
+
+    @Test
+    fun documentCard() = card("S15-card-document", novel())
+
+    @Test
+    fun documentTranscript() = shot("S15-document-transcript") {
+        val lines = listOf(
+            "吾輩は猫である。名前はまだ無い。" to "我是貓。還沒有名字。",
+            "どこで生れたかとんと見当がつかぬ。" to "完全不知道自己是在哪裡出生的。",
+            "何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。" to "只記得在一個昏暗潮濕的地方喵喵地哭著。",
+            "吾輩はここで始めて人間というものを見た。" to "",
+        )
+        VideoTranscriptView(novel(), lines.mapIndexed { i, (a, b) -> SubtitleCue(i + 1, i.toLong(), i.toLong(), a, translation = b, lang = "ja", block = i) })
+    }
+
+    @Test
+    fun documentExport() = sheet("S15-sheet-export-document") { FileExportContent(report()) }
+
+    @Test
+    fun recordingExport() = sheet("S15-sheet-export-recording") { FileExportContent(memo()) }
+
+    @Test
+    fun recordSheet() = sheet("S15-sheet-record") { RecordContent(active = true, seconds = 83, level = 0.42f) }
+
+    @Test
+    fun documentOptions() = sheet("S15-sheet-options-document") {
+        VideoOptionsContent(VideoOptionsState(mode = SrtMode.ZH_ONLY), kind = JobKind.DOCUMENT)
+    }
+
+    @Test
+    fun documentHelp() = sheet("S15-sheet-help-document") { ToolHelpContent(JobKind.DOCUMENT) }
+
+    @Test
+    fun recordingHelp() = sheet("S15-sheet-help-recording") { ToolHelpContent(JobKind.RECORDING) }
+
+    @Test
+    fun subtitleHelp() = sheet("S15-sheet-help-subtitle") { ToolHelpContent(JobKind.SUBTITLE) }
 
     // ── S7 處理影片時，其他頁面 ──────────────────────────────────
 

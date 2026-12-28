@@ -68,12 +68,19 @@ import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NpuCheckState
 import tw.jptranslator.engine.video.SrtMode
+import tw.jptranslator.engine.video.JobKind
+import tw.jptranslator.engine.video.SubtitleExporter
+import tw.jptranslator.engine.doc.DocFormat
+import tw.jptranslator.engine.doc.SubtitleFiles
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.FolderOpen
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobOptions
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.service.VideoSubtitleService
@@ -192,7 +199,7 @@ internal class VideoReadiness(
 }
 
 @Composable
-internal fun rememberVideoReadiness(options: VideoOptionsState): VideoReadiness {
+internal fun rememberVideoReadiness(options: VideoOptionsState, kind: JobKind = JobKind.VIDEO): VideoReadiness {
     val g = App.graph
     val settings by g.settings.state.collectAsState()
     val states by g.models.states.collectAsState()
@@ -201,9 +208,12 @@ internal fun rememberVideoReadiness(options: VideoOptionsState): VideoReadiness 
     val quick = remember { g.models.spec(FAST_ASR) }
     val pro = settings.proMode
     // 替這一批另外指定語音模型是專業模式的事：簡易模式照組合裡的模型（畫面上也不出現模型名稱）
-    val useFast = pro && options.fast && lang == Lang.JA && quick != null
+    // 字幕檔、文件不用聽聲音：語音模型有沒有都沒關係
+    val useFast = pro && options.fast && lang == Lang.JA && quick != null && !kind.imported
     val quickState = states[FAST_ASR]
-    val hasAsr = remember(states, settings, lang) { g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrEnabled }
+    val hasAsr = remember(states, settings, lang, kind) {
+        kind.imported || g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrEnabled
+    }
     val canTranslate = remember(states, settings, from) { g.translator.localModel(UseCase.VIDEO_SUBTITLE, from) != null || settings.cloudReady }
     val anyLocal = remember(states, settings) { g.translator.localModel(UseCase.VIDEO_SUBTITLE) != null }
     val normal = remember(states, settings, lang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE) }
@@ -215,7 +225,7 @@ internal fun rememberVideoReadiness(options: VideoOptionsState): VideoReadiness 
         normalAsr = normal,
         quick = quick,
         // 本來就用 Haas v1.5 時沒有什麼好選的
-        canSwitch = pro && lang == Lang.JA && quick != null && normal?.id != FAST_ASR,
+        canSwitch = pro && lang == Lang.JA && quick != null && normal?.id != FAST_ASR && !kind.imported,
         useFast = useFast,
         quickInstalled = quickState is InstallState.Installed,
         needQuick = useFast && quickState !is InstallState.Installed,
@@ -225,6 +235,14 @@ internal fun rememberVideoReadiness(options: VideoOptionsState): VideoReadiness 
 }
 
 internal class VideoPageState(
+    /** 這一頁是哪個工具（影片轉字幕、字幕檔翻譯、錄音轉逐字稿、文件翻譯） */
+    val kind: JobKind,
+    /** 錄音的面板開著（錄音轉逐字稿才有） */
+    val recording: Boolean,
+    val record: () -> Unit,
+    val stopRecording: () -> Unit,
+    /** 錄好了：加進清單開始處理 */
+    val recorded: (Uri) -> Unit,
     val options: VideoOptionsState,
     val ready: VideoReadiness,
     val listState: LazyListState,
@@ -254,11 +272,13 @@ private val UriListSaver: Saver<List<Uri>, Any> = listSaver<List<Uri>, String>(
 )
 
 @Composable
-internal fun rememberVideoPageState(): VideoPageState {
+internal fun rememberVideoPageState(kind: JobKind = JobKind.VIDEO): VideoPageState {
     val context = LocalContext.current
     val messenger = LocalMessenger.current
-    val options = rememberSaveable(saver = VideoOptionsState.Saver) { VideoOptionsState() }
-    val ready = rememberVideoReadiness(options)
+    val words = kind.text
+    val options = rememberSaveable(saver = VideoOptionsState.Saver) { VideoOptionsState(mode = words.modes.first().first) }
+    val ready = rememberVideoReadiness(options, kind)
+    var recording by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var compareId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -286,15 +306,29 @@ internal fun rememberVideoPageState(): VideoPageState {
             if (runCatching { context.startActivity(intent) }.isFailure) messenger.show("請到系統設定允許這個 App 的通知")
         }
     }
-    fun enqueue(uris: List<Uri>) {
+    fun enqueue(picked: List<Uri>) {
+        // 字幕檔和文件是靠副檔名認的：選到不支援的先說，不要排進去才失敗
+        val (uris, rejected) = picked.partition { accepts(context, kind, it) }
+        if (rejected.isNotEmpty()) {
+            val name = SubtitleExporter(context).displayName(rejected[0]) ?: "選的檔案"
+            val more = if (rejected.size > 1) "等 ${rejected.size} 個" else ""
+            val can = if (kind == JobKind.SUBTITLE) ".srt、.vtt、.ass" else "txt、epub、Word 的 .docx、PDF"
+            messenger.show("「$name」${more}不是支援的檔案（支援 $can）")
+        }
         if (uris.isEmpty()) return
         for (uri in uris) {
             VideoSubtitleService.enqueue(
                 context, uri,
-                VideoJobOptions(sourceLang = options.lang, outputMode = options.mode, asrModelId = if (ready.useFast) FAST_ASR else null),
+                VideoJobOptions(
+                    // 讀檔案裡的字沒辦法「自動判斷」是哪一種語言，當成日文
+                    sourceLang = if (kind.imported) options.from else options.lang,
+                    outputMode = options.mode,
+                    asrModelId = if (ready.useFast) FAST_ASR else null,
+                ),
+                kind,
             )
         }
-        messenger.show("已加入 ${uris.size} 部影片，會在背景處理")
+        messenger.show("已加入 ${words.count(uris.size)}，會在背景處理")
         // 先排進去再問通知權限：問的時候畫面被系統重建，選好的影片也不會不見
         if (!notifGranted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -310,6 +344,14 @@ internal fun rememberVideoPageState(): VideoPageState {
     }
 
     return VideoPageState(
+        kind = kind,
+        recording = recording,
+        record = { recording = true },
+        stopRecording = { recording = false },
+        recorded = { uri ->
+            recording = false
+            enqueue(listOf(uri))
+        },
         options = options,
         ready = ready,
         listState = listState,
@@ -324,14 +366,14 @@ internal fun rememberVideoPageState(): VideoPageState {
             optionsOpen = false
             if (pending.isNotEmpty()) {
                 pending = emptyList()
-                messenger.show("沒有加入影片")
+                messenger.show("沒有加入${words.item}")
             }
         },
         pick = { fromOptions ->
             direct = fromOptions
             optionsOpen = false
             pending = emptyList()
-            picker.launch(arrayOf("video/*", "audio/*"))
+            picker.launch(words.mimes.toTypedArray())
         },
         confirm = {
             val uris = pending
@@ -369,11 +411,11 @@ private fun modeLabel(mode: SrtMode, from: Lang): String = when (mode) {
 /** 標題列上的動作：這個功能怎麼運作的說明。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VideoActions() {
+internal fun VideoActions(kind: JobKind = JobKind.VIDEO) {
     var showHelp by rememberSaveable { mutableStateOf(false) }
-    IconButton(onClick = { showHelp = true }) { Icon(Icons.AutoMirrored.Outlined.HelpOutline, "影片轉字幕的說明") }
+    IconButton(onClick = { showHelp = true }) { Icon(Icons.AutoMirrored.Outlined.HelpOutline, "${kind.text.title}的說明") }
     if (showHelp) {
-        ModalBottomSheet(onDismissRequest = { showHelp = false }) { VideoHelpContent() }
+        ModalBottomSheet(onDismissRequest = { showHelp = false }) { if (kind == JobKind.VIDEO) VideoHelpContent() else ToolHelpContent(kind) }
     }
 }
 
@@ -418,7 +460,11 @@ internal fun VideoHelpContent(expanded: Set<Int> = emptySet()) {
 @Composable
 internal fun VideoContextBar(state: VideoPageState, modifier: Modifier = Modifier) {
     ContextBar(modifier) {
-        LanguagePair(state.options.lang, { state.options.lang = it }, allowAuto = true, autoLabel = "自動判斷")
+        if (state.kind.imported) {
+            LanguagePair(state.options.from, { state.options.lang = it }, allowAuto = false)
+        } else {
+            LanguagePair(state.options.lang, { state.options.lang = it }, allowAuto = true, autoLabel = "自動判斷")
+        }
         // 這一頁是推進來的，外層沒有告訴引擎晶片現在是哪個功能，要自己說
         ContextEnd { EngineChip(useCase = UseCase.VIDEO_SUBTITLE) }
     }
@@ -429,7 +475,12 @@ internal fun VideoContextBar(state: VideoPageState, modifier: Modifier = Modifie
 internal fun VideoContent(state: VideoPageState, padding: PaddingValues) {
     val g = App.graph
     val nav = LocalAppNav.current
-    val jobs by VideoSubtitleBus.jobs.collectAsState()
+    val all by VideoSubtitleBus.jobs.collectAsState()
+    val kind = state.kind
+    val words = kind.text
+    // 四個工具共用一條佇列，一次只跑一個；每一頁只列自己那一種
+    val jobs = remember(all, kind) { all.filter { it.kind == kind } }
+    val elsewhere = all.firstOrNull { it.kind != kind && it.phase.running }
     val running by VideoSubtitleBus.running.collectAsState()
     val settings by g.settings.state.collectAsState()
     val ready = state.ready
@@ -447,16 +498,27 @@ internal fun VideoContent(state: VideoPageState, padding: PaddingValues) {
         notification = state.notification,
         onOpen = state.open,
         onCompare = state.compare,
+        kind = kind,
+        allJobs = all,
     ) { side ->
+        if (elsewhere != null) {
+            Banner(
+                "「${elsewhere.kind.text.title}」正在處理「${elsewhere.displayName}」。一次只處理一個，這裡加入的會排在它後面。",
+                side,
+                actionLabel = "去看看",
+                onAction = { nav.openTool(elsewhere.kind) },
+            )
+        }
         // 準備卡講的是翻譯模型（和雲端），語音辨識模型另外一張：缺哪一種看得出來
-        SetupCard(side, useCase = UseCase.VIDEO_SUBTITLE)
+        // 字幕檔、文件不用聽聲音：只問翻譯模型，不提語音辨識模型
+        if (kind.imported) SetupCard(side, useCase = UseCase.VIDEO_SUBTITLE, slots = listOf(ModelSlot.LLM)) else SetupCard(side, useCase = UseCase.VIDEO_SUBTITLE)
         if (!ready.hasAsr) {
             AsrMissingBanner(UseCase.VIDEO_SUBTITLE, side)
         } else if (ready.wrongDirection) {
             Banner(
                 "${from.label}翻${from.other.label}要用兩個方向都會的翻譯模型，或設定雲端服務。",
                 side,
-                title = "還不能翻${from.label}的影片",
+                title = "還不能翻${from.label}的${words.item}",
                 actionLabel = if (settings.proMode) "選擇模型" else "去下載內容",
                 onAction = { if (settings.proMode) nav.openModels(ModelKind.LLM) else nav.openDownloads() },
                 secondaryLabel = "設定雲端",
@@ -465,7 +527,7 @@ internal fun VideoContent(state: VideoPageState, padding: PaddingValues) {
         }
         if (trouble != null) {
             Banner(
-                "$trouble，影片會改用 CPU 翻譯，比較慢也比較燙。重新開啟 App 再開始會好很多，暫停中的影片不會不見。",
+                "$trouble，會改用 CPU 翻譯，比較慢也比較燙。重新開啟 App 再開始會好很多，暫停中的不會不見。",
                 side,
                 tone = Tone.WARNING,
                 title = "建議先重新開啟 App",
@@ -492,10 +554,14 @@ internal fun VideoListContent(
     notification: PermissionNeed? = null,
     onOpen: (String) -> Unit = {},
     onCompare: (String) -> Unit = {},
+    kind: JobKind = JobKind.VIDEO,
+    /** 所有工具的工作（排第幾個要看全部的）；沒給就是 [jobs] */
+    allJobs: List<VideoJob> = jobs,
     setup: @Composable (Modifier) -> Unit = {},
 ) {
     val side = Modifier.padding(horizontal = PagePadding)
-    val order = remember(jobs) { queueOrder(jobs) }
+    val order = remember(allJobs) { queueOrder(allJobs) }
+    val words = kind.text
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize().padding(padding),
@@ -509,12 +575,7 @@ internal fun VideoListContent(
 
         if (jobs.isEmpty()) {
             item(key = "empty") {
-                EmptyState(
-                    Icons.Outlined.Movie,
-                    "把影片轉成字幕檔",
-                    Modifier.padding(top = 24.dp),
-                    body = "選手機裡的影片，放著讓它在背景做成字幕檔，螢幕關掉也會繼續。",
-                )
+                EmptyState(words.icon, words.emptyTitle, Modifier.padding(top = 24.dp), body = words.emptyBody)
             }
         }
         items(ordered(jobs), key = { it.id }) { job ->
@@ -525,7 +586,7 @@ internal fun VideoListContent(
             item(key = "notification") {
                 Column(side.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PermissionCard(notification)
-                    HelpText("影片用系統的檔案選擇器挑，App 只讀得到你選的檔案。")
+                    HelpText("${words.item}用系統的檔案選擇器挑，App 只讀得到你選的檔案。")
                 }
             }
         }
@@ -549,13 +610,21 @@ private fun JobCardHost(
     var retranslate by remember { mutableStateOf(false) }
     if (retranslate) RetranslateSheet(job) { retranslate = false }
     var export by remember { mutableStateOf(false) }
-    if (export) ExportSheet(job) { export = false }
+    if (export) {
+        // 影片和字幕檔匯出的是 .srt，可以挑哪幾份譯文、怎麼排；錄音和文件是另一種檔，選項也不一樣
+        if (job.kind == JobKind.VIDEO || job.kind == JobKind.SUBTITLE) ExportSheet(job) { export = false } else FileExportSheet(job) { export = false }
+    }
     var confirmRemove by remember { mutableStateOf(false) }
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("移除這部影片？") },
-            text = { Text("辨識和翻譯的紀錄會一起刪除。已經存到影片旁邊或下載資料夾的字幕檔不會刪。") },
+            title = { Text("移除這${job.kind.text.unit}${job.kind.text.item}？") },
+            text = {
+                Text(
+                    (if (job.kind.imported) "翻譯的紀錄會一起刪除。" else "辨識和翻譯的紀錄會一起刪除。") +
+                        "已經存到手機裡的${job.kind.text.result}不會刪，原本的檔案也不會動。",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRemove = false
@@ -584,7 +653,13 @@ private fun JobCardHost(
             onRemove = { confirmRemove = true },
             onExport = { export = true },
             onShare = { launch(context, messenger, VideoSubtitleService.shareIntent(context, job.id), "沒有可以分享的 App") },
-            onWatch = { launch(context, messenger, VideoSubtitleService.openVideoIntent(context, job.id), "找不到可以播放這部影片的 App") },
+            onWatch = {
+                if (job.kind == JobKind.DOCUMENT) {
+                    launch(context, messenger, VideoSubtitleService.openOutputIntent(context, job.id), "找不到可以開這種檔案的 App")
+                } else {
+                    launch(context, messenger, VideoSubtitleService.openVideoIntent(context, job.id), "找不到可以播放的 App")
+                }
+            },
             onRetranslate = { retranslate = true },
             onCompare = onCompare,
             // 處理影片時「NPU 加速」那一頁是鎖著的，會先請使用者暫停影片
@@ -596,9 +671,16 @@ private fun JobCardHost(
 /** 貼底的主要按鈕：選擇影片；旁邊是下一批影片的選項。這一頁下面沒有底部導覽列，自己避開系統的導覽列。 */
 @Composable
 internal fun VideoActionBar(state: VideoPageState) {
+    val words = state.kind.text
     PrimaryActionBar(aboveNavBar = true) {
-        VideoStartButton(state.ready, "選擇影片", Icons.Outlined.VideoFile, onReady = { state.pick(false) }, modifier = Modifier.weight(1f))
-        FilledTonalIconButton(onClick = state.showOptions) { Icon(Icons.Outlined.Tune, "新影片的選項") }
+        if (state.kind == JobKind.RECORDING) {
+            // 錄音轉逐字稿：最常用的是現場錄，選現成的檔放旁邊
+            VideoStartButton(state.ready, "開始錄音", Icons.Outlined.Mic, onReady = state.record, modifier = Modifier.weight(1f))
+            FilledTonalIconButton(onClick = { state.pick(false) }) { Icon(Icons.Outlined.FolderOpen, words.pick) }
+        } else {
+            VideoStartButton(state.ready, words.pick, words.icon, onReady = { state.pick(false) }, modifier = Modifier.weight(1f))
+        }
+        FilledTonalIconButton(onClick = state.showOptions) { Icon(Icons.Outlined.Tune, "新${words.item}的選項") }
     }
 }
 
@@ -660,6 +742,7 @@ internal fun VideoOptionsSheet(state: VideoPageState) {
             state.options,
             pending = state.pending,
             onConfirm = { if (state.pending > 0) state.confirm() else state.pick(true) },
+            kind = state.kind,
         )
     }
 }
@@ -669,32 +752,37 @@ internal fun VideoOptionsSheet(state: VideoPageState) {
  * [pending]：已經選好幾部影片在等（0＝只是先設定）；[onConfirm]：按了下面那顆按鈕（開始處理，或去選影片）。
  */
 @Composable
-internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, onConfirm: () -> Unit = {}) {
-    val ready = rememberVideoReadiness(options)
+internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, onConfirm: () -> Unit = {}, kind: JobKind = JobKind.VIDEO) {
+    val ready = rememberVideoReadiness(options, kind)
+    val words = kind.text
     val lang = options.lang
     val from = options.from
     val normal = ready.normalAsr?.shortName
     val normalIsQuick = ready.normalAsr?.id == FAST_ASR
     SheetColumn {
         SheetHeader(
-            if (pending > 0) "處理 $pending 部影片" else "新影片的選項",
-            "之後選的影片都照這裡的設定；已經在清單裡的不受影響。",
+            if (pending > 0) "處理 ${words.count(pending)}" else "新${words.item}的選項",
+            "之後選的${words.item}都照這裡的設定；已經在清單裡的不受影響。",
         )
 
         Column(Modifier.fillMaxWidth().padding(horizontal = PagePadding, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("影片的語言", style = MaterialTheme.typography.bodyLarge)
-            LanguagePair(lang, { options.lang = it }, allowAuto = true, autoLabel = "自動判斷")
-            if (lang == null) {
+            Text("${words.item}的語言", style = MaterialTheme.typography.bodyLarge)
+            if (kind.imported) {
+                LanguagePair(from, { options.lang = it }, allowAuto = false)
+            } else {
+                LanguagePair(lang, { options.lang = it }, allowAuto = true, autoLabel = "自動判斷")
+            }
+            if (lang == null && !kind.imported) {
                 HelpText("${Lang.JA.label}的部分翻成${Lang.ZH.label}，${Lang.ZH.label}的部分照原樣。")
             }
         }
 
         ChoiceItem(
-            "字幕內容",
-            listOf(SrtMode.ZH_ONLY, SrtMode.BILINGUAL, SrtMode.TWO_FILES).map { it to modeLabel(it, from) },
+            words.outputLabel,
+            words.modes.map { (mode, label) -> mode to label.ifEmpty { modeLabel(mode, from) } },
             options.mode,
             { options.mode = it },
-            body = "做好之後可以在「匯出」換別的組合。",
+            body = if (kind == JobKind.DOCUMENT) "對照是一段原文、一段譯文。預設存成和原檔一樣的格式（PDF 存成 Word），做好之後可以在「匯出」換別的。" else "做好之後可以在「匯出」換別的組合。",
         )
 
         // 用哪個語音模型：簡易模式照組合，不出現模型名稱
@@ -721,8 +809,8 @@ internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, o
 
         VideoStartButton(
             ready,
-            if (pending > 0) "開始處理" else "選擇影片",
-            Icons.Outlined.VideoFile,
+            if (pending > 0) "開始處理" else words.pick,
+            words.icon,
             onReady = onConfirm,
             modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding).padding(top = 8.dp),
         )
@@ -733,4 +821,11 @@ internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, o
 private fun launch(context: Context, messenger: Messenger, intent: Intent?, failure: String) {
     val ok = intent != null && runCatching { context.startActivity(intent) }.isSuccess
     if (!ok) messenger.show(failure)
+}
+
+/** 這個檔這個工具收不收：字幕檔、文件看副檔名（檔案選擇器在這兩種沒辦法只列出支援的）；影片、錄音照選擇器的。 */
+private fun accepts(context: Context, kind: JobKind, uri: Uri): Boolean {
+    if (!kind.imported) return true
+    val name = SubtitleExporter(context).displayName(uri) ?: uri.lastPathSegment.orEmpty()
+    return if (kind == JobKind.SUBTITLE) SubtitleFiles.supports(name) else DocFormat.of(name, context.contentResolver.getType(uri)) != null
 }
