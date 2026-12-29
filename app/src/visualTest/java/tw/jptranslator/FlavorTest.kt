@@ -7,19 +7,24 @@ import android.content.pm.ShortcutManager
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import tw.jptranslator.core.Flavor
 import tw.jptranslator.core.Flavors
+import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.service.AppShortcuts
 import tw.jptranslator.ui.HomeActivity
+import tw.jptranslator.ui.LauncherActivity
 
 /** 換個口味：不管怎麼切換，桌面入口永遠剛好一個，名稱、圖示、打開的畫面都對。 */
 @RunWith(RobolectricTestRunner::class)
@@ -38,7 +43,7 @@ class FlavorTest {
         val entry = entries().single()
         assertEquals(flavor.component(context).className, entry.name)
         assertEquals(context.getString(flavor.launcherName), entry.loadLabel(pm).toString())
-        assertEquals(HomeActivity::class.java.name, entry.targetActivity)
+        assertEquals(LauncherActivity::class.java.name, entry.targetActivity)
         assertEquals(flavor, Flavors.current(context))
         assertEquals(entry.name, pm.getLaunchIntentForPackage(context.packageName)?.component?.className)
     }
@@ -129,6 +134,33 @@ class FlavorTest {
         Flavors.apply(context, Flavor.CAKE)
         repeat(2) { Robolectric.buildActivity(HomeActivity::class.java, Intent(Intent.ACTION_MAIN)).setup().pause().stop().destroy() }
         check(Flavor.CAKE)
+    }
+
+    /** 桌面入口只轉一手：主畫面要直接用 HomeActivity 打開，換口味時才不會被系統關掉。 */
+    @Test
+    fun entryHandsOverToHomeActivity() {
+        fun open(intent: Intent): Intent? {
+            val activity = Robolectric.buildActivity(LauncherActivity::class.java, intent).create().get()
+            assertTrue(activity.isFinishing)
+            return shadowOf(activity).nextStartedActivity
+        }
+        val fromLauncher = open(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER))!!
+        assertEquals(HomeActivity::class.java.name, fromLauncher.component?.className)
+
+        // 1.x 釘在桌面的捷徑：開哪個分頁要跟著轉過去
+        val pinned = open(Intent(Intent.ACTION_VIEW).putExtra(HomeActivity.EXTRA_TAB, "camera"))!!
+        assertEquals(HomeActivity::class.java.name, pinned.component?.className)
+        assertEquals("camera", pinned.getStringExtra(HomeActivity.EXTRA_TAB))
+    }
+
+    /** 剛打開就重新開機不算閃退；同一次開機裡沒撐過啟動的才要看是不是閃退。 */
+    @Test
+    fun rebootRightAfterOpeningIsNotACrash() {
+        val now = 1_000_000_000L
+        assertTrue(StartupGuard.startedBeforeBoot("${now - 90_000}", now, sinceBoot = 60_000))
+        assertFalse(StartupGuard.startedBeforeBoot("${now - 30_000}", now, sinceBoot = 60_000))
+        assertFalse(StartupGuard.startedBeforeBoot("", now, sinceBoot = 60_000))
+        assertFalse(StartupGuard.startedBeforeBoot(null, now, sinceBoot = 60_000))
     }
 
     /** 分享文字、選取文字的「翻譯」仍然只有一個，直接到真正的畫面。 */

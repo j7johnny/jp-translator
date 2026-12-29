@@ -55,6 +55,11 @@
             </intent-filter>
         </activity>
 
+        <!-- 桌面入口打開的是它：馬上轉給 HomeActivity，換口味時主畫面才不會被系統關掉（說明在程式裡） -->
+        <activity
+            android:name=".ui.LauncherActivity"
+            android:exported="false" />
+
         <!--
           桌面入口：七種口味各一個，同一時間只啟用一個，由 core/Flavors.kt 切換。
           * 名稱（android:name）發佈後永遠不能改：桌面釘住的圖示、使用者選的口味都是照名稱記的。
@@ -68,7 +73,7 @@
             android:icon="${appIcon}"
             android:label="${appLabel}"
             android:roundIcon="${appIconRound}"
-            android:targetActivity=".ui.HomeActivity">
+            android:targetActivity=".ui.LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -81,7 +86,7 @@
             android:icon="@mipmap/bento_salmon"
             android:label="@string/bento_label_salmon"
             android:roundIcon="@mipmap/bento_salmon_round"
-            android:targetActivity=".ui.HomeActivity">
+            android:targetActivity=".ui.LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -94,7 +99,7 @@
             android:icon="@mipmap/bento_classic"
             android:label="@string/bento_label_classic"
             android:roundIcon="@mipmap/bento_classic_round"
-            android:targetActivity=".ui.HomeActivity">
+            android:targetActivity=".ui.LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -107,7 +112,7 @@
             android:icon="@mipmap/bento_grill"
             android:label="@string/bento_label_grill"
             android:roundIcon="@mipmap/bento_grill_round"
-            android:targetActivity=".ui.HomeActivity">
+            android:targetActivity=".ui.LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -120,7 +125,7 @@
             android:icon="@mipmap/bento_cake"
             android:label="@string/bento_label_cake"
             android:roundIcon="@mipmap/bento_cake_round"
-            android:targetActivity=".ui.HomeActivity">
+            android:targetActivity=".ui.LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -133,7 +138,7 @@
             android:icon="@mipmap/bento_bao"
             android:label="@string/bento_label_bao"
             android:roundIcon="@mipmap/bento_bao_round"
-            android:targetActivity=".ui.HomeActivity">
+            android:targetActivity=".ui.LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -146,7 +151,7 @@
             android:icon="@mipmap/bento_wagui"
             android:label="@string/bento_label_wagui"
             android:roundIcon="@mipmap/bento_wagui_round"
-            android:targetActivity=".ui.HomeActivity">
+            android:targetActivity=".ui.LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

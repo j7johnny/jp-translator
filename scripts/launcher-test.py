@@ -130,9 +130,9 @@ def opens(name, component):
 
 
 def home_labels():
-    """桌面（不是全部應用程式）上這個 App 的圖示名稱。"""
+    """放在桌面上的這個 App 的圖示名稱。不算最下面那一排：那裡是桌面自動建議的 App。"""
     go_home()
-    return [n.get("text") or n.get("content-desc") for n in nodes() if (n.get("text") or n.get("content-desc")) in LABELS]
+    return [n.get("text") or n.get("content-desc") for n in nodes() if (n.get("text") or n.get("content-desc")) in LABELS and center(n)[1] < H * 3 // 4]
 
 
 def drawer_icons():
@@ -152,13 +152,15 @@ def drawer_icons():
 
 def pin(label):
     """從全部應用程式拉一個到桌面。"""
-    icons = [n for n in drawer_icons() if (n.get("text") or n.get("content-desc")) == label]
-    if not icons:
-        return False
-    x, y = center(icons[0])
-    sh(f"input draganddrop {x} {y} {W // 2} {H * 45 // 100} 3000")
-    time.sleep(2)
-    return label in home_labels()
+    for _ in range(3):
+        icons = [n for n in drawer_icons() if (n.get("text") or n.get("content-desc")) == label]
+        if icons:
+            x, y = center(icons[0])
+            sh(f"input draganddrop {x} {y} {W // 2} {H * 45 // 100} 3000")
+            time.sleep(2)
+            if label in home_labels():
+                return True
+    return False
 
 
 def pid():
@@ -206,7 +208,8 @@ def switch(name, component):
         time.sleep(1)
     time.sleep(2)
     one_entry(f"換成{name}", component)
-    ok(f"換成{name}：App 沒有被關掉，還停在原本的畫面", picked and applied and in_app() and pid() == before, (picked, applied, resumed(), before, pid()))
+    shot(f"applied {component.split('.')[-1]}")
+    ok(f"換成{name}：App 沒有被關掉，還停在這一頁", picked and applied and in_app() and pid() == before and find("換個口味") is not None, (picked, applied, resumed(), before, pid()))
 
 
 def shortcuts(name, component):
@@ -246,7 +249,7 @@ one_entry("1.9.2", PLUM)
 opens("1.9.2", PLUM)
 time.sleep(3)
 pinned = pin("旅日翻譯")
-note("1.9.2 的圖示放到桌面", pinned)
+ok("1.9.2 的圖示放到桌面", pinned)
 shot("1.9.2 home")
 adb("install", "-r", "-g", NEW, timeout=600)
 time.sleep(8)
@@ -270,16 +273,17 @@ for name, component, label in order:
         ok("一鍵恢復預設", tap("恢復櫻粉梅子", scroll=False))
         time.sleep(4)
         one_entry("恢復預設", PLUM)
-        ok("恢復預設：App 沒有被關掉", pid() == before and in_app())
+        ok("恢復預設：App 沒有被關掉，還停在這一頁", pid() == before and in_app() and find("換個口味") is not None)
     else:
         switch(name, component)
     shortcuts(name, component)
-    shot(f"page {component.split('.')[-1]}")
+    go_home()
     opens(name, component)
+    ok(f"{name}：從新的入口打開，回到原本那一頁", find("換個口味") is not None)
     icons = [n.get("text") or n.get("content-desc") for n in drawer_icons()]
     ok(f"{name}：全部應用程式裡剛好一個「{label}」", icons == [label], icons)
     shot(f"drawer {component.split('.')[-1]}")
-    note(f"{name}：桌面上的圖示", home_labels())
+    ok(f"{name}：桌面上的圖示跟著換，剛好一個", home_labels() == [label], home_labels())
 
 section("保留選擇")
 if find("套用") is None:
@@ -301,20 +305,35 @@ wait_boot()
 one_entry("重新開機後", BAO)
 ok("重新開機後：桌面上剛好一個", home_labels() == ["翻譯小籠包"], home_labels())
 opens("重新開機後", BAO)
+time.sleep(3)
+ok("重新開機後：正常打開，不是安全模式", find("更多") is not None)
+shot("after reboot")
 
 section("主題圖示")
 go_home()
 shot("home colour")
 note("打開主題圖示", themed(True))
-time.sleep(5)
-go_home()
-shot("home themed")
+for name, component, label in FLAVORS:
+    if entries() != [component]:
+        launch(entries()[0])
+        if find("套用") is None:
+            open_flavor_page()
+        switch(name, component)
+    go_home()
+    time.sleep(2)
+    shot(f"themed {component.split('.')[-1]}")
 themed(False)
+LAST = FLAVORS[-1][1]
 
-section("分享文字")
+section("其他入口")
+sh(f"am start -W -a android.intent.action.VIEW --es tab camera -n '{PKG}/{LAST}'")
+time.sleep(2)
+ok("1.x 釘在桌面的捷徑（指到舊入口的那種）打得開", in_app())
+shot("old shortcut")
 sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 你好 -n {PKG}/{HOME}")
 time.sleep(2)
 ok("分享文字進來還能用", in_app() and find("你好") is not None)
+shot("shared text")
 
 section("全新安裝")
 adb("uninstall", PKG)

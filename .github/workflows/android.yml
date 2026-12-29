@@ -206,7 +206,7 @@ jobs:
           mkdir -p out
           emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
             -memory 6144 -cores 4 -partition-size 8192 > out/emulator.log 2>&1 &
-          python3 -u scripts/launcher-probe.py new/*.apk old.apk out || { status=$?; tail -5 out/emulator.log; exit $status; }
+          python3 -u scripts/launcher-test.py new/*.apk old.apk out || { status=$?; tail -5 out/emulator.log; exit $status; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
