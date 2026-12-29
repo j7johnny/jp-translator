@@ -78,6 +78,7 @@ import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelFacts
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.models.CatalogUpdater
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.QuickTiles
@@ -152,7 +153,10 @@ class AppGraph(val app: Application) {
                 "${android.os.Build.SOC_MODEL}・Android ${android.os.Build.VERSION.RELEASE}",
         )
     }
-    val models = ModelManager(app, scope)
+
+    /** 線上的模型清單（推薦哪些、去哪裡下載）。 */
+    val catalog = CatalogUpdater(File(app.filesDir, "catalog"), BuildConfig.VERSION_CODE, scope)
+    val models = ModelManager(app, scope, catalog.remote).also { catalog.attach(it, settings) }
     val chooser = ModelChooser(models, settings)
     val openCC = OpenCC(app.assets)
 

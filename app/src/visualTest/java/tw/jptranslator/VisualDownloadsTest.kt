@@ -22,7 +22,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import tw.jptranslator.core.ModelPack
 import tw.jptranslator.engine.llm.LlmStatus
+import tw.jptranslator.models.CatalogState
 import tw.jptranslator.models.InstallState
+import tw.jptranslator.models.PickChange
+import tw.jptranslator.models.PickUpdate
 import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelSlot
@@ -75,6 +78,32 @@ class VisualDownloadsTest(dark: Boolean) : VisualBase(dark) {
         }
     }) {
         DownloadsContent(downloadsUi(pack, catalog, states, free, pinned), pro = g.settings.current.proMode)
+    }
+
+    // ── 線上的推薦清單 ───────────────────────────────────────────
+
+    private val newPick = PickUpdate(
+        listOf(PickChange(catalog.first { it.id == "hy-mt3-1.8b" }, catalog.first { it.id == "gemma-4-e4b" }, listOf(UseCase.CONVERSATION, UseCase.CAMERA, UseCase.SCREEN))),
+        "Gemma 4 E4B 翻得比較準，12 GB 的手機也跑得動。",
+    )
+
+    private fun online(name: String, state: CatalogState, update: PickUpdate? = null, free: Long = 48 * gb) = shot(name) {
+        DownloadsContent(downloadsUi(ModelPack.STANDARD, catalog, installed(*all), free), pro = g.settings.current.proMode, online = state, update = update)
+    }
+
+    @Test
+    fun simpleNewPick() = online("S8-downloads-simple-new-pick", CatalogState("2027-01-15", checkedAt = 1), newPick)
+
+    @Test
+    fun simpleNewPickNoSpace() = online("S8-downloads-simple-new-pick-full", CatalogState("2027-01-15", checkedAt = 1), newPick, free = gb)
+
+    @Test
+    fun simpleOffline() = online("S8-downloads-simple-list-offline", CatalogState("2027-01-15", error = "連不上線上清單"))
+
+    @Test
+    fun proNewPick() {
+        pro()
+        online("S8-downloads-pro-new-pick", CatalogState("2027-01-15", checkedAt = 1, needsApp = 2), newPick)
     }
 
     // ── 簡易模式 ─────────────────────────────────────────────────

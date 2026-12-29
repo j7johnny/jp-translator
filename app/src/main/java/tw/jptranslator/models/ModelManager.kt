@@ -25,6 +25,7 @@ import tw.jptranslator.core.AppLog
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -55,7 +56,12 @@ data class CustomModel(
  * 模型放在 App 專屬的外部儲存空間（Android/data/tw.jptranslator/files/models），
  * 不需要儲存權限，解除安裝 App 時會一併刪除。
  */
-class ModelManager(private val context: Context, private val scope: CoroutineScope) {
+class ModelManager(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    /** 上次存下來的線上清單（之後換新的用 [applyCatalog]）。 */
+    private var remote: RemoteCatalog? = null,
+) {
 
     /**
      * 不用下載的模型這支手機能不能用（例如手機內建的語音辨識要有 Android System Intelligence）。
@@ -72,15 +78,30 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
 
     private var custom: List<CustomModel> = loadCustom()
 
-    private val _models = MutableStateFlow(ModelCatalog.builtIn + custom.map { it.toSpec() })
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    /** 正在傳檔案的模型：清單這時候換了也不能動它。 */
+    private val transferring = ConcurrentHashMap<String, ModelSpec>()
+
+    /**
+     * 開始下載之前先做的事（讀最新的線上清單，拿到現在的下載點）。由 AppGraph 設定；失敗、逾時就照手上的清單。
+     */
+    @Volatile
+    var beforeDownload: (suspend () -> Unit)? = null
+
+    /** 這一份一定要和上一份「不相等」：只換了推薦、模型都沒變的時候，畫面也要重算。 */
+    private class ModelList(list: List<ModelSpec>) : List<ModelSpec> by list
+
+    private fun build(): List<ModelSpec> =
+        ModelList(Catalogs.merge(remote, ModelCatalog.builtIn, recorded(), transferring.toMap(), ::isInstalled) + custom.map { it.toSpec() })
+
+    private val _models = MutableStateFlow(build())
 
     /** 內建 + 自訂的所有模型。 */
     val models: StateFlow<List<ModelSpec>> = _models.asStateFlow()
 
     private val _states = MutableStateFlow<Map<String, InstallState>>(emptyMap())
     val states: StateFlow<Map<String, InstallState>> = _states.asStateFlow()
-
-    private val jobs = ConcurrentHashMap<String, Job>()
 
     /**
      * 開始下載、還沒下載完的模型（一行一個 id）。App 在下載途中被系統關掉時，下次打開靠它接著下載
@@ -127,6 +148,30 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
 
     init {
         refreshStates()
+    }
+
+    /** 換成新的線上清單。已經下載的、正在下載的都不受影響（見 [Catalogs.merge]）。 */
+    fun applyCatalog(catalog: RemoteCatalog?) {
+        remote = catalog
+        _models.value = build()
+        refreshStates()
+    }
+
+    private fun recordFile(id: String) = File(File(rootDir, id), RECORD)
+
+    /** 下載過的模型當時的樣子。1.9.9 以前下載的沒有記，用內建清單認。 */
+    private fun recorded(): Map<String, ModelSpec> =
+        rootDir.listFiles().orEmpty().filter { it.isDirectory }.mapNotNull { dir ->
+            runCatching {
+                recordFile(dir.name).takeIf { it.exists() }?.let { Catalogs.toSpec(json.decodeFromString<ModelDoc>(it.readText())) }?.takeIf { it.id == dir.name }
+            }.getOrNull()
+        }.associateBy { it.id }
+
+    /** 線上清單的才記（內建的沒有 sha256，也不需要：App 裡就有）。 */
+    private fun record(spec: ModelSpec) {
+        if (spec.files.any { it.sha256.isEmpty() }) return
+        runCatching { recordFile(spec.id).writeText(json.encodeToString(Catalogs.toDoc(spec))) }
+            .onFailure { AppLog.w("下載", "記不下 ${spec.shortName} 的資料：$it") }
     }
 
     fun spec(id: String?): ModelSpec? = id?.let { i -> models.value.firstOrNull { it.id == i } }
@@ -201,11 +246,16 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
+                runCatching { beforeDownload?.invoke() }.onFailure { if (it is CancellationException) throw it }
+                // 清單可能剛換過：照最新的下載點
+                val now = spec(spec.id)?.takeIf { !it.custom } ?: spec
+                transferring[spec.id] = now
                 var base = 0L
-                for ((i, f) in spec.files.withIndex()) {
-                    downloadWithRetry(spec, f, base, i, trace)
+                for ((i, f) in now.files.withIndex()) {
+                    downloadWithRetry(now, f, base, i, trace)
                     base += f.size
                 }
+                record(now)
                 jobs.remove(spec.id, self)
                 setPending(spec.id, false)
                 setState(spec.id, InstallState.Installed)
@@ -221,6 +271,8 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
                 AppLog.e("下載", "${spec.shortName} 下載失敗：$message", e, user = downloadFailureKey(spec, message), where = trace.describe())
                 setPending(spec.id, false)
                 setState(spec.id, InstallState.Failed(message))
+            } finally {
+                transferring.remove(spec.id)
             }
         }
         jobs[spec.id] = job
@@ -282,7 +334,7 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
         trace.begin(index, f, have)
         if (f.size > 0 && have == f.size) {
             trace.checked(true, have)
-            if (!part.renameTo(target)) throw DownloadException(CANNOT_SAVE)
+            finish(f, part, target, trace)
             return
         }
 
@@ -334,7 +386,34 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
             if (tooBig) part.delete()
             throw DownloadException("下載下來的檔案不完整（${formatBytes(got)} / ${formatBytes(f.size)}）。請再試一次", retry = true)
         }
+        finish(f, part, target, trace)
+    }
+
+    /** 收完了：清單有登記 sha256 的先核對，再換成正式的檔名。 */
+    private suspend fun finish(f: ModelFile, part: File, target: File, trace: DownloadTrace) {
+        if (f.sha256.isNotEmpty()) {
+            val same = sha256(part) == f.sha256
+            trace.verified(same)
+            if (!same) {
+                part.delete()
+                throw DownloadException("下載下來的檔案和清單上登記的不一樣，已經刪掉。請晚一點再試一次")
+            }
+        }
         if (!part.renameTo(target)) throw DownloadException(CANNOT_SAVE)
+    }
+
+    private suspend fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(1024 * 1024)
+            while (true) {
+                coroutineContext.ensureActive()
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     // ── 刪除 ────────────────────────────────────────────────────
@@ -342,9 +421,7 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     fun delete(spec: ModelSpec) {
         cancel(spec.id)
         dirOf(spec).deleteRecursively()
-        if (spec.custom) {
-            setCustom(custom.filterNot { it.id == spec.id })
-        }
+        if (spec.custom) setCustom(custom.filterNot { it.id == spec.id }) else _models.value = build()
         refreshStates()
     }
 
@@ -435,7 +512,7 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
 
     private fun setCustom(list: List<CustomModel>) {
         custom = list
-        _models.value = ModelCatalog.builtIn + list.map { it.toSpec() }
+        _models.value = build()
         runCatching { customIndex.writeText(json.encodeToString(list)) }
     }
 
@@ -444,6 +521,9 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     }
 
     companion object {
+        /** 每個模型的資料夾裡，記著下載時的樣子。 */
+        private const val RECORD = ".model.json"
+
         private const val CANNOT_SAVE = "下載好了，但存不進手機。請確認儲存空間後再試一次"
 
         /**

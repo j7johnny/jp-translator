@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>翻譯飯糰｜推薦的模型</title>
+<meta name="description" content="翻譯飯糰現在推薦的翻譯、語音辨識、文字辨識模型。App 下載模型時讀的就是這一份清單。">
+<style>
+:root{color-scheme:light dark;--bg:#fff8f8;--card:#fbeef0;--fg:#22191b;--soft:#6b5559;--line:#e6d3d7;--pri:#9c4058;--tag:#ffd9df;--ontag:#3f0018}
+@media (prefers-color-scheme:dark){:root{--bg:#191113;--card:#261d1f;--fg:#efdfe1;--soft:#c9b2b6;--line:#4a3a3d;--pri:#ffb1c1;--tag:#7d2941;--ontag:#ffd9df}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 system-ui,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:880px;margin:0 auto;padding:40px 16px 64px}
+h1{font-size:28px;line-height:1.3;margin:0 0 8px}
+h2{font-size:20px;margin:40px 0 12px}
+p{margin:0 0 12px}
+a{color:var(--pri)}
+.soft{color:var(--soft);font-size:14px}
+.cards{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.card{background:var(--card);border-radius:16px;padding:16px}
+.card h3{margin:0;font-size:18px}
+dl{margin:12px 0 0;display:grid;gap:10px}
+dt{color:var(--soft);font-size:13px;line-height:1.4}
+dd{margin:0;overflow-wrap:anywhere}
+details{border-top:1px solid var(--line);padding:12px 4px}
+details:last-child{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;overflow-wrap:anywhere}
+summary b{font-weight:600}
+summary .soft{display:block;padding-left:18px}
+details p{margin:8px 0 0 18px}
+.tag{background:var(--tag);color:var(--ontag);border-radius:8px;padding:1px 8px;font-size:12px;margin-left:6px;white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+<h1>翻譯飯糰推薦的模型</h1>
+<p>App 下載模型時讀的就是這一份清單。推薦換了，不用更新 App 也拿得到。</p>
+<p class="soft" id="when">讀取中…</p>
+<p><a href="https://github.com/j7johnny/jp-translator/releases/latest">下載 App</a></p>
+<div id="content"></div>
+<noscript><p>這一頁要開啟 JavaScript 才看得到，或直接看 <a href="models.json">models.json</a>。</p></noscript>
+</main>
+<script>
+const PACKS = {LIGHT: "輕量", STANDARD: "標準", MANGA: "漫畫・動漫"};
+const USES = {CONVERSATION: ["翻譯", ["LLM", "ASR_JA", "ASR_ZH"]], CAMERA: ["相機", ["LLM", "OCR"]], SCREEN: ["螢幕", ["LLM", "OCR"]],
+  LIVE_SUBTITLE: ["即時字幕", ["LLM", "ASR_JA", "ASR_ZH"]], VIDEO_SUBTITLE: ["影片轉字幕", ["LLM", "ASR_JA", "ASR_ZH"]]};
+const SLOTS = {LLM: "翻譯", ASR_JA: "日文語音辨識", ASR_ZH: "中文語音辨識", OCR: "文字辨識"};
+const KINDS = {LLM: "翻譯模型", ASR: "語音辨識模型", OCR: "文字辨識模型"};
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const size = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : Math.round(n / 1e6) + " MB";
+const total = m => m.files.reduce((a, f) => a + f.size, 0);
+
+fetch("models.json", {cache: "no-cache"}).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(d => {
+  const byId = Object.fromEntries(d.models.map(m => [m.id, m]));
+  const out = document.getElementById("content");
+  document.getElementById("when").textContent = `${d.updated} 更新` + (d.note ? `：${d.note}` : "");
+
+  out.append(el("h2", "三種組合"));
+  const cards = el("div", "", "cards");
+  for (const [p, label] of Object.entries(PACKS)) {
+    const by = d.packs[p] || {}, used = new Set(), rows = new Map();
+    for (const [u, [use, slots]] of Object.entries(USES)) {
+      const at = s => (by[u] || {})[s] || (by.default || {})[s];
+      for (const s of slots) {
+        const id = at(s), key = s + " " + id;
+        if (!byId[id]) continue;
+        used.add(id);
+        if (!rows.has(key)) rows.set(key, {slot: s, id, uses: []});
+        rows.get(key).uses.push(use);
+      }
+      const back = at("LLM_REVERSE");
+      if (byId[back] && ["GALTRANSL", "SAKURA"].includes((byId[at("LLM")] || {}).prompt)) used.add(back);
+    }
+    const card = el("div", "", "card");
+    card.append(el("h3", label), el("div", "全部下載約 " + size([...used].reduce((a, i) => a + total(byId[i]), 0)), "soft"));
+    const dl = el("dl");
+    const order = Object.keys(SLOTS);
+    for (const r of [...rows.values()].sort((a, b) => order.indexOf(a.slot) - order.indexOf(b.slot))) {
+      const row = el("div");
+      row.append(el("dt", `${SLOTS[r.slot]}（${r.uses.join("、")}）`), el("dd", byId[r.id].name.split("（")[0]));
+      dl.append(row);
+    }
+    card.append(dl);
+    cards.append(card);
+  }
+  out.append(cards);
+
+  for (const [k, label] of Object.entries(KINDS)) {
+    out.append(el("h2", label));
+    const box = el("div");
+    for (const m of d.models.filter(m => m.kind === k && !m.retired)) {
+      const row = el("details"), s = el("summary");
+      s.append(el("b", m.name));
+      if (m.recommended) s.append(el("span", "推薦", "tag"));
+      s.append(el("span", [size(total(m)), m.tagline].filter(Boolean).join("・"), "soft"));
+      row.append(s, el("p", m.description));
+      row.append(el("p", [m.publisher, m.released, m.speed].filter(Boolean).join("・"), "soft"));
+      box.append(row);
+    }
+    out.append(box);
+  }
+}).catch(() => { document.getElementById("when").textContent = "現在讀不到清單，請晚一點再試。"; });
+</script>
+</body>
+</html>

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,13 +44,16 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.core.ModelPack
+import tw.jptranslator.models.CatalogState
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.models.PickUpdate
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.downloadFailureKey
 import tw.jptranslator.models.kindLabel
+import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.FailureCard
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.LocalMessenger
@@ -91,6 +96,9 @@ fun DownloadsScreen() {
     val settings by g.settings.state.collectAsState()
     val catalog by g.models.models.collectAsState()
     val states by g.models.states.collectAsState()
+    val online by g.catalog.state.collectAsState()
+    val update by g.catalog.update.collectAsState()
+    LaunchedEffect(Unit) { g.catalog.refreshAsync() }
     // 回到這一頁時重新量一次剩餘空間（可能在別的 App 清過）
     val tick = rememberResumeTick()
     val free = remember(states, tick) { g.models.freeBytes() }
@@ -108,6 +116,8 @@ fun DownloadsScreen() {
     DownloadsContent(
         ui,
         pro = settings.proMode,
+        online = online,
+        update = update,
         actions = DownloadsActions(
             onBack = nav.back,
             onPickPack = { if (it != settings.pack) pendingPack = it },
@@ -121,6 +131,9 @@ fun DownloadsScreen() {
             onOpenPins = { nav.openModels() },
             onOpenLibrary = { nav.openModels(it) },
             onCleanUp = { confirmCleanUp = true },
+            onCheckCatalog = { g.catalog.refreshAsync(0) },
+            onAcceptUpdate = { g.catalog.accept() },
+            onSkipUpdate = { g.catalog.later() },
         ),
     )
 
@@ -171,6 +184,9 @@ internal class DownloadsActions(
     val onDownload: (Feature) -> Unit = {},
     val onCancel: (Feature) -> Unit = {},
     val onDownloadAll: () -> Unit = {},
+    val onCheckCatalog: () -> Unit = {},
+    val onAcceptUpdate: () -> Unit = {},
+    val onSkipUpdate: () -> Unit = {},
     // 以下只有專業模式用得到
     val onDownloadModel: (ModelSpec) -> Unit = {},
     val onCancelModel: (ModelSpec) -> Unit = {},
@@ -183,8 +199,15 @@ internal class DownloadsActions(
 
 /** 下載內容的畫面（拿狀態就能畫）。[pro]：專業模式。 */
 @Composable
-internal fun DownloadsContent(ui: DownloadsUi, pro: Boolean, actions: DownloadsActions = DownloadsActions()) {
+internal fun DownloadsContent(
+    ui: DownloadsUi,
+    pro: Boolean,
+    online: CatalogState = CatalogState(),
+    update: PickUpdate? = null,
+    actions: DownloadsActions = DownloadsActions(),
+) {
     SubPage("下載內容", onBack = actions.onBack) {
+        if (update != null) PickUpdateBanner(update, pro, ui.freeBytes, actions.onAcceptUpdate, actions.onSkipUpdate)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionHeader("組合", Modifier.padding(horizontal = 8.dp))
             PackChoice(ui.pack, ui.packBytes, actions.onPickPack, Modifier.padding(horizontal = PagePadding))
@@ -192,6 +215,7 @@ internal fun DownloadsContent(ui: DownloadsUi, pro: Boolean, actions: DownloadsA
                 "大小是四個功能全部下載的合計，好幾個功能共用的只算一次。換組合前會先告訴你要多下載多少。",
                 Modifier.padding(horizontal = PagePadding + 8.dp),
             )
+            CatalogLine(online, actions.onCheckCatalog)
         }
 
         // 兩個以上的功能還沒準備好時，給一顆一次下載全部的。放在各功能上面：不用捲到底就看得到
@@ -254,6 +278,47 @@ internal fun DownloadsContent(ui: DownloadsUi, pro: Boolean, actions: DownloadsA
             }
         }
     }
+}
+
+/** 推薦的模型是哪一天的清單，可以馬上再檢查一次。 */
+@Composable
+private fun CatalogLine(state: CatalogState, onCheck: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = PagePadding + 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        HelpText(catalogText(state), Modifier.weight(1f))
+        TextButton(onClick = onCheck, enabled = !state.checking) { Text(if (state.checking) "檢查中…" else "檢查更新") }
+    }
+}
+
+internal fun catalogText(state: CatalogState): String {
+    val which = if (state.updated.isEmpty()) "App 內建的推薦清單" else "${state.updated} 的推薦清單"
+    return when {
+        state.error != null -> "${state.error}，先用上次讀到的。".takeIf { state.updated.isNotEmpty() } ?: "${state.error}，先用$which。"
+        state.needsApp > 0 -> "$which。另外有 ${state.needsApp} 個模型要更新 App 才能用。"
+        else -> "$which。"
+    }
+}
+
+/** 推薦換了：換成什麼、要下載多少。不按就繼續用現在的。簡易模式不寫模型名稱。 */
+@Composable
+internal fun PickUpdateBanner(update: PickUpdate, pro: Boolean, freeBytes: Long, onAccept: () -> Unit, onSkip: () -> Unit) {
+    val fits = PackPlan.fits(update.bytes, freeBytes)
+    val size = ModelManager.formatBytes(update.bytes)
+    val lines = update.changes.map { c ->
+        val uses = c.useCases.map { it.pageLabel }.distinct().joinToString("、")
+        if (pro) "${c.from.shortName} → ${c.to.shortName}（$uses）" else "${kindLabel(c.to.kind)}（$uses）"
+    }
+    Banner(
+        // 清單上的說明會寫模型名稱，只給專業模式看
+        (listOfNotNull(update.note.takeIf { pro && it.isNotBlank() }) + lines.distinct() +
+            if (fits) "不更新也可以繼續用現在的。更新後舊的不會自動刪除。" else "手機空間不夠，要先清出 $size。").joinToString("\n"),
+        Modifier.padding(horizontal = PagePadding),
+        title = "有更好的推薦（$size）",
+        icon = Icons.Outlined.NewReleases,
+        actionLabel = if (fits) "更新" else null,
+        onAction = if (fits) onAccept else null,
+        secondaryLabel = "先不要",
+        onSecondary = onSkip,
+    )
 }
 
 /** 用不到的東西怎麼稱呼：簡易模式說種類，專業模式說模型名稱。 */

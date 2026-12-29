@@ -222,7 +222,7 @@ class OcrEngine(
         val keysFile = spec.files.first { it.path == ModelCatalog.OCR_KEYS || it.path == ModelCatalog.OCR_KEYS_TXT }
         val keys = PaddleKeys.load(keysFile.path, models.fileOf(spec, keysFile).readText())
         check(keys.size > 1000) { "字表讀不到（${keys.size} 個字）" }
-        val params = if (spec.id == ModelCatalog.OCR_MANGA) PaddleParams.MANGA else PaddleParams.STOCK
+        val params = if (spec.mangaOcr) PaddleParams.MANGA else PaddleParams.STOCK
         return PaddleFiles(file(ModelCatalog.OCR_DET), file(ModelCatalog.OCR_REC), keys, params)
     }
 

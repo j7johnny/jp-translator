@@ -1,0 +1,62 @@
+# 線上模型清單（site/models.json）：補齊、檢查，沒問題才發佈到 GitHub Pages。說明見 site/README.md
+# 第一次要先到 Settings → Pages 把 Source 選成 GitHub Actions
+name: 線上模型清單
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "scripts/catalog.py", ".github/workflows/catalog.yml"]
+  pull_request:
+    paths: ["site/**", "scripts/catalog.py", ".github/workflows/catalog.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: catalog-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # 把補好的大小、sha256 存回 main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 找出上一版
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          : > "$RUNNER_TEMP/old.json"
+          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE:site/models.json" 2> /dev/null; then
+            git show "$BEFORE:site/models.json" > "$RUNNER_TEMP/old.json"
+          fi
+      - name: 補齊
+        run: python3 scripts/catalog.py fill --base "$RUNNER_TEMP/old.json"
+      - name: 檢查
+        run: python3 scripts/catalog.py check --base "$RUNNER_TEMP/old.json" --online
+      - name: 存回 main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          git diff --quiet site/models.json && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "模型清單：補上檔案大小、sha256 和版本" site/models.json
+          git push origin HEAD:main
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: check
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

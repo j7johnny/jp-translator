@@ -53,7 +53,11 @@ fun MoreScreen() {
     val states by g.models.states.collectAsState()
     val jobs by VideoSubtitleBus.jobs.collectAsState()
     // 讀 states 只是為了在下載狀態改變時重新算
-    val downloads = remember(states, settings.pack) { downloadsLine(settings, states, g.models) }
+    val catalog by g.models.models.collectAsState()
+    val update by g.catalog.update.collectAsState()
+    val downloads = remember(states, settings.pack, catalog, update) {
+        downloadsLine(settings, states, g.models) + if (update != null) "・有新的推薦" else ""
+    }
 
     FeaturePage("更多") { padding ->
         Column(

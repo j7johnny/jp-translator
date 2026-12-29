@@ -222,7 +222,8 @@ internal fun rememberLiveSubtitleState(autoStart: Boolean, onAutoStartConsumed: 
     }
     val ready = hasAsr && canTranslate
     // 還不能開始時，主要按鈕先處理哪件事
-    val recommended = remember(settings.pack) { Recommended.ids(UseCase.LIVE_SUBTITLE) }
+    val catalog by g.models.models.collectAsState()
+    val recommended = remember(settings.pack, catalog) { Recommended.ids(UseCase.LIVE_SUBTITLE) }
     val fix = remember(ready, states, settings, recommended) {
         val missing = g.models.missing(recommended)
         liveFix(

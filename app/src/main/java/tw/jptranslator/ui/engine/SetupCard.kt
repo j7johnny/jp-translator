@@ -23,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +88,9 @@ fun SetupCard(
         required = ModelSlot.LLM !in slots,
     )
     val ids = parts.map { it.spec.id }
+    // 要請人下載之前，先看線上的推薦有沒有換
+    val blocked = state is SetupState.Blocked
+    LaunchedEffect(blocked) { if (blocked) g.catalog.refreshAsync() }
 
     // 〔換別的模型〕打開引擎面板：只缺一樣時直接停在那一樣的清單
     var sheetLevel by remember { mutableStateOf<String?>(null) }

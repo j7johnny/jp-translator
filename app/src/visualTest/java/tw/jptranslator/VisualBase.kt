@@ -82,6 +82,7 @@ abstract class VisualBase(protected val dark: Boolean) {
     fun cleanStart() {
         AppLog.resetForTest()
         clearVideoJobs()
+        g.catalog.urls = emptyList()
     }
 
     /** 每一張畫完都回到簡易模式的預設值：專業模式的畫面不會影響下一張的簡易模式檢查。 */

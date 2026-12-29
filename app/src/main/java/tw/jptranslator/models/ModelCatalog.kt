@@ -53,7 +53,8 @@ data class Sampling(
     val repeatPenalty: Float = 1.05f,
 )
 
-data class ModelFile(val path: String, val url: String, val size: Long)
+/** [sha256]：線上清單的檔案才有，下載完要核對。 */
+data class ModelFile(val path: String, val url: String, val size: Long, val sha256: String = "")
 
 data class ModelSpec(
     val id: String,
@@ -85,6 +86,13 @@ data class ModelSpec(
     val custom: Boolean = false,
     /** 停用了：不會被用到、也不能再下載；已經下載的在模型頁還看得到，可以刪掉釋放空間。 */
     val retired: Boolean = false,
+    /** 線上清單拿掉了：已經下載的照樣能用，沒下載的不列出來、也不會自動挑到。 */
+    val delisted: Boolean = false,
+    /** 一句話的特點、手機實測的秒數（線上清單寫的；沒寫就查 [ModelFacts]）。 */
+    val tagline: String = "",
+    val phone: Map<Hardware, Double> = emptyMap(),
+    /** 文字辨識：用漫畫版的偵測參數。 */
+    val mangaOcr: Boolean = false,
 ) {
     val totalBytes: Long get() = files.sumOf { it.size }
 
@@ -714,6 +722,7 @@ object ModelCatalog {
         ),
         ModelSpec(
             id = OCR_MANGA,
+            mangaOcr = true,
             kind = ModelKind.OCR,
             name = "PP-OCRv6 漫畫版（最推薦）",
             publisher = "Kellenok（以百度 PP-OCRv6 為基礎，用漫畫資料集 Manga109-s 再訓練）",

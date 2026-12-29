@@ -73,8 +73,9 @@ internal fun AsrMissingBanner(useCase: UseCase, modifier: Modifier = Modifier) {
     val pro = isProMode()
     val settings by g.settings.state.collectAsState()
     val states by g.models.states.collectAsState()
+    val catalog by g.models.models.collectAsState()
     // 這個功能建議的模型裡還沒下載的（換組合、下載狀態變了都要重算）
-    val missing = remember(states, settings.pack, useCase) {
+    val missing = remember(states, catalog, settings.pack, useCase) {
         g.models.missing(ModePlan.slots(useCase).mapNotNull { Recommended.model(useCase, it) }.distinct())
     }
     val offered = remember(states, settings, useCase) {

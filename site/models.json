@@ -1,0 +1,1122 @@
+{
+  "format": 1,
+  "revision": 2026122901,
+  "updated": "2026-12-29",
+  "note": "",
+  "packs": {
+    "LIGHT": {
+      "default": {
+        "LLM": "plamo-3-translate-0.8b",
+        "ASR_JA": "sensevoice",
+        "ASR_ZH": "sensevoice",
+        "OCR": "pp-ocrv6-manga"
+      }
+    },
+    "STANDARD": {
+      "default": {
+        "LLM": "hy-mt3-1.8b",
+        "ASR_JA": "haas-ja-v1.5",
+        "ASR_ZH": "sensevoice",
+        "OCR": "pp-ocrv6-manga"
+      },
+      "LIVE_SUBTITLE": {
+        "LLM": "plamo-3-translate-0.8b"
+      },
+      "VIDEO_SUBTITLE": {
+        "ASR_ZH": "whisper-large-v3-turbo"
+      }
+    },
+    "MANGA": {
+      "default": {
+        "LLM": "galtransl-v4-4b",
+        "LLM_REVERSE": "hy-mt3-1.8b",
+        "ASR_JA": "haas-ja-v1.5",
+        "ASR_ZH": "sensevoice",
+        "OCR": "pp-ocrv6-manga"
+      },
+      "CONVERSATION": {
+        "LLM": "hy-mt3-1.8b"
+      },
+      "LIVE_SUBTITLE": {
+        "LLM": "plamo-3-translate-0.8b"
+      }
+    }
+  },
+  "order": {
+    "LLM": {
+      "default": [
+        "hy-mt3-1.8b",
+        "gemma-4-e4b",
+        "plamo-3-translate-2b",
+        "plamo-3-translate-0.8b",
+        "index-translate-2b",
+        "translategemma-4b",
+        "hy-mt3-7b",
+        "index-translate-9b",
+        "qwen3.5-4b",
+        "galtransl-v4-4b",
+        "galtransl-7b-v3.7",
+        "sakura-14b-v2",
+        "sakura-14b-v2-npu"
+      ],
+      "CAMERA": [
+        "hy-mt3-1.8b",
+        "plamo-3-translate-0.8b",
+        "plamo-3-translate-2b",
+        "index-translate-2b",
+        "gemma-4-e4b",
+        "translategemma-4b",
+        "qwen3.5-4b",
+        "hy-mt3-7b",
+        "index-translate-9b",
+        "galtransl-v4-4b",
+        "galtransl-7b-v3.7",
+        "sakura-14b-v2",
+        "sakura-14b-v2-npu"
+      ],
+      "SCREEN": [
+        "galtransl-v4-4b",
+        "gemma-4-e4b",
+        "hy-mt3-1.8b",
+        "plamo-3-translate-2b",
+        "index-translate-2b",
+        "plamo-3-translate-0.8b",
+        "translategemma-4b",
+        "qwen3.5-4b",
+        "index-translate-9b",
+        "hy-mt3-7b",
+        "galtransl-7b-v3.7",
+        "sakura-14b-v2",
+        "sakura-14b-v2-npu"
+      ],
+      "LIVE_SUBTITLE": [
+        "plamo-3-translate-0.8b",
+        "hy-mt3-1.8b",
+        "plamo-3-translate-2b",
+        "index-translate-2b",
+        "gemma-4-e4b",
+        "translategemma-4b",
+        "qwen3.5-4b",
+        "galtransl-v4-4b",
+        "index-translate-9b",
+        "hy-mt3-7b",
+        "galtransl-7b-v3.7",
+        "sakura-14b-v2",
+        "sakura-14b-v2-npu"
+      ],
+      "VIDEO_SUBTITLE": [
+        "hy-mt3-1.8b",
+        "galtransl-v4-4b",
+        "plamo-3-translate-2b",
+        "index-translate-2b",
+        "plamo-3-translate-0.8b",
+        "gemma-4-e4b",
+        "hy-mt3-7b",
+        "index-translate-9b",
+        "translategemma-4b",
+        "qwen3.5-4b",
+        "galtransl-7b-v3.7",
+        "sakura-14b-v2",
+        "sakura-14b-v2-npu"
+      ]
+    },
+    "ASR_JA": {
+      "default": [
+        "haas-ja-v1.5",
+        "haas-ja-v1.0-dialogue",
+        "parakeet-tdt-ctc-0.6b-ja",
+        "haas-ja-v1.0-lite",
+        "cohere-transcribe-2-nano",
+        "reazonspeech-k2-v2",
+        "sensevoice",
+        "moonshine-base-ja",
+        "qwen3-asr-0.6b",
+        "whisper-large-v3-turbo",
+        "cohere-transcribe",
+        "android-asr",
+        "mlkit-asr"
+      ],
+      "LIVE_SUBTITLE": [
+        "haas-ja-v1.5",
+        "parakeet-tdt-ctc-0.6b-ja",
+        "cohere-transcribe-2-nano",
+        "haas-ja-v1.0-lite",
+        "reazonspeech-k2-v2",
+        "sensevoice",
+        "moonshine-base-ja",
+        "haas-ja-v1.0-dialogue",
+        "qwen3-asr-0.6b",
+        "whisper-large-v3-turbo",
+        "cohere-transcribe",
+        "android-asr",
+        "mlkit-asr"
+      ],
+      "VIDEO_SUBTITLE": [
+        "haas-ja-v1.5",
+        "haas-ja-v1.0-lite",
+        "cohere-transcribe-2-nano",
+        "parakeet-tdt-ctc-0.6b-ja",
+        "whisper-large-v3-turbo",
+        "cohere-transcribe",
+        "reazonspeech-k2-v2",
+        "qwen3-asr-0.6b",
+        "sensevoice",
+        "moonshine-base-ja",
+        "haas-ja-v1.0-dialogue",
+        "android-asr",
+        "mlkit-asr"
+      ]
+    },
+    "ASR_ZH": {
+      "default": [
+        "sensevoice",
+        "x-asr-zh-en",
+        "qwen3-asr-0.6b",
+        "cohere-transcribe-2-nano",
+        "fire-red-asr2-ctc",
+        "whisper-large-v3-turbo",
+        "cohere-transcribe",
+        "fire-red-asr2-aed",
+        "android-asr",
+        "mlkit-asr"
+      ],
+      "VIDEO_SUBTITLE": [
+        "fire-red-asr2-aed",
+        "qwen3-asr-0.6b",
+        "fire-red-asr2-ctc",
+        "whisper-large-v3-turbo",
+        "cohere-transcribe-2-nano",
+        "cohere-transcribe",
+        "x-asr-zh-en",
+        "sensevoice",
+        "android-asr",
+        "mlkit-asr"
+      ]
+    },
+    "OCR": {
+      "default": [
+        "pp-ocrv6-manga",
+        "pp-ocrv6-small",
+        "mlkit"
+      ]
+    }
+  },
+  "models": [
+    {
+      "id": "sensevoice",
+      "kind": "ASR",
+      "name": "SenseVoice Small",
+      "publisher": "中國 阿里巴巴 FunAudioLLM",
+      "released": "2024 年 7 月",
+      "speed": "很快・10 秒語音約 0.3 秒",
+      "tagline": "中日自動判斷、有標點；偶爾聽錯專有名詞",
+      "description": "中文、日文都能辨識，會自動判斷語言、會加標點，檔案小，適合第一次使用和一般對話。實測日文偶爾聽錯（雪崩、ヤンバルクイナ、測ります），中文把「開放時間」聽成「開飯時間」；想更準可以改用下面的專用模型。",
+      "asr": "SENSE_VOICE",
+      "phone": {
+        "CPU": 0.22
+      },
+      "recommended": true,
+      "files": [
+        {
+          "path": "model.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/model.int8.onnx",
+          "size": 239233841,
+          "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/tokens.txt",
+          "size": 315894,
+          "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+        }
+      ]
+    },
+    {
+      "id": "qwen3-asr-0.6b",
+      "kind": "ASR",
+      "name": "Qwen3-ASR 0.6B",
+      "publisher": "中國 阿里巴巴 Qwen 團隊",
+      "released": "2026 年 1 月",
+      "speed": "中等・10 秒語音約 1.5 秒",
+      "tagline": "中文最準（含中英夾雜）；日文較弱",
+      "description": "中文、日文都能辨識，會自動判斷語言、會加標點。實測中文四段全對（包含中英夾雜），日文則把「気象庁」聽成「局長」、「雪崩」聽成「滑り」；比較適合拿來辨識中文。",
+      "asr": "QWEN3_ASR",
+      "files": [
+        {
+          "path": "conv_frontend.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/conv_frontend.onnx",
+          "size": 44148281,
+          "sha256": "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e"
+        },
+        {
+          "path": "encoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/encoder.int8.onnx",
+          "size": 182491662,
+          "sha256": "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9"
+        },
+        {
+          "path": "decoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/decoder.int8.onnx",
+          "size": 755914231,
+          "sha256": "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771"
+        },
+        {
+          "path": "tokenizer/merges.txt",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/tokenizer/merges.txt",
+          "size": 1671853,
+          "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+        },
+        {
+          "path": "tokenizer/tokenizer_config.json",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/tokenizer/tokenizer_config.json",
+          "size": 12487,
+          "sha256": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"
+        },
+        {
+          "path": "tokenizer/vocab.json",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/tokenizer/vocab.json",
+          "size": 2776833,
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+        }
+      ]
+    },
+    {
+      "id": "whisper-large-v3-turbo",
+      "kind": "ASR",
+      "name": "Whisper large-v3-turbo（中日都準・較慢）",
+      "publisher": "美國 OpenAI",
+      "released": "2024 年 10 月",
+      "speed": "中等・10 秒語音約 1.8 秒",
+      "tagline": "乾淨的聲音很準、短句不漏；有配樂時會自己編句子，慢、耗電",
+      "description": "中文、日文都能辨識，會自動判斷語言、會加標點。實測日文六段全對，連很短的句子也不漏；中文一般句子正確，中英夾雜較弱。適合重要的對話和影片轉字幕。比較耗電，說話時不顯示即時預覽。",
+      "livePreview": false,
+      "asr": "WHISPER",
+      "phone": {
+        "CPU": 5.2
+      },
+      "files": [
+        {
+          "path": "turbo-encoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-encoder.int8.onnx",
+          "size": 674716297,
+          "sha256": "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b"
+        },
+        {
+          "path": "turbo-decoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-decoder.int8.onnx",
+          "size": 361080764,
+          "sha256": "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547"
+        },
+        {
+          "path": "turbo-tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-tokens.txt",
+          "size": 816730,
+          "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126"
+        }
+      ]
+    },
+    {
+      "id": "cohere-transcribe",
+      "kind": "ASR",
+      "name": "Cohere Transcribe（中日都準・檔案大）",
+      "publisher": "加拿大 Cohere",
+      "released": "2026 年 3 月",
+      "speed": "中等・10 秒語音約 1.3 秒",
+      "tagline": "日文專有名詞準；不會自動判斷語言，檔案最大",
+      "description": "中文、日文都能辨識，會加標點（另外還會英文、韓文等共 14 種語言）。實測日文的專有名詞都對，比 Whisper 快三成左右，但連續幾句話時漏掉很短的第一句；中文一般句子正確，中英夾雜較弱。不會自動判斷語言，所以不能用在「自動判斷語言」的場合；說話時不顯示即時預覽。是這裡檔案最大的語音模型。",
+      "autoDetect": false,
+      "livePreview": false,
+      "asr": "COHERE_TRANSCRIBE",
+      "files": [
+        {
+          "path": "encoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/resolve/156a470cf08eefe706a0004f3c52d9ee567ca7a0/encoder.int8.onnx",
+          "size": 3090822,
+          "sha256": "cf704f8cfa90e3f0a76f9ffc05998bdf00ba9ae983192c14a85a3a5eb008b367"
+        },
+        {
+          "path": "encoder.int8.onnx.data",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/resolve/156a470cf08eefe706a0004f3c52d9ee567ca7a0/encoder.int8.onnx.data",
+          "size": 2731503072,
+          "sha256": "bcf1b7148c8518ae52df1ad2d2fc2b4e89261ea23e6c874eef1d9f55bcbaa4a3"
+        },
+        {
+          "path": "decoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/resolve/156a470cf08eefe706a0004f3c52d9ee567ca7a0/decoder.int8.onnx",
+          "size": 153250705,
+          "sha256": "8372ca6c8ff4db8b916ca3592f5c757a715e691b9edec751ba19b29fc854baf9"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/resolve/156a470cf08eefe706a0004f3c52d9ee567ca7a0/tokens.txt",
+          "size": 207437,
+          "sha256": "013ede043ae2480e3a9205cc34550d9686100cc682bacc90f702facdfbb93035"
+        }
+      ]
+    },
+    {
+      "id": "cohere-transcribe-2-nano",
+      "kind": "ASR",
+      "name": "Cohere Transcribe 2.0 nano（中日都會）",
+      "publisher": "加拿大 Cohere",
+      "released": "2026 年 12 月",
+      "speed": "快・10 秒語音約 0.5 秒",
+      "tagline": "中日文都會、噪音下穩；要指定語言",
+      "description": "中文、日文都能辨識，會加標點。比上面的舊版快一倍多、檔案小三分之二，不用再下載 2.7 GB。實測日文影片的準確度和 Haas v1.0 差不多，配樂、噪音下也穩，歌曲比較弱；中文「開放時間」聽對，連續快速的中英夾雜會聽錯。不會自動判斷語言，不能用在「自動判斷語言」的場合。",
+      "autoDetect": false,
+      "asr": "COHERE_V2",
+      "files": [
+        {
+          "path": "cohere-encoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/e8087fbfca7657daa7b26e19b91f4c4ce4f366ac/cohere-encoder.int8.onnx",
+          "size": 754558826,
+          "sha256": "7625f9d004119645e2060e4838ac89eeece62b7908d69b210a4d33af56723104"
+        },
+        {
+          "path": "cohere-decoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/e8087fbfca7657daa7b26e19b91f4c4ce4f366ac/cohere-decoder.int8.onnx",
+          "size": 199935724,
+          "sha256": "2cf352c3c11f894d5bee528a5adbaa66751dd541655996085e3fb0d7a52ed706"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/e8087fbfca7657daa7b26e19b91f4c4ce4f366ac/tokens.txt",
+          "size": 207432,
+          "sha256": "21ab6cd6f8e45f78021764f2e904e66434ff3a82508463a7f0a218eada320899"
+        }
+      ]
+    },
+    {
+      "id": "haas-ja-v1.5",
+      "kind": "ASR",
+      "name": "Haas-ja v1.5（日文專用・最準）",
+      "publisher": "日本 Third Intelligence",
+      "released": "2026 年 12 月",
+      "speed": "很快・10 秒語音約 0.2 秒",
+      "tagline": "日文最準（動畫、影片、歌曲、噪音），又很快",
+      "description": "只辨識日文，會加標點。對話、即時字幕、影片都建議用它。實測動畫、戲劇、歌曲、配樂和噪音下都是這裡錯字最少的，歌曲也贏過 Whisper；ROG Phone 9 上 10 秒語音約 0.5 秒，比 SenseVoice 慢一倍，但即時字幕綽綽有餘。只有噪音時很少亂出字；太短的回話偶爾會漏掉。",
+      "languages": [
+        "JA"
+      ],
+      "asr": "HAAS_V15",
+      "phone": {
+        "CPU": 0.47
+      },
+      "files": [
+        {
+          "path": "encoder.onnx",
+          "url": "https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/encoder.onnx",
+          "size": 1046376,
+          "sha256": "b273cdd8d185dfcac1814fde5bf7065af3f0f98fd699ddc6eb796c31fbbd80a1"
+        },
+        {
+          "path": "encoder_weights.bin",
+          "url": "https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/encoder_weights.bin",
+          "size": 655100928,
+          "sha256": "5bdc29727071800d5164282b04024703d8bda5e4eeae5b8d5db9a57f3fc9072d"
+        },
+        {
+          "path": "decoder_step.onnx",
+          "url": "https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/decoder_step.onnx",
+          "size": 25046229,
+          "sha256": "37b3ee9e7b6b122ec78921d335aac36974c71e1d189db7bc16bc3fc5013581ea"
+        },
+        {
+          "path": "decoder_joint.onnx",
+          "url": "https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/decoder_joint.onnx",
+          "size": 7893705,
+          "sha256": "4b3e45d2570df3050f403e4394738910d6ee91c252701e2c87ff82712adfa871"
+        },
+        {
+          "path": "vocab.json",
+          "url": "https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/vocab.json",
+          "size": 23661,
+          "sha256": "156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0"
+        }
+      ]
+    },
+    {
+      "id": "haas-ja-v1.0-dialogue",
+      "kind": "ASR",
+      "name": "Haas-ja v1.0 對話版（日文專用・抗雜音）",
+      "publisher": "日本 DeNA（以 Third Intelligence 的 Haas-ja v1.0 再訓練）",
+      "released": "2026 年 11 月",
+      "speed": "中等・10 秒語音約 0.9 秒",
+      "tagline": "只有噪音時不亂出字；吵的時候短回話會漏，不適合影片",
+      "description": "只辨識日文，專門為面對面說話訓練，適合在吵的地方對話。實測 60 段只有噪音的聲音一個字都沒亂出，清楚說的句子也是最準的；但它會略過聽起來像背景的聲音，吵的時候「はい」這種短回話約四成沒有輸出。不適合影片和歌曲。",
+      "languages": [
+        "JA"
+      ],
+      "asr": "NEMO_TRANSDUCER",
+      "files": [
+        {
+          "path": "encoder.quantized.onnx",
+          "url": "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/7577609f3576dc798059df7b0c44c8439e92c776/encoder.quantized.onnx",
+          "size": 42261250,
+          "sha256": "2b301ce80878527bc52dec77ac620a20e077660f4ca7b90c0f829adea590ece0"
+        },
+        {
+          "path": "encoder.data",
+          "url": "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/7577609f3576dc798059df7b0c44c8439e92c776/encoder.data",
+          "size": 410744064,
+          "sha256": "294be28537630aa2e856f492cd67214c4da8f103989344c99fe4976da173e062"
+        },
+        {
+          "path": "decoder.onnx",
+          "url": "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/7577609f3576dc798059df7b0c44c8439e92c776/decoder.onnx",
+          "size": 15661602,
+          "sha256": "a4bcafebb27eec6512ccd101dae28bd41ec27986c27498e0ee437fac40de703f"
+        },
+        {
+          "path": "joiner.onnx",
+          "url": "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/7577609f3576dc798059df7b0c44c8439e92c776/joiner.onnx",
+          "size": 12158641,
+          "sha256": "76546009d99643f8605fdefa3effb4e5b428b707343c56aee0c5fbea49c5b6f0"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/7577609f3576dc798059df7b0c44c8439e92c776/tokens.txt",
+          "size": 28704,
+          "sha256": "ec78b13c5d9f156cf0d5fdbd6b5aec5785680f319c92630c11d5d11b14b83a84"
+        }
+      ]
+    },
+    {
+      "id": "haas-ja-v1.0-lite",
+      "kind": "ASR",
+      "name": "Haas-ja v1.0 輕量版（日文專用）",
+      "publisher": "日本 Third Intelligence",
+      "released": "2026 年 10 月",
+      "speed": "中等・10 秒語音約 0.9 秒",
+      "tagline": "比 Parakeet 準、檔案較小；比 v1.5 慢",
+      "description": "只辨識日文，會加標點，檔案比 v1.5 小三成。實測動畫、戲劇、歌曲比 Parakeet 準，但比 v1.5 差一點，在電腦上也慢四倍；只有噪音時比較容易亂出「ん」「音楽」這類字。空間夠的話建議用 v1.5。",
+      "languages": [
+        "JA"
+      ],
+      "asr": "NEMO_TRANSDUCER",
+      "files": [
+        {
+          "path": "encoder.quantized.onnx",
+          "url": "https://huggingface.co/oboroge0/Haas-ja-v1.0-onnx-quantized/resolve/7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39/encoder.quantized.onnx",
+          "size": 42261252,
+          "sha256": "aba291d61d3d594bc6fb8c7f90acbd980e7bc7bf6b7caaf3965ddc25e6f42fac"
+        },
+        {
+          "path": "encoder.data",
+          "url": "https://huggingface.co/oboroge0/Haas-ja-v1.0-onnx-quantized/resolve/7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39/encoder.data",
+          "size": 410744064,
+          "sha256": "30befbf6aeb75383e6551f5e58de53efdb76972ddc7d0f76070c517899873586"
+        },
+        {
+          "path": "decoder.onnx",
+          "url": "https://huggingface.co/oboroge0/Haas-ja-v1.0-onnx-quantized/resolve/7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39/decoder.onnx",
+          "size": 15661602,
+          "sha256": "2947cb5512699cbba753fe45fe221428aadaa9856597debbb7aabe19cc253622"
+        },
+        {
+          "path": "joiner.onnx",
+          "url": "https://huggingface.co/oboroge0/Haas-ja-v1.0-onnx-quantized/resolve/7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39/joiner.onnx",
+          "size": 12158641,
+          "sha256": "8a68320e750890ff9e944a794b41ae1c42c6f439ac4c273503458a6b42adc12d"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/oboroge0/Haas-ja-v1.0-onnx-quantized/resolve/7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39/tokens.txt",
+          "size": 28704,
+          "sha256": "ec78b13c5d9f156cf0d5fdbd6b5aec5785680f319c92630c11d5d11b14b83a84"
+        }
+      ]
+    },
+    {
+      "id": "reazonspeech-k2-v2",
+      "kind": "ASR",
+      "name": "ReazonSpeech k2 v2（日文專用・最快）",
+      "publisher": "日本 Reazon Holdings",
+      "released": "2024 年 7 月",
+      "speed": "很快・10 秒語音約 0.2 秒",
+      "tagline": "日文專有名詞準、最快；沒有標點",
+      "description": "只辨識日文。用 3.5 萬小時日本電視節目的語音訓練，適合長時間看日文影片、直播時開著字幕。實測專有名詞都對（雪崩、ヤンバルクイナ、測ります），是這裡最快的模型；不加標點，連續幾句話時偶爾漏掉很短的第一句。",
+      "languages": [
+        "JA"
+      ],
+      "asr": "TRANSDUCER",
+      "files": [
+        {
+          "path": "encoder-epoch-99-avg-1.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/reazonspeech-k2-v2/resolve/7ebed8f70b8ef67f656aa08e3084e5885202d0e6/encoder-epoch-99-avg-1.int8.onnx",
+          "size": 154670139,
+          "sha256": "2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d"
+        },
+        {
+          "path": "decoder-epoch-99-avg-1.onnx",
+          "url": "https://huggingface.co/csukuangfj/reazonspeech-k2-v2/resolve/7ebed8f70b8ef67f656aa08e3084e5885202d0e6/decoder-epoch-99-avg-1.onnx",
+          "size": 11767836,
+          "sha256": "58b18211ae06265466bfa17172dab574df94f76c8bcb61a3640c28ba860e4124"
+        },
+        {
+          "path": "joiner-epoch-99-avg-1.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/reazonspeech-k2-v2/resolve/7ebed8f70b8ef67f656aa08e3084e5885202d0e6/joiner-epoch-99-avg-1.int8.onnx",
+          "size": 2696970,
+          "sha256": "49cc7ea1d3d35a40a27442db5e89996da64bf0e683a903dce76e99e57a12e4de"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/reazonspeech-k2-v2/resolve/7ebed8f70b8ef67f656aa08e3084e5885202d0e6/tokens.txt",
+          "size": 45754,
+          "sha256": "2c3ac659818a48a0c04010e0593bbc4d7c8a24a054340b01131499c05fd52def"
+        }
+      ]
+    },
+    {
+      "id": "moonshine-base-ja",
+      "kind": "ASR",
+      "name": "Moonshine Base（日文專用・最小）",
+      "publisher": "美國 Moonshine AI",
+      "released": "2025 年 10 月",
+      "speed": "很快・10 秒語音約 0.3 秒",
+      "tagline": "日文、最小；偶爾聽錯",
+      "description": "只辨識日文。檔案最小、會加標點，適合想省空間的時候。實測大致正確，但把「測ります」聽成「わかります」，連續幾句話時偶爾漏掉很短的第一句。授權是 Moonshine Community License，只能用在非商業用途。",
+      "languages": [
+        "JA"
+      ],
+      "asr": "MOONSHINE",
+      "files": [
+        {
+          "path": "encoder_model.ort",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27/resolve/cf95fc9c3a55a240892c80c501e80b35603d20bc/encoder_model.ort",
+          "size": 31326816,
+          "sha256": "3230cafb84d5f08800e60de6f932aad7c69c649a37fa6997fe04fe25f808b56b"
+        },
+        {
+          "path": "decoder_model_merged.ort",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27/resolve/cf95fc9c3a55a240892c80c501e80b35603d20bc/decoder_model_merged.ort",
+          "size": 109424424,
+          "sha256": "35a522052d2d8695d0dd2870666f088d633111e08cfbed0418f61c4122b4ba25"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27/resolve/cf95fc9c3a55a240892c80c501e80b35603d20bc/tokens.txt",
+          "size": 549350,
+          "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049"
+        }
+      ]
+    },
+    {
+      "id": "parakeet-tdt-ctc-0.6b-ja",
+      "kind": "ASR",
+      "name": "Parakeet 0.6B 日文（日文專用・高準確）",
+      "publisher": "美國 NVIDIA",
+      "released": "2024 年 5 月",
+      "speed": "快・10 秒語音約 0.4 秒",
+      "tagline": "日文專有名詞準、有標點；有配樂時比 Whisper 穩",
+      "description": "只辨識日文。實測專有名詞都對（雪崩、ヤンバルクイナ、測ります），會加問號等標點，準確度接近 Whisper 而快四倍，適合要求準確的日文對話和影片轉字幕。連續幾句話時偶爾漏掉很短的第一句。",
+      "languages": [
+        "JA"
+      ],
+      "asr": "NEMO_CTC",
+      "files": [
+        {
+          "path": "model.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8/resolve/bef18eb066808c90bd0f5df5be685767b0732de8/model.int8.onnx",
+          "size": 655542604,
+          "sha256": "3addd00ef5bd1742078389e540b77394e4a508bdf2f4c9ad1b4a76d93e76598e"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8/resolve/bef18eb066808c90bd0f5df5be685767b0732de8/tokens.txt",
+          "size": 28557,
+          "sha256": "732f64c53909f2620c713f4106b487d92e6f54a6915b3cd3d1dbd32f9f4f392a"
+        }
+      ]
+    },
+    {
+      "id": "x-asr-zh-en",
+      "kind": "ASR",
+      "name": "X-ASR 中英（中文專用・快）",
+      "publisher": "中國 X-ASR 專案（上海交通大學等）",
+      "released": "2026 年 5 月",
+      "speed": "很快・10 秒語音約 0.2 秒",
+      "tagline": "中英夾雜最漂亮、有標點",
+      "description": "只辨識中文，可以夾雜英文。實測中英夾雜的句子辨識得最漂亮、會加標點，速度和 SenseVoice 一樣快，適合說話常夾英文單字的人。和 SenseVoice 一樣把「開放時間」聽成「開飯時間」。",
+      "languages": [
+        "ZH"
+      ],
+      "asr": "TRANSDUCER",
+      "files": [
+        {
+          "path": "encoder-epoch-99-avg-1.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03/resolve/ce812cc05d858539a68dd42e86f4fd7a9ce1acf0/encoder-epoch-99-avg-1.int8.onnx",
+          "size": 161744450,
+          "sha256": "fe0198b52626f2a1012ebb6d6a7259c5137c4c964f3a524135e353f4687b5d14"
+        },
+        {
+          "path": "decoder-epoch-99-avg-1.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03/resolve/ce812cc05d858539a68dd42e86f4fd7a9ce1acf0/decoder-epoch-99-avg-1.onnx",
+          "size": 11309084,
+          "sha256": "a9fe7c320337e6f510809c028a8accf074d45f42aab852e2d29830babc41a3f9"
+        },
+        {
+          "path": "joiner-epoch-99-avg-1.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03/resolve/ce812cc05d858539a68dd42e86f4fd7a9ce1acf0/joiner-epoch-99-avg-1.int8.onnx",
+          "size": 2581422,
+          "sha256": "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03/resolve/ce812cc05d858539a68dd42e86f4fd7a9ce1acf0/tokens.txt",
+          "size": 58806,
+          "sha256": "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"
+        }
+      ]
+    },
+    {
+      "id": "fire-red-asr2-ctc",
+      "kind": "ASR",
+      "name": "FireRedASR2 精簡版（中文專用）",
+      "publisher": "中國 小紅書 FireRedTeam",
+      "released": "2026 年 2 月",
+      "speed": "中等・10 秒語音約 1.7 秒",
+      "tagline": "國語比 SenseVoice 準；英文會拼錯、沒有標點",
+      "description": "只辨識中文。這是只用 CTC 分支的精簡版：實測國語比 SenseVoice 準（「開放時間」聽對），但夾雜的英文單字會拼錯，也不加標點。想要更準請用下面的完整版。",
+      "languages": [
+        "ZH"
+      ],
+      "asr": "FIRE_RED_CTC",
+      "files": [
+        {
+          "path": "model.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/423be1acfdc5d8aaa5a485fb6263fe4ea8570b06/model.int8.onnx",
+          "size": 775861420,
+          "sha256": "ca3dbabd82170110cc0b343c2890866d449984bc9cd92b9a18371ff80a81bb99"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/423be1acfdc5d8aaa5a485fb6263fe4ea8570b06/tokens.txt",
+          "size": 79172,
+          "sha256": "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b"
+        }
+      ]
+    },
+    {
+      "id": "fire-red-asr2-aed",
+      "kind": "ASR",
+      "name": "FireRedASR2 完整版（中文專用・最準）",
+      "publisher": "中國 小紅書 FireRedTeam",
+      "released": "2026 年 2 月",
+      "speed": "慢・10 秒語音約 3 秒",
+      "tagline": "中文最準（含英文）；慢、沒有標點",
+      "description": "只辨識中文。和精簡版是同一個模型，但多用了注意力解碼器：實測四段中文全對，夾雜的英文也對（英文會以大寫顯示），是這裡中文最準的，適合重要的對話。不加標點，速度慢，說話時不顯示即時預覽。",
+      "languages": [
+        "ZH"
+      ],
+      "livePreview": false,
+      "asr": "FIRE_RED_AED",
+      "files": [
+        {
+          "path": "encoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26/resolve/374cff185e952c40fcf2f6da972a3b6cf340608d/encoder.int8.onnx",
+          "size": 817286833,
+          "sha256": "54048d66b6e8f3c80ea7ce95efe794587b0fd81d7271651d0decd3803852ae82"
+        },
+        {
+          "path": "decoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26/resolve/374cff185e952c40fcf2f6da972a3b6cf340608d/decoder.int8.onnx",
+          "size": 417291928,
+          "sha256": "b840ce7196ae4a14d05ae84bbf56082b6b61ccec5610fda907dddbcea37354ff"
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26/resolve/374cff185e952c40fcf2f6da972a3b6cf340608d/tokens.txt",
+          "size": 79172,
+          "sha256": "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b"
+        }
+      ]
+    },
+    {
+      "id": "hy-mt3-1.8b",
+      "kind": "LLM",
+      "name": "Hy-MT3 1.8B（翻譯專用）",
+      "publisher": "中國 騰訊混元",
+      "released": "2026 年 11 月",
+      "speed": "快・一句約 0.8 秒（0.3～1.6 秒）",
+      "tagline": "速度、品質、大小最均衡；會參考前幾句",
+      "description": "翻譯專用，中日雙向，會參考前幾句對話。速度、品質、大小最均衡，是日常對話和字幕的首選。實測 16 句有 15 句意思正確，只有「這個可以退稅嗎」翻成「税控除」（扣稅），日翻中偶爾用詞偏硬。",
+      "prompt": "HY_MT3",
+      "sampling": {
+        "temperature": 0.7,
+        "topP": 0.6
+      },
+      "phone": {
+        "CPU": 0.54,
+        "NPU": 0.37
+      },
+      "recommended": true,
+      "files": [
+        {
+          "path": "Hy-MT3-1.8B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf",
+          "size": 1348432160,
+          "sha256": "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
+        }
+      ]
+    },
+    {
+      "id": "plamo-3-translate-0.8b",
+      "kind": "LLM",
+      "name": "PLaMo 3 Translate 0.8B（翻譯專用・最快）",
+      "publisher": "日本 Preferred Networks",
+      "released": "2026 年 11 月",
+      "speed": "很快・一句約 0.3 秒（0.1～0.7 秒）",
+      "tagline": "最快、最小；長句比較直譯",
+      "description": "翻譯專用，中日雙向，會參考前幾句對話，中翻日一律用禮貌體。是這裡最快、最小的翻譯模型，適合即時字幕和字很多的漫畫頁。實測 16 句意思都對（退稅翻成「免税になりますか」），但長句比較直譯（「定休日」翻成「定期休息日」）。授權是 PLaMo Community License，個人使用免費。",
+      "prompt": "PLAMO",
+      "sampling": {
+        "temperature": 0.0,
+        "topK": 1,
+        "topP": 1.0,
+        "repeatPenalty": 1.0
+      },
+      "phone": {
+        "CPU": 0.14,
+        "NPU": 0.11
+      },
+      "files": [
+        {
+          "path": "plamo-3-translate-0.8b-Q4_K_M.gguf",
+          "url": "https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/437115d67f543bcf630eac1cdc0735f8cdee4b2e/plamo-3-translate-0.8b-Q4_K_M.gguf",
+          "size": 573126848,
+          "sha256": "70891ec70dc7ab4205745a38307867c2881b99239f20327927633abfe4bc9ec6"
+        }
+      ]
+    },
+    {
+      "id": "plamo-3-translate-2b",
+      "kind": "LLM",
+      "name": "PLaMo 3 Translate 2B（翻譯專用）",
+      "publisher": "日本 Preferred Networks",
+      "released": "2026 年 11 月",
+      "speed": "快・一句約 0.6 秒（0.3～1.3 秒）",
+      "tagline": "中翻日的日文最自然（禮貌體）",
+      "description": "翻譯專用，中日雙向，會參考前幾句對話，中翻日一律用禮貌體，日文寫得自然，適合中文說給日本人聽的場合。實測 16 句有 15 句意思正確（「お会計は別々で」→「請分開結帳」），「退稅」翻成「還付」而漏了「稅」，「定休日」翻成「定期休息日」。授權是 PLaMo Community License，個人使用免費。",
+      "prompt": "PLAMO",
+      "sampling": {
+        "temperature": 0.0,
+        "topK": 1,
+        "topP": 1.0,
+        "repeatPenalty": 1.0
+      },
+      "phone": {
+        "CPU": 0.47,
+        "NPU": 0.35
+      },
+      "files": [
+        {
+          "path": "plamo-3-translate-2b-Q4_0.gguf",
+          "url": "https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/resolve/784723518cc5a92bdca184a79b4b9934c9543b2d/plamo-3-translate-2b-Q4_0.gguf",
+          "size": 1698577120,
+          "sha256": "429b7934c88332262b4cca9fd5de36eb02e00f42dcd08ceb511a23e7ee4abafb"
+        }
+      ]
+    },
+    {
+      "id": "index-translate-2b",
+      "kind": "LLM",
+      "name": "Index-Translate 2B（翻譯專用）",
+      "publisher": "中國 Bilibili Index 團隊",
+      "released": "2026 年 9 月",
+      "speed": "快・一句約 0.6 秒（0.4～1.2 秒）",
+      "tagline": "短句快又通順；不參考前幾句，車站廣播會翻錯",
+      "description": "翻譯專用（以 Qwen3.5 訓練），中日雙向，短句又快又通順，中翻日六句全對。實測日翻中有 2 句出錯：車站廣播的「3 番線」翻成「3 號軌道」而語意不通，「チャーシュー」翻成「叉肉」。不會參考前幾句對話。",
+      "prompt": "INDEX_TRANSLATE",
+      "sampling": {
+        "temperature": 0.0,
+        "topK": 1,
+        "topP": 1.0,
+        "repeatPenalty": 1.0
+      },
+      "phone": {
+        "CPU": 0.55,
+        "NPU": 0.3
+      },
+      "files": [
+        {
+          "path": "Index-Translate-2B.Q4_K_M.gguf",
+          "url": "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF/resolve/3a0eca6ce931d88d00614d427ab3ed8ff0743902/Index-Translate-2B.Q4_K_M.gguf",
+          "size": 1312164352,
+          "sha256": "044b313d29342bd3b2c77cbb64023ca0d209bd9b3247763f9d162767ef2d746a"
+        }
+      ]
+    },
+    {
+      "id": "gemma-4-e4b",
+      "kind": "LLM",
+      "name": "Gemma 4 E4B（通用・品質高）",
+      "publisher": "美國 Google DeepMind",
+      "released": "2026 年 4 月",
+      "speed": "中等・一句約 1.1 秒（0.5～2.8 秒）",
+      "tagline": "翻得最好（16 句全對、用詞自然），檔案最大",
+      "description": "通用聊天模型，中日雙向，會參考前幾句對話。實測 16 句全對、用詞自然（味玉 → 溏心蛋、3 番線 → 三號月臺、退稅 → 免税），是這次測試裡翻得最好的，速度也比其他 4B 快。缺點是檔案大、載入比較久，記憶體 12 GB 以上的手機才適合。",
+      "prompt": "CHAT",
+      "sampling": {
+        "temperature": 0.4
+      },
+      "files": [
+        {
+          "path": "gemma-4-E4B_q4_0-it.gguf",
+          "url": "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf",
+          "size": 5154941280,
+          "sha256": "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"
+        }
+      ]
+    },
+    {
+      "id": "translategemma-4b",
+      "kind": "LLM",
+      "name": "TranslateGemma 4B（翻譯專用）",
+      "publisher": "美國 Google",
+      "released": "2026 年 1 月",
+      "speed": "中等・一句約 1.4 秒（0.7～3.3 秒）",
+      "tagline": "中翻日很有禮貌；有 2 句翻錯",
+      "description": "翻譯專用（以 Gemma 3 訓練），中日雙向，一般句子自然，中翻日非常有禮貌，適合正式場合。實測 16 句有 2 句翻錯：車站廣播翻成「第三條軌道」，動漫台詞「ここは俺に任せて先に行け」翻成「先離開，讓我來帶路」。不會參考前幾句對話。",
+      "prompt": "TRANSLATE_GEMMA",
+      "sampling": {
+        "topK": 64,
+        "topP": 0.95,
+        "repeatPenalty": 1.0
+      },
+      "files": [
+        {
+          "path": "translategemma-4b-it.Q4_K_M.gguf",
+          "url": "https://huggingface.co/mradermacher/translategemma-4b-it-GGUF/resolve/d37868f759d2f817a43d28dd80cf9f982ffa62fd/translategemma-4b-it.Q4_K_M.gguf",
+          "size": 2489909760,
+          "sha256": "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330"
+        }
+      ]
+    },
+    {
+      "id": "qwen3.5-4b",
+      "kind": "LLM",
+      "name": "Qwen3.5 4B（通用）",
+      "publisher": "中國 阿里巴巴 Qwen 團隊",
+      "released": "2026 年 3 月",
+      "speed": "偏慢・一句約 1.6 秒（0.9～3.9 秒）",
+      "tagline": "日翻中流暢；中翻日不穩（過敏、用藥別用它）",
+      "description": "通用聊天模型，中日雙向，會參考前幾句對話，日翻中流暢。實測中翻日不穩：「我對花生過敏，請不要加花生」翻出來的日文語意不通，所以過敏、用藥這類重要的話請改用翻譯專用模型；日翻中也把「味玉」翻成「蛋花」。",
+      "prompt": "CHAT",
+      "sampling": {
+        "temperature": 0.4
+      },
+      "files": [
+        {
+          "path": "Qwen3.5-4B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+          "size": 2740937888,
+          "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+        }
+      ]
+    },
+    {
+      "id": "galtransl-v4-4b",
+      "kind": "LLM",
+      "name": "GalTransl v4 4B（漫畫、遊戲・只會日翻中）",
+      "publisher": "SakuraLLM 社群（sakuraumi、xd2333）",
+      "released": "2026 年 1 月",
+      "speed": "偏慢・一句約 1.8 秒（0.9～4.3 秒）",
+      "tagline": "漫畫、遊戲口語最自然；只會日翻中",
+      "description": "專門翻視覺小說、漫畫、輕小說的日翻中模型，會參考前幾句來決定人稱和語氣，適合螢幕翻譯看漫畫、玩遊戲。實測日翻中 10 句全對，口語台詞最自然（「お前、本気で言ってるのか」→「你這話是認真的嗎」、味玉 → 溏心蛋）。只會日文翻中文：選了它之後中翻日會改用雲端，沒有雲端就不能翻。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+      "prompt": "GALTRANSL",
+      "sampling": {},
+      "phone": {
+        "NPU": 0.8
+      },
+      "files": [
+        {
+          "path": "Galtransl-v4-4B-2601-Q5_K_S.gguf",
+          "url": "https://huggingface.co/SakuraLLM/GalTransl-v4-4B-2601/resolve/d56c8770a37d93b2bd408a13ddd24d55c53f8578/Galtransl-v4-4B-2601-Q5_K_S.gguf",
+          "size": 2823707232,
+          "sha256": "2458cd336abc86d91f37df1a4375d59b96d32012fe6382c8265e640e84cea204"
+        }
+      ]
+    },
+    {
+      "id": "index-translate-9b",
+      "kind": "LLM",
+      "name": "Index-Translate 9B（翻譯專用・高品質）",
+      "publisher": "中國 Bilibili Index 團隊",
+      "released": "2026 年 9 月",
+      "speed": "慢・一句約 2.2 秒（1.1～4.6 秒）",
+      "tagline": "高品質，車站廣播最道地；慢、檔案大",
+      "description": "Index-Translate 的大型版本，中日雙向。實測 16 句只有菜名「味玉」翻成「味增蛋」這一處不對，車站廣播翻得最道地（「3 號站臺」「黃色警戒線以內」），中翻日自然。比 Hy-MT3 7B 快一些。適合不趕時間的菜單、說明文字和影片字幕。不會參考前幾句對話。檔案大，記憶體 12 GB 以上的手機才適合。",
+      "prompt": "INDEX_TRANSLATE",
+      "sampling": {
+        "temperature": 0.0,
+        "topK": 1,
+        "topP": 1.0,
+        "repeatPenalty": 1.0
+      },
+      "files": [
+        {
+          "path": "Index-Translate-9B.Q4_K_M.gguf",
+          "url": "https://huggingface.co/IndexTeam/Index-Translate-9B-GGUF/resolve/645939fbab839a656f1bc39975a872bc8ad749f8/Index-Translate-9B.Q4_K_M.gguf",
+          "size": 5780090304,
+          "sha256": "9cc6758b0007f4cbf42ea3400768cbff91ae74ef8d640e467158348426d33713"
+        }
+      ]
+    },
+    {
+      "id": "hy-mt3-7b",
+      "kind": "LLM",
+      "name": "Hy-MT3 7B（翻譯專用・高品質）",
+      "publisher": "中國 騰訊混元",
+      "released": "2026 年 11 月",
+      "speed": "慢・一句約 3.0 秒（1.6～5.9 秒）",
+      "tagline": "高品質、中翻日自然有禮；慢、吃記憶體",
+      "description": "Hy-MT3 的大型版本，中日雙向，會參考前幾句對話。實測 16 句的句意都對，中翻日六句自然又有禮貌（退稅 →「税金の還付を受けられますか」）；日翻中的菜名不夠精確（チャーシュー → 滷肉），用詞偶爾偏硬。是這裡最慢的，適合不趕時間的菜單、說明文字和影片字幕。檔案大，記憶體 12 GB 以上的手機才適合。",
+      "prompt": "HY_MT",
+      "sampling": {
+        "temperature": 0.7,
+        "topP": 0.6
+      },
+      "phone": {
+        "NPU": 1.5
+      },
+      "files": [
+        {
+          "path": "Hy-MT3-7B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/4447cb3fa166b0a9b7219fe942a7fa979ac46423/Hy-MT3-7B-Q4_K_M.gguf",
+          "size": 5145531232,
+          "sha256": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9"
+        }
+      ]
+    },
+    {
+      "id": "galtransl-7b-v3.7",
+      "kind": "LLM",
+      "name": "GalTransl 7B v3.7（漫畫、字幕・只會日翻中）",
+      "publisher": "SakuraLLM 社群（sakuraumi、xd2333）",
+      "released": "2025 年 8 月",
+      "speed": "慢・一句約 2.3 秒（1.1～5.4 秒）",
+      "tagline": "口語自然，比 4B 好一點點；慢，只會日翻中",
+      "description": "GalTransl 的 7B 版，只會日文翻中文。實測 64 句日常、動作、旅遊、新聞字幕，口語和 4B 差不多自然，偶爾會漏掉半句；多句一起翻時句數比 4B 少出錯。只比 4B 好一點點，想比較的人再下載。檔案大，記憶體 12 GB 以上的手機才適合，不會自動選用，要在各功能上方的引擎晶片自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+      "prompt": "GALTRANSL",
+      "sampling": {},
+      "files": [
+        {
+          "path": "Sakura-Galtransl-7B-v3.7-IQ4_XS.gguf",
+          "url": "https://huggingface.co/SakuraLLM/Sakura-GalTransl-7B-v3.7/resolve/759d76b1745f4428308de6564c5ab710d4358b2e/Sakura-Galtransl-7B-v3.7-IQ4_XS.gguf",
+          "size": 4250296192,
+          "sha256": "8f515bf4769f279a7fcf43e57446455a9d4de7f65b1bc9eddee76717e1ff7919"
+        }
+      ]
+    },
+    {
+      "id": "sakura-14b-v2",
+      "kind": "LLM",
+      "name": "Sakura 14B v2.0 beta1（字幕、小說・只會日翻中）",
+      "publisher": "SakuraLLM 社群（sakuraumi）",
+      "released": "2026 年 12 月",
+      "speed": "慢・一句約 4.2 秒（2.1～10.0 秒）",
+      "tagline": "Sakura 家族最通順；最慢、最燙，只能用 CPU，只會日翻中",
+      "description": "SakuraLLM 最新、最大的版本（還是測試版），只會日文翻中文。實測 64 句字幕是 Sakura 家族裡最通順、最少漏意思的，但比 GalTransl 4B 好得不多，時間是 2 倍多，手機上應該會很燙（還沒在手機上試過）。檔案 8.2 GB，記憶體 16 GB 以上的手機才適合，不會自動選用，要在各功能上方的引擎晶片自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+      "prompt": "SAKURA",
+      "sampling": {},
+      "files": [
+        {
+          "path": "sakura-14b-qwen3-v2.0beta1-iq4xs.gguf",
+          "url": "https://huggingface.co/SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF/resolve/9f7a7de1a1d6a7cba69c8cbc9b8c781b3fe49a7b/sakura-14b-qwen3-v2.0beta1-iq4xs.gguf",
+          "size": 8180360480,
+          "sha256": "5598266d5de45630227c9dff0d231a43378485863e9513cc5719dbb2722b5bf0"
+        }
+      ]
+    },
+    {
+      "id": "sakura-14b-v2-npu",
+      "kind": "LLM",
+      "name": "Sakura 14B v2.0 beta1 NPU 版（只會日翻中）",
+      "publisher": "SakuraLLM 社群（sakuraumi）",
+      "released": "2026 年 12 月",
+      "speed": "慢・一句約 2.1 秒（ROG Phone 9 實機，用 NPU）",
+      "tagline": "Sakura 14B 的 NPU 版；最通順，檔案最大、要 24 GB 記憶體",
+      "description": "和上面的 Sakura 14B 是同一個模型，換成 NPU 會算的壓縮格式，品質應該一樣。模型太大，NPU 的一個工作區放不下，所以分成四區放。24 GB 記憶體的 ROG Phone 9 實測載入 16 秒，記憶體不夠時會自動改用 CPU。檔案 9 GB，載入前要有 8.3 GB 以上可用的記憶體，16 GB 的手機很勉強。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+      "prompt": "SAKURA",
+      "sampling": {},
+      "phone": {
+        "NPU": 2.1
+      },
+      "files": [
+        {
+          "path": "sakura-14b-qwen3-v2.0beta1-q4km.gguf",
+          "url": "https://huggingface.co/SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF/resolve/9f7a7de1a1d6a7cba69c8cbc9b8c781b3fe49a7b/sakura-14b-qwen3-v2.0beta1-q4km.gguf",
+          "size": 9001751840,
+          "sha256": "29d1be99ba2ed38de296ec6979e398029bc6664a4f7c93c8142d6a0fcaeea98b"
+        }
+      ]
+    },
+    {
+      "id": "pp-ocrv6-manga",
+      "kind": "OCR",
+      "name": "PP-OCRv6 漫畫版（最推薦）",
+      "publisher": "Kellenok（以百度 PP-OCRv6 為基礎，用漫畫資料集 Manga109-s 再訓練）",
+      "released": "2026 年 11 月",
+      "speed": "快・一張畫面約 0.4 秒",
+      "tagline": "直排、橫排、手寫狀聲詞都準",
+      "description": "專門為漫畫、動畫畫面調過的 PP-OCRv6：直排的對話框一欄一欄讀，連手寫的狀聲詞也讀得到，橫排的招牌菜單也一樣好。實測 6 頁公開的漫畫測試頁，字元正確率 94～96%（官方版 84～92%），例如「すごいのハッケン!!」「働き者の母親を持つと」官方版會讀錯；合成的菜單照片、車站告示、App 畫面都是 100%；實機錄影的那頁漫畫每一欄都對。找字的模型比官方版小很多，整張比官方版快三成左右。授權是 Apache-2.0。",
+      "ocr": "manga",
+      "phone": {
+        "CPU": 1.32,
+        "NPU": 0.5
+      },
+      "recommended": true,
+      "files": [
+        {
+          "path": "det.onnx",
+          "url": "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a/det/manga_det.onnx",
+          "size": 1816958,
+          "sha256": "97c434ae8deaad83513fb132b605d5085a3af8ffac2cb15e2aa096815c206172"
+        },
+        {
+          "path": "rec.onnx",
+          "url": "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a/rec/manga_rec.onnx",
+          "size": 21334702,
+          "sha256": "5288bd221a9a047c6b7d1ff56bb98de8c875fb613df98ebe8754946448bda540"
+        },
+        {
+          "path": "keys.txt",
+          "url": "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a/ppocrv6_dict.txt",
+          "size": 76327,
+          "sha256": "4f0f8971ecb95e3a4d278985d6eaac154413e81fda0b4c941db17389580e9e9b"
+        }
+      ]
+    },
+    {
+      "id": "pp-ocrv6-small",
+      "kind": "OCR",
+      "name": "PP-OCRv6 small（官方版）",
+      "publisher": "中國 百度 PaddlePaddle",
+      "released": "2026 年 6 月",
+      "speed": "中等・一張畫面約 0.6 秒",
+      "tagline": "直排也能讀；漫畫版更準更快",
+      "description": "先把每一行（直排是每一欄）框出來再一行一行讀，適合漫畫、遊戲、小說這類直排的字，橫排也能讀。實測用同一段實機錄影的畫面：ML Kit 讀錯的那幾個對話框每一欄都讀對，連續幾張畫面的結果也一致（即時模式比較不會跳來跳去）；偵測時把畫面縮小一半仍然讀得到。比 ML Kit 慢，手機上的速度和耗電還沒有實測；後來找到的漫畫版在同樣的測試裡更準、更快，一般用漫畫版就好；這個留給想比較的人。載入或執行失敗時會自動改回 ML Kit。授權是 Apache-2.0。",
+      "files": [
+        {
+          "path": "det.onnx",
+          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx",
+          "size": 9880512,
+          "sha256": "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
+        },
+        {
+          "path": "rec.onnx",
+          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx",
+          "size": 21159378,
+          "sha256": "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
+        },
+        {
+          "path": "rec.yml",
+          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml",
+          "size": 150579,
+          "sha256": "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"
+        }
+      ]
+    }
+  ]
+}

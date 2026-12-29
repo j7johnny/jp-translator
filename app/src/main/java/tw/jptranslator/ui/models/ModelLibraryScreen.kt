@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,7 @@ fun ModelLibraryScreen(kind: ModelKind) {
         DownloadsScreen()
         return
     }
+    LaunchedEffect(Unit) { g.catalog.refreshAsync() }
     val llmStatus by g.llm.status.collectAsState()
     val ocrError by g.ocr.paddleError.collectAsState()
     val ocrTiming by g.ocr.lastTiming.collectAsState()
@@ -99,7 +101,7 @@ fun ModelLibraryScreen(kind: ModelKind) {
     // 每個模型現在被哪些功能用到（自動挑到的或指定的）
     val usage = remember(settings, states, models) { models.associate { it.id to g.chooser.usedBy(it) } }
     // 停用的只有已經下載時才列出來，讓人刪掉
-    val mine = models.filter { it.kind == kind && (!it.retired || states[it.id] == InstallState.Installed) }
+    val mine = models.filter { it.kind == kind && ((!it.retired && !it.delisted) || states[it.id] == InstallState.Installed) }
     val installed = mine.filter { states[it.id] == InstallState.Installed }
     val available = mine.filter { states[it.id] != InstallState.Installed && !it.custom }
 

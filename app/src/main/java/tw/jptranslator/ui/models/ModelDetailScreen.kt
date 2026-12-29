@@ -107,7 +107,7 @@ fun ModelDetailScreen(id: String) {
                     retryLabel = "再試一次",
                     onRetry = { g.models.download(spec) },
                 )
-                InstallState.NotInstalled -> if (!spec.bundled && !spec.retired) {
+                InstallState.NotInstalled -> if (!spec.bundled && !spec.retired && !spec.delisted) {
                     Button(onClick = { g.models.download(spec) }, Modifier.fillMaxWidth()) {
                         Icon(Icons.Outlined.Download, null)
                         Text("下載（${ModelManager.formatBytes(spec.totalBytes)}）", Modifier.padding(start = 8.dp))

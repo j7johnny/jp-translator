@@ -119,12 +119,15 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
         /** 字在 [c] 上看不清楚的話，往底色靠到看得清楚為止。 */
         private fun readable(c: Int, ink: TextInk): Int {
             val need = minOf(MIN_CONTRAST, TextInk.contrast(ink.text, ink.background))
-            var out = c
-            for (k in 1..4) {
-                if (TextInk.contrast(ink.text, out) >= need) return out
-                out = mix(c, ink.background, k / 4f)
+            if (TextInk.contrast(ink.text, c) >= need) return c
+            // 只靠到剛好看得清楚：一次靠一大步的話，相鄰的兩格會差很多，看起來像一條一條的
+            var from = 0f
+            var to = 1f
+            repeat(6) {
+                val t = (from + to) / 2
+                if (TextInk.contrast(ink.text, mix(c, ink.background, t)) >= need) to = t else from = t
             }
-            return ink.background
+            return mix(c, ink.background, to)
         }
 
         /** 左右、上下各平均一次；邊上缺的那幾格不算。 */

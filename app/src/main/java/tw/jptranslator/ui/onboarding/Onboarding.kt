@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -108,6 +109,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
     var pack by rememberSaveable { mutableStateOf(settings.pack) }
 
     val installed = remember(states) { states.filterValues { it == InstallState.Installed }.keys }
+    LaunchedEffect(Unit) { g.catalog.refreshAsync() }
     // 回到 App 時重新看一次空間和網路（可能剛去清了空間、連了 Wi-Fi）
     val tick = rememberResumeTick()
     val free = remember(states, tick) { g.models.freeBytes() }

@@ -108,6 +108,11 @@ class DownloadTrace(private val modelName: String, private val modelId: String, 
         check = if (ok) "通過" else "沒過：收到 $actual 位元組，應該是 $size 位元組"
     }
 
+    /** 清單上登記的 sha256 對不對得上。 */
+    fun verified(ok: Boolean) {
+        check = if (ok) "通過（大小、sha256）" else "沒過：大小對，sha256 和清單上的不一樣"
+    }
+
     /** 給紀錄檔的完整經過，一行一件事。 */
     fun describe(): String = buildString {
         append("階段：下載\n")

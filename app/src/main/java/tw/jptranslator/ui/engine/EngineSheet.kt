@@ -383,7 +383,7 @@ internal fun ModelPicker(useCase: UseCase, slot: ModelSlot, onBack: () -> Unit, 
     val order = remember(useCase, slot) { ModePlan.preference(useCase, slot) }
     val candidates = remember(models, slot, order) {
         models
-            .filter { !it.retired && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) }
+            .filter { !it.retired && (!it.delisted || g.models.isInstalled(it)) && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) }
             .sortedBy { spec -> order.indexOf(spec.id).let { if (it < 0) Int.MAX_VALUE else it } }
     }
     val installed = candidates.filter { states[it.id] == InstallState.Installed }

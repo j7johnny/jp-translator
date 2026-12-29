@@ -58,6 +58,12 @@ object Recommended {
     /** [useCase] 的 [slot] 建議用哪個模型（這個用法沒有這一樣時是 null）。 */
     fun model(useCase: UseCase, slot: ModelSlot, pack: ModelPack = this.pack): String? {
         if (slot !in ModePlan.slots(useCase)) return null
+        val key = Catalogs.pickKey(pack, useCase, slot.name)
+        return LiveCatalog.held[key] ?: LiveCatalog.latest(key) ?: builtIn(useCase, slot, pack)
+    }
+
+    /** App 內建的建議（線上清單沒有寫、或還沒讀到的時候）。 */
+    private fun builtIn(useCase: UseCase, slot: ModelSlot, pack: ModelPack): String {
         return when (slot) {
             ModelSlot.LLM -> when {
                 pack == ModelPack.LIGHT || useCase == UseCase.LIVE_SUBTITLE -> PLAMO_08
@@ -72,7 +78,11 @@ object Recommended {
 
     /** [useCase] 的翻譯模型只會一個方向時（GalTransl 只會日翻中），另一個方向要用的模型；不需要時是 null。 */
     fun otherWay(useCase: UseCase, pack: ModelPack = this.pack): String? =
-        if (model(useCase, ModelSlot.LLM, pack) == GALTRANSL) HY_MT3 else null
+        if (model(useCase, ModelSlot.LLM, pack)?.let(LiveCatalog::oneWay) == true) {
+            LiveCatalog.latest(Catalogs.pickKey(pack, useCase, Catalogs.REVERSE)) ?: HY_MT3
+        } else {
+            null
+        }
 
     /** [useCase] 的翻譯模型建議在哪裡算：都用 NPU，把 CPU 留給別的事（沒實測過的模型例外，見 AppGraph.llmDevice）。 */
     @Suppress("UNUSED_PARAMETER")
@@ -170,7 +180,7 @@ object ModelFacts {
 
     fun firstTokenSec(spec: ModelSpec, hw: Hardware): Double? = firstToken[spec.id]?.get(hw)
 
-    fun tagline(spec: ModelSpec): String = taglines[spec.id] ?: if (spec.custom) "自己匯入的模型" else ""
+    fun tagline(spec: ModelSpec): String = spec.tagline.ifEmpty { taglines[spec.id] ?: if (spec.custom) "自己匯入的模型" else "" }
 
     /**
      * 在手機的 NPU 上實測過能正常翻譯的模型，照建議時先試 NPU（記憶體不夠、載入失敗會自動改用 CPU）。
@@ -182,7 +192,7 @@ object ModelFacts {
     fun npuUnsupported(spec: ModelSpec): String? =
         if (spec.kind != ModelKind.LLM) null else spec.files.firstNotNullOfOrNull { NpuPlan.unsupportedFormat(it.path.substringAfterLast('/')) }
 
-    fun phoneSec(spec: ModelSpec, hw: Hardware): Double? = phone[spec.id]?.get(hw)
+    fun phoneSec(spec: ModelSpec, hw: Hardware): Double? = spec.phone[hw] ?: phone[spec.id]?.get(hw)
 
     /** 用什麼推論（框架）。 */
     fun runtime(spec: ModelSpec): String = when (spec.kind) {

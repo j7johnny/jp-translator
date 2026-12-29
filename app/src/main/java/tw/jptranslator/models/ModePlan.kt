@@ -64,7 +64,14 @@ object ModePlan {
      * 文字辨識：PP-OCRv6 漫畫版在漫畫頁、菜單照片、告示、App 畫面上都比官方版準、也比較快，所以相機、螢幕都排第一；
      * 都沒下載就用內建的 ML Kit。
      */
-    fun preference(useCase: UseCase, slot: ModelSlot): List<String> = when (slot) {
+    fun preference(useCase: UseCase, slot: ModelSlot): List<String> {
+        val own = builtInPreference(useCase, slot)
+        // 線上清單排過的照它，沒排到的接在後面
+        val remote = LiveCatalog.remote?.order?.get(key(useCase, slot)) ?: return own
+        return (remote + own).distinct()
+    }
+
+    private fun builtInPreference(useCase: UseCase, slot: ModelSlot): List<String> = when (slot) {
         ModelSlot.LLM -> when (useCase) {
             UseCase.CONVERSATION -> listOf(
                 "hy-mt3-1.8b", "gemma-4-e4b", "plamo-3-translate-2b", "plamo-3-translate-0.8b", "index-translate-2b",
@@ -151,7 +158,7 @@ object ModePlan {
         accept: (ModelSpec) -> Boolean = { true },
         preferId: String? = null,
     ): Choice {
-        val candidates = all.filter { !it.retired && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) && accept(it) }
+        val candidates = all.filter { !it.retired && (!it.delisted || installed(it)) && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) && accept(it) }
         candidates.firstOrNull { it.id == pinnedId && installed(it) }?.let { return Choice(it, pinned = true, better = null) }
         val order = preference(useCase, slot)
         fun rank(spec: ModelSpec): Int =
