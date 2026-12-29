@@ -331,14 +331,14 @@ class TranslationService(
                 val only = oneWay.promptStyle.onlyFrom!!
                 throw TranslateException(
                     "「${oneWay.shortName}」只會把${only.label}翻成${only.other.label}。" +
-                        "要把${from.label}翻成${to.label}，請到「設定 → 模型」再下載一個兩個方向都會的模型，或到「設定 → 翻譯引擎」設定雲端服務",
+                        "要把${from.label}翻成${to.label}，請到「更多 → 下載內容」再下載一個兩個方向都會的模型，或到「設定 → 翻譯引擎」設定雲端服務",
                 )
             }
             throw TranslateException(
                 when (s.engineMode) {
-                    EngineMode.LOCAL_ONLY -> "請先到「設定 → 模型」下載翻譯模型"
+                    EngineMode.LOCAL_ONLY -> "請先到「更多 → 下載內容」下載翻譯模型"
                     EngineMode.CLOUD_ONLY -> "請先到「設定 → 翻譯引擎」填雲端服務的 API 金鑰"
-                    else -> "請先到「設定 → 模型」下載翻譯模型，或到「設定 → 翻譯引擎」填雲端服務的 API 金鑰"
+                    else -> "請先到「更多 → 下載內容」下載翻譯模型，或到「設定 → 翻譯引擎」填雲端服務的 API 金鑰"
                 },
             )
         }

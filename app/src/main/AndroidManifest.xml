@@ -58,7 +58,10 @@
         <!-- 桌面入口打開的是它：馬上轉給 HomeActivity，換口味時主畫面才不會被系統關掉（說明在程式裡） -->
         <activity
             android:name=".ui.LauncherActivity"
-            android:exported="false" />
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <!--
           桌面入口：七種口味各一個，同一時間只啟用一個，由 core/Flavors.kt 切換。

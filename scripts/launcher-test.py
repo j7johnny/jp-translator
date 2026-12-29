@@ -43,6 +43,9 @@ def ok(name, good, detail=""):
     if not good:
         failures.append(name)
         shot(f"FAIL {len(failures)}")
+        for l in sh("logcat -d -b events -t 400").splitlines():
+            if PKG in l and re.search("wm_finish|wm_task_removed|wm_create|wm_new_intent|am_kill|am_crash|am_anr", l):
+                print("   ", l[:240])
 
 
 def note(name, value):
@@ -283,7 +286,12 @@ for name, component, label in order:
     icons = [n.get("text") or n.get("content-desc") for n in drawer_icons()]
     ok(f"{name}：全部應用程式裡剛好一個「{label}」", icons == [label], icons)
     shot(f"drawer {component.split('.')[-1]}")
-    ok(f"{name}：桌面上的圖示跟著換，剛好一個", home_labels() == [label], home_labels())
+    # 桌面程式自己要花幾秒更新
+    for _ in range(6):
+        labels = home_labels()
+        if labels == [label]:
+            break
+    ok(f"{name}：桌面上的圖示跟著換，剛好一個", labels == [label], labels)
 
 section("保留選擇")
 if find("套用") is None:

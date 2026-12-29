@@ -8,6 +8,7 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -146,6 +147,10 @@ class FlavorTest {
         }
         val fromLauncher = open(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER))!!
         assertEquals(HomeActivity::class.java.name, fromLauncher.component?.className)
+        assertTrue("要在自己的一格工作裡", fromLauncher.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        val share = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(context.packageName)
+        val home = pm.queryIntentActivities(share, PackageManager.ResolveInfoFlags.of(0)).single().activityInfo
+        assertNotEquals(entries().single().taskAffinity, home.taskAffinity)
 
         // 1.x 釘在桌面的捷徑：開哪個分頁要跟著轉過去
         val pinned = open(Intent(Intent.ACTION_VIEW).putExtra(HomeActivity.EXTRA_TAB, "camera"))!!

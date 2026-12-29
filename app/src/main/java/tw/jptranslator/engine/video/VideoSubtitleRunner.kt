@@ -310,7 +310,7 @@ class VideoSubtitleRunner(
         val spec = graph.models.spec(wanted)?.takeIf { it.kind == ModelKind.ASR }
             ?: throw VideoJobException("找不到指定的語音模型（$wanted）")
         if (!graph.models.isInstalled(spec)) {
-            throw VideoJobException("指定的語音模型「${spec.name}」還沒下載，請先到「設定 → 模型」下載")
+            throw VideoJobException("指定的語音模型「${spec.name}」還沒下載，請先到「更多 → 下載內容」下載")
         }
         if (!supportsLanguage(spec, lang)) {
             throw VideoJobException(

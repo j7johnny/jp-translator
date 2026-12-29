@@ -409,7 +409,7 @@ APK 在 `app/build/outputs/apk/release/`。沒有 `keystore.properties` 時會�
 
 ## 桌面圖示（換個口味）
 
-七款圖示各是 `AndroidManifest.xml` 裡的一個 `activity-alias`，都打開 `.ui.LauncherActivity`，它馬上轉給真正的畫面 `.ui.HomeActivity`（直接指到主畫面的話，換口味時系統會把它關掉）；同一時間只啟用一個，由 `core/Flavors.kt` 一次切換。選了哪一款由系統記住，App 更新、重新開機都留著。
+七款圖示各是 `AndroidManifest.xml` 裡的一個 `activity-alias`，都打開 `.ui.LauncherActivity`，它馬上轉給真正的畫面 `.ui.HomeActivity`，放在另一格工作裡（直接指到主畫面的話，換口味時系統會把它關掉）；同一時間只啟用一個，由 `core/Flavors.kt` 一次切換。選了哪一款由系統記住，App 更新、重新開機都留著。
 
 - **入口名稱發佈後不能改。** 預設的櫻粉梅子沿用 `tw.jptranslator.ui.MainActivity`（1.x 起的入口名稱），從舊版升級時桌面上原本的圖示才會直接換成新的，而不是消失；其他六款是 `<applicationId>.launcher.<名稱>`。
 - App 自己的通知、捷徑、方塊都直接打開 `HomeActivity`，不經過入口。長按圖示的捷徑掛在現在的入口上，換完要重新發佈（`AppShortcuts.publish`）。

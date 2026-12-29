@@ -241,7 +241,7 @@ class ScreenPageTest {
     @Test
     fun anythingElseIsAProblem() {
         // 執行中翻譯失敗
-        val failed = "請先到「設定 → 模型」下載翻譯模型"
+        val failed = "請先到「更多 → 下載內容」下載翻譯模型"
         assertEquals(failed, screenProblem(running = true, status = failed))
         assertEquals(ScreenPhase.TROUBLE, screenPhase(true, failed, StartStep.IDLE))
         // 沒開始成功：原因留在畫面上，狀態卡回到「還沒開始」

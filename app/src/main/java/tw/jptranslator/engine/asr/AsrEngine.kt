@@ -175,8 +175,8 @@ class AsrEngine(
         }
         if (local == null) {
             throw AsrException(
-                if (lang == null) "請先到「設定 → 模型」下載可同時辨識中日文的語音模型（例如 SenseVoice）"
-                else "請先到「設定 → 模型」下載${lang.label}語音辨識模型",
+                if (lang == null) "請先到「更多 → 下載內容」下載可同時辨識中日文的語音模型（例如 SenseVoice）"
+                else "請先到「更多 → 下載內容」下載${lang.label}語音辨識模型",
             )
         }
         return try {
