@@ -437,7 +437,7 @@ class VisualVideoTest(dark: Boolean) : VisualBase(dark) {
         recognitionProgress = 1f, translationProgress = 1f, recognizedCount = 380, totalCues = 380, translatedCues = 380,
         elapsedMs = 6 * 60_000L, translatorName = "Hy-MT3 1.8B（翻譯專用）・CPU", createdAt = 4, finishedAt = 6,
         options = VideoJobOptions(outputMode = SrtMode.ZH_ONLY),
-        outputs = listOf(SavedSubtitle(SubtitleKind.ZH, "取扱説明書.zh-TW.docx", "/x", "content://y", "內部儲存空間/Download/離線蒟蒻/取扱説明書.zh-TW.docx", true, label = "只有譯文・Word")),
+        outputs = listOf(SavedSubtitle(SubtitleKind.ZH, "取扱説明書.zh-TW.docx", "/x", "content://y", "內部儲存空間/Download/翻譯飯糰/取扱説明書.zh-TW.docx", true, label = "只有譯文・Word")),
     )
 
     private fun subs() = VideoJob(
@@ -452,7 +452,7 @@ class VisualVideoTest(dark: Boolean) : VisualBase(dark) {
         durationMs = 18 * 60_000L, recognitionProgress = 1f, translationProgress = 1f, recognizedCount = 142, totalCues = 142, translatedCues = 142,
         elapsedMs = 5 * 60_000L, asrModelName = "Haas-ja v1.5", translatorName = "Hy-MT3 1.8B（翻譯專用）・CPU", createdAt = 4, finishedAt = 6,
         options = VideoJobOptions(outputMode = SrtMode.SOURCE_FIRST),
-        outputs = listOf(SavedSubtitle(SubtitleKind.BILINGUAL, "錄音 2026-12-28 14.05.11.逐字稿.txt", "/x", "content://y", "內部儲存空間/Download/離線蒟蒻/錄音 2026-12-28 14.05.11.逐字稿.txt", true, label = "逐字稿・原文和譯文")),
+        outputs = listOf(SavedSubtitle(SubtitleKind.BILINGUAL, "錄音 2026-12-28 14.05.11.逐字稿.txt", "/x", "content://y", "內部儲存空間/Download/翻譯飯糰/錄音 2026-12-28 14.05.11.逐字稿.txt", true, label = "逐字稿・原文和譯文")),
     )
 
     @Test

@@ -297,7 +297,7 @@ internal fun RecordContent(
     val scheme = MaterialTheme.colorScheme
     val side = Modifier.padding(horizontal = PagePadding)
     SheetColumn {
-        SheetHeader("錄音", "錄完會在背景辨識、翻譯，做成逐字稿。錄音檔也會留在手機的「Recordings/離線蒟蒻」。")
+        SheetHeader("錄音", "錄完會在背景辨識、翻譯，做成逐字稿。錄音檔也會留在手機的「Recordings/翻譯飯糰」。")
         when {
             error != null -> {
                 Banner(error, side, tone = Tone.ERROR)
@@ -372,7 +372,7 @@ internal fun ToolHelpContent(kind: JobKind, expanded: Set<Int> = emptySet()) {
                 "很多人同時說話、離麥克風太遠時，辨識會漏字。",
                 "也想要字幕檔：做好之後按「匯出」，可以另外存成 .srt。",
             ),
-            listOf(HelpTopic("錄音檔", listOf("現場錄的存在手機的「Recordings/離線蒟蒻」，逐字稿存在「下載/離線蒟蒻」。移除清單裡的項目不會刪掉這些檔。"))),
+            listOf(HelpTopic("錄音檔", listOf("現場錄的存在手機的「Recordings/翻譯飯糰」，逐字稿存在「下載/翻譯飯糰」。移除清單裡的項目不會刪掉這些檔。"))),
         )
         else -> Triple(
             listOf(

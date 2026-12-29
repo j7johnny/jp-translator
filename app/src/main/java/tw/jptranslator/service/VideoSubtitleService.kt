@@ -65,7 +65,7 @@ import tw.jptranslator.engine.video.failureWhere
 import tw.jptranslator.engine.video.heated
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelSpec
-import tw.jptranslator.ui.MainActivity
+import tw.jptranslator.ui.HomeActivity
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -523,8 +523,8 @@ class VideoSubtitleService : LifecycleService() {
     private fun openAppIntent(requestCode: Int, kind: JobKind? = null): PendingIntent = PendingIntent.getActivity(
         this,
         requestCode,
-        Intent(this, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_TAB, tabKey(kind ?: JobKind.VIDEO))
+        Intent(this, HomeActivity::class.java)
+            .putExtra(HomeActivity.EXTRA_TAB, tabKey(kind ?: JobKind.VIDEO))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -533,7 +533,7 @@ class VideoSubtitleService : LifecycleService() {
     private fun continueIntent(requestCode: Int, jobId: String): PendingIntent = PendingIntent.getActivity(
         this,
         requestCode,
-        MainActivity.continueVideo(Intent(this, MainActivity::class.java), jobId)
+        HomeActivity.continueVideo(Intent(this, HomeActivity::class.java), jobId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -650,7 +650,7 @@ class VideoSubtitleService : LifecycleService() {
         const val ACTION_RESUME = "tw.jptranslator.video.RESUME"
         const val EXTRA_JOB_ID = "jobId"
 
-        /** 點通知時打開主畫面的哪個分頁（[MainActivity.EXTRA_TAB]）；影片字幕的畫面放在別的分頁時改這裡。 */
+        /** 點通知時打開主畫面的哪個分頁（[HomeActivity.EXTRA_TAB]）；影片字幕的畫面放在別的分頁時改這裡。 */
         const val NOTIFICATION_TAB = "video"
 
         /** 通知要打開哪一頁（外殼照這個字把「更多」裡的那一頁推進去）。 */

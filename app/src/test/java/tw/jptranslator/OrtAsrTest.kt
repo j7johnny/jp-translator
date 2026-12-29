@@ -93,6 +93,9 @@ class OrtAsrTest {
         val new = "旅日翻譯 1.9.0-beta8 實驗：語音辨識速度\n12-26"
         val old = "旅日翻譯 1.9.0-beta2 實驗：效能提示有沒有用\n12-25"
         assertEquals("1.9.0-beta2", Experiments.versionOf(old))
+        // 2.0 預覽版叫「離線蒟蒻」，現在叫「翻譯飯糰」：三種名字存下來的結果都要認得
+        assertEquals("2.0.0-preview4", Experiments.versionOf("離線蒟蒻 2.0.0-preview4 實驗：語音辨識速度\n12-28"))
+        assertEquals("2.0.0", Experiments.versionOf("翻譯飯糰 2.0.0 實驗：語音辨識速度\n12-29"))
         assertEquals(null, Experiments.versionOf("壞掉的檔案"))
         assertEquals(listOf(new), Experiments.currentOnly(listOf(old, new, ""), "1.9.0-beta8"))
     }

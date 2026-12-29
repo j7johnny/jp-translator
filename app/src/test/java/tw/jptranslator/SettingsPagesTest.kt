@@ -58,7 +58,7 @@ class SettingsPagesTest {
     )
 
     private fun input(s: Settings, log: String = "", crashes: List<DiagnosticsExport.Crash> = emptyList()) = DiagnosticsExport.Input(
-        appName = "離線蒟蒻",
+        appName = "翻譯飯糰",
         at = 0L,
         device = listOf("型號" to "samsung SM-S926B", "晶片" to "QTI SM8650", "記憶體" to "11.2 GB", "Android" to "15（API 35）"),
         app = listOf("版本" to "2.0.0-preview1（20001）"),
@@ -181,7 +181,7 @@ class SettingsPagesTest {
         )
         // 手機、App 版本、設定、模型和組合、NPU 檢測、測速、自我測試、當機紀錄、紀錄檔，照這個順序
         val order = listOf(
-            "離線蒟蒻 診斷資料", "── 手機 ──", "型號：samsung SM-S926B", "晶片：QTI SM8650", "記憶體：11.2 GB", "Android：15（API 35）",
+            "翻譯飯糰 診斷資料", "── 手機 ──", "型號：samsung SM-S926B", "晶片：QTI SM8650", "記憶體：11.2 GB", "Android：15（API 35）",
             "── App ──", "版本：2.0.0-preview1（20001）", "── 設定 ──", "pack=MANGA", "名詞表：2 份",
             "── 模型 ──", "組合：漫畫・動漫", "Hy-MT3 1.8B（翻譯模型・1.35 GB・hy-mt3-1.8b）", "螢幕翻譯：翻譯模型 Hy-MT3 1.8B・CPU",
             "── NPU 檢測 ──", "結果：只有一部分通過", "開關：開", "聽聲音（翻譯頁、字幕、影片）：沒過，用 CPU", "晶片：QTI SM8650",

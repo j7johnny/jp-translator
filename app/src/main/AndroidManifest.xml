@@ -31,16 +31,16 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.JpTranslator">
 
+        <!--
+          真正的主畫面。桌面入口不在這裡，在下面的七個 activity-alias（換個口味）。
+          App 裡的通知、捷徑、快速設定方塊都直接打開它，不經過 alias，換口味才不會影響到。
+        -->
         <activity
-            android:name=".ui.MainActivity"
+            android:name=".ui.HomeActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- 從其他 App 分享文字過來翻譯 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -54,6 +54,104 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!--
+          桌面入口：七種口味各一個，同一時間只啟用一個，由 core/Flavors.kt 切換。
+          * 名稱（android:name）發佈後永遠不能改：桌面釘住的圖示、使用者選的口味都是照名稱記的。
+          * 櫻粉梅子沿用 .ui.MainActivity：這是 1.x 到 2.0 預覽版的入口名稱，
+            沿用它，升級之後原本放在桌面上的圖示才會直接換成新的，而不是消失。
+        -->
+        <activity-alias
+            android:name=".ui.MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="${appIcon}"
+            android:label="${appLabel}"
+            android:roundIcon="${appIconRound}"
+            android:targetActivity=".ui.HomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="${applicationId}.launcher.Salmon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/bento_salmon"
+            android:label="@string/bento_label_salmon"
+            android:roundIcon="@mipmap/bento_salmon_round"
+            android:targetActivity=".ui.HomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="${applicationId}.launcher.Classic"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/bento_classic"
+            android:label="@string/bento_label_classic"
+            android:roundIcon="@mipmap/bento_classic_round"
+            android:targetActivity=".ui.HomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="${applicationId}.launcher.Grill"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/bento_grill"
+            android:label="@string/bento_label_grill"
+            android:roundIcon="@mipmap/bento_grill_round"
+            android:targetActivity=".ui.HomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="${applicationId}.launcher.Cake"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/bento_cake"
+            android:label="@string/bento_label_cake"
+            android:roundIcon="@mipmap/bento_cake_round"
+            android:targetActivity=".ui.HomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="${applicationId}.launcher.Bao"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/bento_bao"
+            android:label="@string/bento_label_bao"
+            android:roundIcon="@mipmap/bento_bao_round"
+            android:targetActivity=".ui.HomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="${applicationId}.launcher.Wagui"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/bento_wagui"
+            android:label="@string/bento_label_wagui"
+            android:roundIcon="@mipmap/bento_wagui_round"
+            android:targetActivity=".ui.HomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <service
             android:name=".service.SubtitleService"

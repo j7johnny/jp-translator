@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">離線蒟蒻</string>
+    <string name="app_name">翻譯飯糰</string>
 
     <!-- 桌面長按 App 圖示的捷徑 -->
     <string name="shortcut_screen">開始螢幕翻譯</string>

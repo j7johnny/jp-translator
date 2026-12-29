@@ -110,10 +110,10 @@ object SubtitlePaths {
     const val PRIMARY = "primary"
 
     /** 沒辦法存在影片旁邊時改存這裡。 */
-    const val FALLBACK_DIR = "Download/離線蒟蒻字幕/"
+    const val FALLBACK_DIR = "Download/翻譯飯糰字幕/"
 
     /** 逐字稿、翻好的文件沒辦法存在原檔旁邊時存這裡。 */
-    const val FALLBACK_DIR_FILES = "Download/離線蒟蒻/"
+    const val FALLBACK_DIR_FILES = "Download/翻譯飯糰/"
 
     const val MIME_SRT = "application/x-subrip"
 

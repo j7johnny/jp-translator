@@ -205,7 +205,7 @@ object CrashReporter {
         val version = (info?.versionName ?: "?").let { if (info != null && time < info.lastUpdateTime) "（安裝 $it 之前的紀錄）" else it }
         val soc = if (Build.VERSION.SDK_INT >= 31) " ${Build.SOC_MODEL}" else ""
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(time))
-        return "離線蒟蒻 $version｜${Build.MANUFACTURER} ${Build.MODEL}$soc｜Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）\n時間：$date\n"
+        return "翻譯飯糰 $version｜${Build.MANUFACTURER} ${Build.MODEL}$soc｜Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）\n時間：$date\n"
     }
 
     private fun prune(d: File) {

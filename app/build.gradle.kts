@@ -124,18 +124,19 @@ android {
         // 1.9.2 起正式版改用原本測試版的套件名稱：Android 靠它認 App，沿用才能保留手機上已經下載好的模型。
         // 不要改回 tw.jptranslator（1.9.1 以前的正式版），改了就會變成另一個 App，模型全部要重新下載。
         applicationId = "tw.jptranslator.beta"
-        // 桌面、快速設定面板上的名稱（測試版加上「測試版」，才分得出來）
-        manifestPlaceholders["appLabel"] = if (betaApp) "離線蒟蒻 測試版" else "@string/app_name"
-        manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher"
-        manifestPlaceholders["appIconRound"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher_round"
+        // App 本身和預設口味（櫻粉梅子）的名稱與圖示；測試版加上「測試版」和 β，才分得出來。
+        // 其他口味的名稱、圖示固定寫在 AndroidManifest.xml 的 activity-alias
+        manifestPlaceholders["appLabel"] = if (betaApp) "翻譯飯糰 測試版" else "@string/app_name"
+        manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/bento_plum"
+        manifestPlaceholders["appIconRound"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/bento_plum_round"
         manifestPlaceholders["tileScreenLabel"] = if (betaApp) "螢幕翻譯（測試版）" else "@string/tile_screen"
         manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "即時字幕（測試版）" else "@string/tile_subtitles"
         buildConfigField("boolean", "BETA_APP", betaApp.toString())
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 45
-        versionName = "2.0.0-preview4"
+        versionCode = 46
+        versionName = "2.0.0"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 
@@ -289,6 +290,8 @@ tasks.withType<Test>().configureEach {
         systemProperty("roborazzi.test.record", "true")
         // 一百多張整頁截圖在同一個 JVM 裡畫，預設的 512 MB 不夠
         maxHeapSize = "3g"
+        // 截圖測試彼此獨立，分給三個 JVM 同時跑
+        maxParallelForks = 3
     }
 }
 

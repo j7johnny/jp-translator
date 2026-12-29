@@ -139,7 +139,7 @@ internal fun CameraDebug.logLine(): String = buildString {
 private fun seconds(ms: Long): String = TranslationInfo.seconds(ms)
 
 /**
- * 存成圖片的檔名：「離線蒟蒻_20261228_153045.jpg」。[prefix] 通常是 App 的名稱；裡面不能當檔名的字元拿掉。
+ * 存成圖片的檔名：「翻譯飯糰_20261228_153045.jpg」。[prefix] 通常是 App 的名稱；裡面不能當檔名的字元拿掉。
  * 同一秒存兩次檔名會一樣，相簿會自己在後面加編號，不會蓋掉前一張。
  */
 internal fun savedPhotoName(prefix: String, at: Long, zone: TimeZone = TimeZone.getDefault()): String {

@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
+import tw.jptranslator.core.Flavors
 import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.service.AppShortcuts
 import tw.jptranslator.service.VideoSubtitleService
@@ -21,7 +22,7 @@ import tw.jptranslator.ui.nav.Tab
 import tw.jptranslator.ui.theme.AppTheme
 import tw.jptranslator.ui.theme.isAppDark
 
-class MainActivity : ComponentActivity() {
+class HomeActivity : ComponentActivity() {
 
     /** 從其他 App 分享或選取文字過來要翻譯的內容。 */
     private val incomingText = MutableStateFlow<String?>(null)
@@ -43,7 +44,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // 有畫面了才開始在背景載入模型（見 App.onCreate 的說明）
         App.graph.warmUp()
-        App.graph.scope.launch { AppShortcuts.publish(applicationContext) }
+        App.graph.scope.launch {
+            runCatching { Flavors.repair(applicationContext) }
+            AppShortcuts.publish(applicationContext)
+        }
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
             val settings by App.graph.settings.state.collectAsState()

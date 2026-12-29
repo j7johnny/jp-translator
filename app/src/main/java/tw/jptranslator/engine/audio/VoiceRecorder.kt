@@ -12,7 +12,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 「錄音轉逐字稿」的錄音：用麥克風錄成 .m4a，存在手機的「Recordings/離線蒟蒻」——
+ * 「錄音轉逐字稿」的錄音：用麥克風錄成 .m4a，存在手機的「Recordings/翻譯飯糰」——
  * 錄音本身也留著（之後想重聽、換模型重新辨識都還在），在檔案管理員、錄音 App 裡都看得到。
  *
  * 只在畫面開著的時候錄：App 退到背景後 Android 會把麥克風關掉，所以畫面要離開時由呼叫的人先 [stop]。
@@ -93,6 +93,6 @@ class VoiceRecorder(private val context: Context) {
 
     companion object {
         private const val TAG = "VoiceRecorder"
-        const val DIR = "Recordings/離線蒟蒻/"
+        const val DIR = "Recordings/翻譯飯糰/"
     }
 }

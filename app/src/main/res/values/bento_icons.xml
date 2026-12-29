@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  「換個口味」：七款桌面圖示的名稱、說明、背景色（圖示包原本的內容）。
+  bento_label_* 是桌面上顯示的名稱，bento_name_* 是口味的名稱。對照 core/Flavors.kt 和 AndroidManifest.xml 的 activity-alias。
+-->
+<resources>
+    <string name="bento_title">換個口味</string>
+    <string name="bento_apply">套用</string>
+    <string name="bento_reset">恢復櫻粉梅子</string>
+    <string name="bento_current">使用中</string>
+    <string name="bento_hint">圖示與桌面名稱會一起更換，翻譯功能不變。</string>
+    <string name="bento_error">切換未完成，請重新確認桌面圖示。</string>
+    <string name="bento_success">已換成%1$s，桌面可能需要一點時間更新。</string>
+
+    <color name="bento_plum_bg">#fdd0e1</color>
+    <string name="bento_label_plum">翻譯飯糰</string>
+    <string name="bento_name_plum">櫻粉梅子</string>
+    <string name="bento_note_plum">一顆酸梅，陪你讀懂每一句。</string>
+
+    <color name="bento_salmon_bg">#01092c</color>
+    <string name="bento_label_salmon">翻譯飯糰</string>
+    <string name="bento_name_salmon">夜藍鮭魚</string>
+    <string name="bento_note_salmon">戴上鮭魚小帽，陪你追劇到深夜。</string>
+
+    <color name="bento_classic_bg">#f92c01</color>
+    <string name="bento_label_classic">翻譯飯糰</string>
+    <string name="bento_name_classic">原版朱紅</string>
+    <string name="bento_note_classic">白飯配海苔，簡單就很對味。</string>
+
+    <color name="bento_grill_bg">#023b26</color>
+    <string name="bento_label_grill">翻譯飯糰</string>
+    <string name="bento_name_grill">墨綠醬烤</string>
+    <string name="bento_note_grill">三道烤痕，給桌面添點暖意。</string>
+
+    <color name="bento_cake_bg">#025f49</color>
+    <string name="bento_label_cake">翻譯綠豆糕</string>
+    <string name="bento_name_cake">綠豆糕</string>
+    <string name="bento_note_cake">飯糰請假，今天由「糕」手代班！</string>
+
+    <color name="bento_bao_bg">#017afd</color>
+    <string name="bento_label_bao">翻譯小籠包</string>
+    <string name="bento_name_bao">小籠包</string>
+    <string name="bento_note_bao">小心燙口！湯汁跟翻譯都包在我身上。</string>
+
+    <color name="bento_wagui_bg">#fdbe01</color>
+    <string name="bento_label_wagui">翻譯碗粿</string>
+    <string name="bento_name_wagui">碗粿</string>
+    <string name="bento_note_wagui">看嘸？交予我！這碗翻譯免加辣。</string>
+</resources>

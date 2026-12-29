@@ -73,7 +73,7 @@ import tw.jptranslator.engine.vision.ScreenTapSession
 import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.engine.vision.InkSampler
 import tw.jptranslator.engine.vision.TextInk
-import tw.jptranslator.ui.MainActivity
+import tw.jptranslator.ui.HomeActivity
 
 /** 螢幕翻譯服務的狀態，給 App 內的「螢幕」分頁顯示。 */
 object ScreenTranslateBus {
@@ -1321,7 +1321,7 @@ class ScreenTranslateService : LifecycleService() {
 
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(
-            this, 10, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "screen"),
+            this, 10, Intent(this, HomeActivity::class.java).putExtra(HomeActivity.EXTRA_TAB, "screen"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getService(

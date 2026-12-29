@@ -4,6 +4,7 @@ import android.content.Intent
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.ComponentName
 import android.content.res.Configuration
 import android.util.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -27,7 +28,7 @@ import tw.jptranslator.core.ThermalWatch
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.engine.video.VideoJob
-import tw.jptranslator.ui.MainActivity
+import tw.jptranslator.ui.HomeActivity
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.NativeGuard
@@ -90,7 +91,7 @@ class App : Application() {
         CrashReporter.install(this)
         // 正常情況下 EarlyInitProvider 已經叫過了；這裡保險再叫一次（重複呼叫沒關係）
         StartupGuard.begin(this)
-        // 上次一打開就閃退：這次什麼都不載入，只顯示原因（MainActivity 會換成安全模式的畫面）
+        // 上次一打開就閃退：這次什麼都不載入，只顯示原因（HomeActivity 會換成安全模式的畫面）
         if (StartupGuard.safeMode) return
         NativeGuard.init(this)
         // ML Kit 原本由它自己的 ContentProvider 在啟動時初始化（manifest 裡拿掉了）：
@@ -312,12 +313,12 @@ class AppGraph(val app: Application) {
 
     /** 關掉並重新打開 App（NPU 卡住時，要整個重來才會恢復）。[continueVideo]：打開後接著處理這部影片。 */
     fun restartApp(continueVideo: String? = null) {
-        val main = app.packageManager.getLaunchIntentForPackage(app.packageName)?.component ?: return
+        val main = ComponentName(app, HomeActivity::class.java)
         // 設定寫完、正在做的步驟不要算成當機（不然下次會避開 NPU）
         runCatching { settings.flush() }
         NativeGuard.leaving()
         app.startActivity(
-            Intent.makeRestartActivityTask(main).apply { if (continueVideo != null) MainActivity.continueVideo(this, continueVideo, restarted = true) },
+            Intent.makeRestartActivityTask(main).apply { if (continueVideo != null) HomeActivity.continueVideo(this, continueVideo, restarted = true) },
         )
         android.os.Process.killProcess(android.os.Process.myPid())
     }

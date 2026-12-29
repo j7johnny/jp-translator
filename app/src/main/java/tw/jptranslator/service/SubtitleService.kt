@@ -52,7 +52,7 @@ import tw.jptranslator.engine.translate.TranslationInfo
 import tw.jptranslator.models.AsrArch
 import tw.jptranslator.models.Hardware
 import tw.jptranslator.models.UseCase
-import tw.jptranslator.ui.MainActivity
+import tw.jptranslator.ui.HomeActivity
 
 /** 一行字幕。[trace]：這一句的除錯資訊（翻好或沒翻成之後才有；專業模式才顯示）。 */
 data class SubtitleLine(
@@ -489,7 +489,7 @@ class SubtitleService : LifecycleService() {
 
     private fun buildNotification(source: SubtitleSource): Notification {
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "subtitles"),
+            this, 0, Intent(this, HomeActivity::class.java).putExtra(HomeActivity.EXTRA_TAB, "subtitles"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getService(

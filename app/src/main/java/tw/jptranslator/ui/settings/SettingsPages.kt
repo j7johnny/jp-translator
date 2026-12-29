@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.RiceBowl
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Translate
@@ -52,6 +53,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.jptranslator.App
 import tw.jptranslator.R
+import tw.jptranslator.core.Flavor
+import tw.jptranslator.core.Flavors
 import tw.jptranslator.core.AppLog
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
@@ -102,6 +105,7 @@ fun SettingsHome() {
         glossaries = glossaries.size,
         activeGlossaries = glossaries.count { it.enabled },
         npuMaybe = g.npuMaybe,
+        flavor = remember { Flavors.current(g.app) },
         onBack = nav.back,
         onOpen = { page ->
             when (page) {
@@ -122,6 +126,7 @@ fun SettingsHome() {
 /**
  * 設定首頁的畫面（拿狀態就能畫）。每一列：圖示、標題、第二行寫現在的狀態、箭頭。
  * [glossaries]／[activeGlossaries]：名詞表有幾份、其中幾份開著。[npuMaybe]：這支手機有可能支援 NPU。
+ * [flavor]：現在的桌面圖示。
  * [onOpen]：點了哪個主題。專業模式（[Settings.proMode]）多一組「各功能使用的模型」。
  */
 @Composable
@@ -130,6 +135,7 @@ internal fun SettingsHomePage(
     glossaries: Int,
     activeGlossaries: Int,
     npuMaybe: Boolean,
+    flavor: Flavor?,
     onBack: () -> Unit,
     onOpen: (Page) -> Unit,
     onProMode: (Boolean) -> Unit,
@@ -150,6 +156,13 @@ internal fun SettingsHomePage(
             SettingsItem("朗讀", body = speechLine(s), icon = Icons.AutoMirrored.Outlined.VolumeUp, onClick = { onOpen(Page.SPEECH) })
             RowDivider()
             SettingsItem("外觀", body = appearanceLine(s), icon = Icons.Outlined.Palette, onClick = { onOpen(Page.APPEARANCE) })
+            RowDivider()
+            SettingsItem(
+                stringResource(R.string.bento_title),
+                body = flavor?.let { stringResource(it.title) } ?: "桌面圖示和名稱",
+                icon = Icons.Outlined.RiceBowl,
+                onClick = { onOpen(Page.FLAVOR) },
+            )
             RowDivider()
             SettingsItem("效能", body = performanceLine(s), icon = Icons.Outlined.Speed, onClick = { onOpen(Page.PERFORMANCE) })
             RowDivider()

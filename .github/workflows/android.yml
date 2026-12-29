@@ -1,4 +1,4 @@
-# 建置離線蒟蒻 Android App
+# 建置翻譯飯糰 Android App
 # - 每次推送：跑單元測試、建置 APK，可在 Actions 頁面下載
 # - 推到 main（或手動執行）且 app/build.gradle.kts 的 versionName 還沒發佈過：
 #   建立 v<versionName> 標籤與 Release，附上簽好的 APK
@@ -16,12 +16,22 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      launcher_test:
+        description: 在模擬器上測桌面圖示的切換與升級
+        type: boolean
+        default: false
+      apk_run:
+        description: 只測之前某一次執行（run id）建好的 APK，不重新建置
+        type: string
+        default: ""
 
 permissions:
   contents: write # 發佈 Release 需要
 
 jobs:
   build:
+    if: ${{ !inputs.apk_run }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -146,10 +156,57 @@ jobs:
           if [ -f ".github/release-notes/$TAG.md" ]; then
             cp ".github/release-notes/$TAG.md" "$notes"
           else
-            echo "離線蒟蒻 $TAG" > "$notes"
+            echo "翻譯飯糰 $TAG" > "$notes"
           fi
           printf '\nAPK SHA-256：`%s`\n' "$(sha256sum "$APK" | cut -d' ' -f1)" >> "$notes"
           # 版本名稱有「-」（例如 1.8.0-beta1）的是測試版：標成預先發行版，不會變成「最新版本」
           pre=""
           if [[ "$TAG" == *-* ]]; then pre="--prerelease"; fi
           gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$notes" $pre
+
+  # 桌面圖示（換個口味）：在真的 Android 上測切換、重新開機、從上一個正式版升級、主題圖示。手動勾選才跑
+  launcher-test:
+    needs: build
+    if: ${{ !cancelled() && inputs.launcher_test && (needs.build.result == 'success' || inputs.apk_run) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 35, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jp-translator-android
+          path: new
+          run-id: ${{ inputs.apk_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: 準備模擬器
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          pip install --quiet pillow
+          gh release download v1.9.2 --pattern '*.apk' --output old.apk
+          image="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --licenses > /dev/null || true
+          "$tools/sdkmanager" emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd --name test --package "$image" --device pixel_6
+      - name: 測試
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mkdir -p out
+          emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+            -memory 6144 -cores 4 -partition-size 8192 > out/emulator.log 2>&1 &
+          python3 -u scripts/launcher-test.py new/*.apk old.apk out || { status=$?; tail -5 out/emulator.log; exit $status; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launcher-test-${{ matrix.api }}
+          path: out

@@ -215,8 +215,8 @@ class ScreenPageTest {
 
     @Test
     fun speedReportForCopying() {
-        val text = speedReport("離線蒟蒻", listOf("翻譯" to "14 句", "疊圖" to "12 毫秒"), parallel = 4, threads = 6)
-        assertEquals("離線蒟蒻 螢幕翻譯速度\n翻譯：14 句\n疊圖：12 毫秒\n同時翻 4 句・執行緒 6", text)
+        val text = speedReport("翻譯飯糰", listOf("翻譯" to "14 句", "疊圖" to "12 毫秒"), parallel = 4, threads = 6)
+        assertEquals("翻譯飯糰 螢幕翻譯速度\n翻譯：14 句\n疊圖：12 毫秒\n同時翻 4 句・執行緒 6", text)
     }
 
     // ── 狀態 ──

@@ -54,10 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import tw.jptranslator.App
 import tw.jptranslator.R
+import tw.jptranslator.core.Flavor
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.ModelPack
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelManager
+import tw.jptranslator.ui.settings.FlavorIcon
 import tw.jptranslator.ui.components.AppTopBar
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.HelpText
@@ -157,12 +159,7 @@ internal fun OnboardingWelcome(onNext: () -> Unit = {}) {
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 48.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            Box(
-                Modifier.size(64.dp).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Outlined.Translate, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-            }
+            FlavorIcon(Flavor.DEFAULT, 72.dp)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
                 Text(
@@ -348,7 +345,7 @@ internal fun WhatsNewContent(canCheckNpu: Boolean, onCheckNpu: () -> Unit = {}, 
         title = { Text("2.0 改了什麼") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                NewPoint("改名叫「${stringResource(R.string.app_name)}」", "已經下載的內容和原本的設定都還在。")
+                NewPoint("改名叫「${stringResource(R.string.app_name)}」", "已經下載的內容和原本的設定都還在。桌面圖示也換成飯糰，還有六種口味可以選，在「更多 → 設定 → 換個口味」。")
                 NewPoint("底下變成五個分頁", "文字和對話合成「翻譯」；設定搬到「更多」。")
                 NewPoint("預設是簡易模式", "畫面上不再出現模型名稱。要自己選模型，到設定最下面開「專業模式」；之前指定過的模型照樣有效。")
                 NewPoint("NPU 加速預設關閉", "之前用 NPU 的話，要到「更多 → 設定 → NPU 加速」跑一次檢測，通過了才會再用。")

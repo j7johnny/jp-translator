@@ -231,7 +231,7 @@ class SelfTest(
 
         /** 整理成一段文字（「複製結果」用）：這一次的結果，和 [previous] 比。 */
         fun report(run: SelfTestRun, previous: SelfTestRun?): String = buildString {
-            append("離線蒟蒻 自我測試 v${run.version}\n")
+            append("翻譯飯糰 自我測試 v${run.version}\n")
             append("文字辨識：${run.ocrEngine}・翻譯：${run.translator}\n")
             append("暖機 ${run.warmupMs} 毫秒\n")
             append("辨識正確率 ${pct(run.accuracy)}・辨識共 ${run.ocrMs} 毫秒・翻譯 ${run.sentences} 句共 ${run.translateMs} 毫秒")

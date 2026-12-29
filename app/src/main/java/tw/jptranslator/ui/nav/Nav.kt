@@ -76,6 +76,9 @@ enum class Page {
     SPEECH,
     APPEARANCE,
 
+    /** 換個口味：桌面圖示和桌面名稱。 */
+    FLAVOR,
+
     /** 記住翻過的句子。 */
     MEMORY,
     PERFORMANCE,

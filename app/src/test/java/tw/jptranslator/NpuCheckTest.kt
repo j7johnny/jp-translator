@@ -225,7 +225,7 @@ class NpuCheckTest {
         assertEquals(report, saved)
         assertEquals("QTI SM8750", saved.chip)
         assertEquals("2.0.0-test", saved.version)
-        val text = saved.text("離線蒟蒻")
+        val text = saved.text("翻譯飯糰")
         assertTrue(text, "好的，這句話已經翻譯成中文了。" in text)
         assertTrue(text, SENTENCES.first() in text)
         assertTrue(text, "アメリカで英語を" in text)
@@ -662,7 +662,7 @@ class NpuCheckTest {
         assertEquals(4, report.interruptedAt)
         assertEquals("QTI SM8750", report.chip)
         assertEquals("第 4 項「看圖」", NpuItem.where(report.interruptedAt))
-        assertTrue(report.text("離線蒟蒻"), "第 4 項「看圖」" in report.text("離線蒟蒻"))
+        assertTrue(report.text("翻譯飯糰"), "第 4 項「看圖」" in report.text("翻譯飯糰"))
 
         // 再試一次：可以跑，通過了就解鎖（但不自動開）
         val again = k.run()
@@ -932,8 +932,8 @@ class NpuCheckTest {
         // 以後的版本多了欄位：舊版照樣讀得懂
         assertEquals(NpuCheckState.PASSED, NpuCheckReport.decode("""{"state":"PASSED","以後才有的欄位":1}""")!!.state)
 
-        val text = report.text("離線蒟蒻")
-        assertTrue(text, text.startsWith("離線蒟蒻 NPU 檢測 v2.0.0"))
+        val text = report.text("翻譯飯糰")
+        assertTrue(text, text.startsWith("翻譯飯糰 NPU 檢測 v2.0.0"))
         assertTrue(text, "結果：只有一部分通過" in text)
         assertTrue(text, "【5. 聽聲音：辨識 CPU → 翻譯 NPU】沒過" in text)
         assertTrue(text, "NPU 1.0 秒／CPU 2.0 秒" in text)

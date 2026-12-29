@@ -82,7 +82,7 @@ data class BenchState(
 
     /** 可以複製給開發者看的文字報告。 */
     fun report(): String = buildString {
-        appendLine("離線蒟蒻 本機模型測速")
+        appendLine("翻譯飯糰 本機模型測速")
         appendLine("模型：$model")
         for (r in rows) {
             val p = r.perf

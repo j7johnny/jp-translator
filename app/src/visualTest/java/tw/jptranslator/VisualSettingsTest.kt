@@ -1,5 +1,14 @@
 package tw.jptranslator
 
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.performScrollTo
+import org.robolectric.RuntimeEnvironment
+import tw.jptranslator.core.Flavor
+import tw.jptranslator.core.Flavors
+import tw.jptranslator.ui.settings.FlavorPage
+import tw.jptranslator.ui.settings.FlavorScreen
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -125,6 +134,43 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun appearance() = shot("S9-settings-appearance") { AppearanceScreen() }
+
+    // ── 換個口味 ─────────────────────────────────────────
+
+    @Test
+    fun flavor() = shot("S9-flavor") { FlavorPage(Flavor.PLUM, Flavor.PLUM, busy = false, onPick = {}, onApply = {}, onReset = {}, onBack = {}) }
+
+    @Test
+    fun flavorPicked() = shot("S9-flavor-picked", before = toBottom) {
+        FlavorPage(Flavor.PLUM, Flavor.BAO, busy = false, onPick = {}, onApply = {}, onReset = {}, onBack = {})
+    }
+
+    /** 真的操作一次：只選不套用不會換、套用才換、一鍵恢復預設。 */
+    @Test
+    fun flavorSwitching() {
+        val context = RuntimeEnvironment.getApplication()
+        fun waitFor(flavor: Flavor) {
+            rule.waitUntil(5_000) { Flavors.current(context) == flavor }
+            rule.waitUntil(5_000) { rule.onAllNodes(hasText("使用中") and hasText(context.getString(flavor.title))).fetchSemanticsNodes().size == 1 }
+        }
+        shot("S9-flavor-switched", before = {
+            // 這一頁沒有停不下來的動畫：讓時間自己走，捲動、等待才會完成
+            rule.mainClock.autoAdvance = true
+            waitFor(Flavor.PLUM)
+            rule.onNodeWithText("恢復櫻粉梅子").assertIsNotEnabled()
+            rule.onNodeWithText("套用").assertIsNotEnabled()
+            rule.onNode(hasText("碗粿") and isSelectable()).performScrollTo().performClick()
+            rule.waitForIdle()
+            check(Flavors.current(context) == Flavor.PLUM) { "還沒按套用就換了" }
+            rule.onNodeWithText("套用").performClick()
+            waitFor(Flavor.WAGUI)
+            rule.onNodeWithText("恢復櫻粉梅子").performClick()
+            waitFor(Flavor.PLUM)
+            rule.onNode(hasText("綠豆糕") and isSelectable()).performScrollTo().performClick()
+            rule.onNodeWithText("套用").performClick()
+            waitFor(Flavor.CAKE)
+        }) { FlavorScreen() }
+    }
 
     @Test
     fun performance() {
@@ -325,7 +371,7 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
     // ── 關於 ─────────────────────────────────────────────────────
 
     @Test
-    fun aboutTop() = shot("S9-about") { AboutPage("離線蒟蒻", "2.0.0-preview1（200）", systemInfo = "", onBack = {}) }
+    fun aboutTop() = shot("S9-about") { AboutPage("翻譯飯糰", "2.0.0-preview1（200）", systemInfo = "", onBack = {}) }
 
     /**
      * 捲到最下面、展開授權清單。
@@ -333,14 +379,14 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
      */
     @Test
     fun aboutLicenses() = shot("S9-about-licenses", before = toBottom, allow = MODEL_NAMES) {
-        AboutPage("離線蒟蒻", "2.0.0-preview1（200）", systemInfo = "", onBack = {}, licensesOpen = true)
+        AboutPage("翻譯飯糰", "2.0.0-preview1（200）", systemInfo = "", onBack = {}, licensesOpen = true)
     }
 
     @Test
     fun aboutPro() {
         pro()
         shot("S9-about-pro", before = toBottom) {
-            AboutPage("離線蒟蒻", "2.0.0-preview1（200）", systemInfo = "llama.cpp b6123・NEON・dotprod・i8mm｜QNN 2.31", onBack = {})
+            AboutPage("翻譯飯糰", "2.0.0-preview1（200）", systemInfo = "llama.cpp b6123・NEON・dotprod・i8mm｜QNN 2.31", onBack = {})
         }
     }
 

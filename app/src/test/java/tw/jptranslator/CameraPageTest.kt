@@ -342,9 +342,9 @@ class CameraPageTest {
         val taipei = TimeZone.getTimeZone("Asia/Taipei")
         // 2026-12-28 15:30:45 台北時間
         val at = 1798443045000L
-        assertEquals("離線蒟蒻_20261228_153045.jpg", savedPhotoName("離線蒟蒻", at, taipei))
+        assertEquals("翻譯飯糰_20261228_153045.jpg", savedPhotoName("翻譯飯糰", at, taipei))
         // 時區不同，檔名上的時間跟著手機的時間走
-        assertEquals("離線蒟蒻_20261228_073045.jpg", savedPhotoName("離線蒟蒻", at, TimeZone.getTimeZone("UTC")))
+        assertEquals("翻譯飯糰_20261228_073045.jpg", savedPhotoName("翻譯飯糰", at, TimeZone.getTimeZone("UTC")))
     }
 
     @Test

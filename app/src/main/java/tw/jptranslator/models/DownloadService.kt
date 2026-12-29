@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.R
 import tw.jptranslator.service.OverlayPalette
-import tw.jptranslator.ui.MainActivity
+import tw.jptranslator.ui.HomeActivity
 
 /**
  * 下載大型模型時（最大約 4.6 GB）讓 App 保持在前景服務狀態，
@@ -83,7 +83,7 @@ class DownloadService : LifecycleService() {
 
         private fun buildNotification(text: String, progress: Int, max: Int): Notification {
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
+            this, 0, Intent(this, HomeActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)

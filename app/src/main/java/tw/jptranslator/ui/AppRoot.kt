@@ -90,6 +90,7 @@ import tw.jptranslator.ui.settings.AboutScreen
 import tw.jptranslator.ui.settings.AppearanceScreen
 import tw.jptranslator.ui.settings.DiagnosticsScreen
 import tw.jptranslator.ui.settings.EngineSettingsScreen
+import tw.jptranslator.ui.settings.FlavorScreen
 import tw.jptranslator.ui.settings.LanguageSettingsScreen
 import tw.jptranslator.ui.settings.PerformanceScreen
 import tw.jptranslator.ui.settings.SettingsHome
@@ -365,6 +366,7 @@ private fun RoutePage(route: Route, videoRunning: Boolean) {
         Page.LANGUAGE -> LanguageSettingsScreen()
         Page.SPEECH -> SpeechSettingsScreen()
         Page.APPEARANCE -> AppearanceScreen()
+        Page.FLAVOR -> FlavorScreen()
         Page.PERFORMANCE -> PerformanceScreen()
         Page.DIAGNOSTICS -> DiagnosticsScreen()
         Page.ABOUT -> AboutScreen()
