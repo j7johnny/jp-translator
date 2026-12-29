@@ -32,6 +32,12 @@ import tw.jptranslator.ui.LauncherActivity
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [33, 35])
 class FlavorTest {
+    /** 首次開啟的導引會去讀線上清單；測試不要真的連線。 */
+    @org.junit.Before
+    fun stayOffline() {
+        App.graph.catalog.urls = emptyList()
+    }
+
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val pm get() = context.packageManager
 

@@ -19,6 +19,12 @@ import tw.jptranslator.ui.HomeActivity
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h780dp-xxhdpi")
 class StartupCheckTest {
+    /** 首次開啟的導引會去讀線上清單；測試不要真的連線。 */
+    @org.junit.Before
+    fun stayOffline() {
+        App.graph.catalog.urls = emptyList()
+    }
+
     @Test
     fun appAndHomeActivityStart() {
         Robolectric.buildActivity(HomeActivity::class.java).setup()
