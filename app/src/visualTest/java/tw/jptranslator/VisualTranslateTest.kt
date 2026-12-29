@@ -114,7 +114,7 @@ class VisualTranslateTest(dark: Boolean) : VisualBase(dark) {
         OnboardingPack(ModelPack.LIGHT, packBytes(basic), freeBytes = 64L shl 30, network = NetworkKind.NONE)
     }
 
-    /** 從 1.x 升級上來：看一次「2.0 改了什麼」（測試環境判斷不出 NPU，所以是沒有「去檢測」的樣子）。 */
+    /** 從 1.x 升級上來：看一次「新版改了什麼」（測試環境判斷不出 NPU，所以是沒有「去檢測」的樣子）。 */
     @Test
     fun whatsNew() {
         standardModels()

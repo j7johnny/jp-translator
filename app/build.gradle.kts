@@ -136,7 +136,7 @@ android {
         minSdk = 33
         targetSdk = 35
         versionCode = 46
-        versionName = "2.0.0"
+        versionName = "1.9.9"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 

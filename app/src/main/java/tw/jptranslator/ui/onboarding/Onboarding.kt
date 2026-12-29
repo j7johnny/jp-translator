@@ -321,7 +321,7 @@ internal fun OnboardingPack(
 }
 
 /**
- * 「2.0 改了什麼」：從 1.x 升級上來的人看一次。
+ * 「新版改了什麼」：從 1.x 升級上來的人看一次。
  * 「去檢測」只有這支手機可能用得到 NPU 時才有（[tw.jptranslator.AppGraph.npuMaybe]）。
  */
 @Composable
@@ -337,12 +337,12 @@ fun WhatsNewDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** 「2.0 改了什麼」的畫面（拿狀態就能畫）。[canCheckNpu]：這支手機可能用得到 NPU，多一顆「去檢測」。 */
+/** 「新版改了什麼」的畫面（拿狀態就能畫）。[canCheckNpu]：這支手機可能用得到 NPU，多一顆「去檢測」。 */
 @Composable
 internal fun WhatsNewContent(canCheckNpu: Boolean, onCheckNpu: () -> Unit = {}, onDismiss: () -> Unit = {}) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("2.0 改了什麼") },
+        title = { Text("新版改了什麼") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NewPoint("改名叫「${stringResource(R.string.app_name)}」", "已經下載的內容和原本的設定都還在。桌面圖示也換成飯糰，還有六種口味可以選，在「更多 → 設定 → 換個口味」。")
