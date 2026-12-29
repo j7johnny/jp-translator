@@ -197,6 +197,8 @@ jobs:
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           yes | "$tools/sdkmanager" --licenses > /dev/null || true
           "$tools/sdkmanager" emulator platform-tools "$image" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME" && echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$tools/avdmanager" create avd --name test --package "$image" --device pixel_6
       - name: 測試
         run: |
