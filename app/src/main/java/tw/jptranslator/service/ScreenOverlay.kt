@@ -90,6 +90,11 @@ class ScreenOverlayWindow(
     var attached = false
         private set
 
+    /** 視窗多不透明：不到 1 的話，底下的原文會透出來（取樣時要先扣掉，見 [tw.jptranslator.engine.vision.Veil]）。 */
+    val windowAlpha: Float = if (!passThrough) 1f else runCatching {
+        context.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
+    }.getOrDefault(0.8f).coerceIn(0.3f, 0.8f)
+
     private val params = WindowManager.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -104,12 +109,7 @@ class ScreenOverlayWindow(
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         // 蓋到狀態列與導覽列底下，座標才會和擷取到的整個螢幕一致
         fitInsetsTypes = 0
-        if (passThrough) {
-            val max = runCatching {
-                context.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
-            }.getOrDefault(0.8f)
-            alpha = max.coerceIn(0.3f, 0.8f)
-        }
+        alpha = windowAlpha
     }
 
     init {

@@ -7,11 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.Fog
+import tw.jptranslator.engine.vision.OverlayStyle
 import tw.jptranslator.engine.vision.ScreenDiff
 import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.ScreenTapSession
 import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.engine.vision.TextInk
+import tw.jptranslator.engine.vision.Veil
 
 /** 譯文底下的霧：抹掉原文、模糊過的背景。 */
 class FogTest {
@@ -60,12 +62,12 @@ class FogTest {
         // 由左到右變亮的藍色，上面白字
         fun bg(x: Int) = (0xFF shl 24) or ((20 + x / 4) shl 16) or (40 shl 8) or (60 + x / 3)
         val base = bg(120)
-        val fog = Fog.make(pixels { x, y -> if (stroke(x, y)) white else bg(x) }, box, TextInk(base, white, 40))
+        val fog = Fog.make(pixels { x, y -> if (stroke(x, y)) white else bg(x) }, box, TextInk(base, white, 40), blur = 0.15f)
         assertNotNull(fog)
         for (cy in 0 until fog!!.rows) for (cx in 0 until fog.cols) {
             val at = ((cx + 0.5f) * fog.cell).toInt()
             // 霧比較濃：模糊完的背景再往底色靠四成
-            val d = ScreenDiff.delta(fog.colors[cy * fog.cols + cx], toward(bg(at), base, Fog.TOWARD_BASE))
+            val d = ScreenDiff.delta(fog.colors[cy * fog.cols + cx], toward(bg(at), base, OverlayStyle.TINT_DEFAULT / 100f))
             assertTrue("($cx,$cy) 差 $d：不能有字的白色留下來", d <= 12)
         }
         // 還是跟著背景：左邊比右邊暗
@@ -154,5 +156,80 @@ class FogTest {
         // 真的動了還是看得出來
         val moved = IntArray(w * h) { covered[(it + w * 20) % (w * h)] }
         assertEquals(ScreenTapSession.Change.ALL, session.onFrame(thumb(moved), w / 4, emptyList(), 900, crop(moved)))
+    }
+
+    // ── 半透明視窗上的底：把透出來的原文先扣掉 ──
+
+    /** 疊在 [under] 上、不透明度 [alpha] 的視窗畫了 [over]，看到的是什麼。 */
+    private fun shown(over: Int, under: Int, alpha: Float): Int {
+        fun ch(s: Int) = (((over shr s) and 0xFF) * alpha + ((under shr s) and 0xFF) * (1 - alpha) + 0.5f).toInt()
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    private fun spread(colors: List<Int>) = listOf(16, 8, 0).maxOf { s -> colors.maxOf { (it shr s) and 0xFF } - colors.minOf { (it shr s) and 0xFF } }
+
+    @Test
+    fun originalTextDoesNotShowThroughTheWindow() {
+        val cases = listOf(
+            "白底黑字" to (white to black),
+            "黑底白字" to (black to white),
+            "紅底白字" to (0xFFD02030.toInt() to white),
+            "灰底藍字" to (0xFFC8C8C8.toInt() to 0xFF2040B0.toInt()),
+        )
+        for ((name, c) in cases) {
+            val (bg, fg) = c
+            val px = pixels { x, y -> if (stroke(x, y)) fg else if (stroke(x + 1, y)) toward(bg, fg, 0.5f) else bg }
+            val veil = Veil.make(px, box, 0.8f, null, bg)!!
+            val plain = spread(px.map { shown(bg, it, 0.8f) })
+            val now = spread(px.indices.map { shown(veil.colors[it], px[it], 0.8f) })
+            println("$name：原文和底差 $plain → $now")
+            assertTrue("$name：還看得到原文（$now）", now <= 2)
+            assertTrue(plain >= 20)
+        }
+    }
+
+    /** 背景有漸層時也一樣：看到的只有霧，沒有原文；黃色的底不能變綠。 */
+    @Test
+    fun veilShowsTheFogAndKeepsTheHue() {
+        fun bg(x: Int) = (0xFF shl 24) or ((200 + x / 6) shl 16) or ((150 + x / 6) shl 8) or 60
+        val px = pixels { x, y -> if (stroke(x, y)) black else bg(x) }
+        val ink = TextInk(bg(120), black, 40)
+        val fog = Fog.make(px, box, ink, 0.5f, 0f)!!
+        val veil = Veil.make(px, box, 0.8f, fog, ink.background)!!
+        val seen = px.indices.map { shown(veil.colors[it], px[it], 0.8f) }
+        // 相鄰兩點（一點在筆畫上、一點不在）看起來一樣
+        for (y in 20 until 40) for (x in 1 until box.width) {
+            val i = y * box.width + x
+            assertTrue("($x,$y)", ScreenDiff.delta(seen[i], seen[i - 1]) <= 3)
+        }
+        val mid = seen[30 * box.width + 120]
+        val ratio = ((mid shr 16) and 0xFF).toFloat() / ((mid shr 8) and 0xFF)
+        assertEquals("紅和綠的比例不變", 220f / 170f, ratio, 0.06f)
+    }
+
+    @Test
+    fun opaqueWindowNeedsNoVeil() {
+        assertNull(Veil.make(pixels { _, _ -> white }, box, 1f, null, white))
+    }
+
+    @Test
+    fun unknownPixelsKeepTheWantedColor() {
+        val want = 0xFF808080.toInt()
+        val veil = Veil.make(IntArray(box.width * box.height), box, 0.8f, null, want)!!
+        assertTrue(veil.colors.all { ScreenDiff.delta(it, want) <= 1 })
+    }
+
+    @Test
+    fun veilIsFastEnough() {
+        val big = Box(0, 0, 1200, 120)
+        val px = IntArray(big.width * big.height) { if (stroke(it % 1200, it / 1200 % 60)) white else (0xFF shl 24) or (it % 97) }
+        val ink = TextInk((0xFF shl 24) or 48, white, 40)
+        fun once() = Fog.make(px, big, ink).let { f -> Veil.make(px, big, 0.8f, f, ink.background) }
+        repeat(20) { once() }
+        val t0 = System.nanoTime()
+        repeat(20) { once() }
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        println("霧＋扣原文：一頁 20 塊 $ms 毫秒")
+        assertTrue("$ms 毫秒", ms < 1500)
     }
 }

@@ -776,7 +776,7 @@ class ScreenTranslateService : LifecycleService() {
             if (!currentCoroutineContext().isActive) progress.value = BubbleProgress()
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
-            .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it, masked)) }
+            .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it, masked, live = true)) }
         frame.recycle()
         progress.update { it.copy(ocr = false) }
         val t2 = SystemClock.elapsedRealtime()
@@ -925,7 +925,7 @@ class ScreenTranslateService : LifecycleService() {
             return
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
-            .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it, ignore)) }
+            .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it, ignore, live = true)) }
         frame.recycle()
         // 點一下翻譯沒有「看畫面」這一步（不用等畫面停下來）
         noteOcr(lookMs = 0, ocrMs = SystemClock.elapsedRealtime() - t1, blocks = texts.size)
@@ -1228,7 +1228,9 @@ class ScreenTranslateService : LifecycleService() {
         Box(r.left, r.top, maxOf(r.right, r.left + MIN_BOX_W), maxOf(r.bottom, r.top + MIN_BOX_H))
             .clip(width, height)
 
-    private fun inkOf(frame: Bitmap, block: OcrBlock, masked: List<Box>): TextInk? = InkSampler.sample(frame, block, masked)
+    /** [live]：要畫在底下還能點的那個視窗上（即時、點一下），視窗不是完全不透明。 */
+    private fun inkOf(frame: Bitmap, block: OcrBlock, masked: List<Box>, live: Boolean = false): TextInk? =
+        InkSampler.sample(frame, block, masked, if (live) liveWindow?.windowAlpha ?: 0.8f else 1f)
 
     /** 我們自己畫在螢幕上的東西：浮動按鈕、提醒卡片（辨識、比對畫面時都要避開）。 */
     private fun ownBoxes(): List<Box> = listOfNotNull(

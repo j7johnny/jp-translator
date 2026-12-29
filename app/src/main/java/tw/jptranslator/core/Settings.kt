@@ -153,10 +153,11 @@ data class Settings(
     val memoryMode: MemoryMode = MemoryMode.SESSION,
     /**
      * 相機、螢幕翻譯疊在畫面上的譯文（百分比，見 engine/vision/OverlayStyle）：
-     * 蓋住原文的那層霧有多濃（0 只模糊、100 整塊純色）、那一層有多不透明。
+     * 背景模糊到多遠、模糊完再疊多少底色（100 是整塊純色）。
+     * （1.9.9 以前是 overlayFog、overlayOpacity，意思不一樣，不沿用。）
      */
-    val overlayFog: Int = 40,
-    val overlayOpacity: Int = 100,
+    val overlayBlur: Int = 60,
+    val overlayTint: Int = 40,
     /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
     val forceTaiwanChinese: Boolean = true,
 
@@ -412,8 +413,8 @@ class SettingsStore(context: Context) {
             // 1.x 的實驗功能「記住翻過的句子」開著的人：改成跨次保留
             memoryMode = prefs.getString("memoryMode", null)?.let { v -> MemoryMode.entries.firstOrNull { it.name == v } }
                 ?: if (prefs.getBoolean("rememberTranslations", false)) MemoryMode.KEEP else d.memoryMode,
-            overlayFog = prefs.getInt("overlayFog", d.overlayFog).coerceIn(0, 100),
-            overlayOpacity = prefs.getInt("overlayOpacity", d.overlayOpacity).coerceIn(40, 100),
+            overlayBlur = prefs.getInt("overlayBlur", d.overlayBlur).coerceIn(0, 100),
+            overlayTint = prefs.getInt("overlayTint", d.overlayTint).coerceIn(0, 100),
             bubblePull = prefs.getString("bubblePull", null)
                 ?.let { runCatching { BubblePull.valueOf(it) }.getOrNull() } ?: d.bubblePull,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
@@ -526,8 +527,9 @@ class SettingsStore(context: Context) {
             .putBoolean("perfHint", s.perfHint)
             .putBoolean("npuBusyWait", s.npuBusyWait)
             .putString("memoryMode", s.memoryMode.name)
-            .putInt("overlayFog", s.overlayFog)
-            .putInt("overlayOpacity", s.overlayOpacity)
+            .putInt("overlayBlur", s.overlayBlur)
+            .putInt("overlayTint", s.overlayTint)
+            .remove("overlayFog").remove("overlayOpacity")
             .remove("rememberTranslations")
             .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)

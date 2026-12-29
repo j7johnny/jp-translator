@@ -124,7 +124,8 @@ class Scene(val bitmap: Bitmap) {
     fun liveItems(): List<LiveTextTracker.Item> = found.map { LiveTextTracker.Item(Box(it.box.left, it.box.top, it.box.right, it.box.bottom), listOf(it.text), true) }
 
     /** 螢幕翻譯的疊圖要畫的每一塊。 */
-    fun overlayItems(): List<OverlayItem> = found.mapIndexed { i, f -> OverlayItem(f.box, f.translation, InkSampler.sample(bitmap, blocks()[i])) }
+    fun overlayItems(windowAlpha: Float = 1f): List<OverlayItem> =
+        found.mapIndexed { i, f -> OverlayItem(f.box, f.translation, InkSampler.sample(bitmap, blocks()[i], windowAlpha = windowAlpha)) }
 
     companion object {
         private fun scene(w: Int, h: Int) = Scene(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888))

@@ -307,8 +307,8 @@ fun AppearanceScreen() {
                 )
             }
         }
-        OverlayLookGroup(s.overlayFog, s.overlayOpacity) { fog, opacity ->
-            g.settings.update { it.copy(overlayFog = fog, overlayOpacity = opacity) }
+        OverlayLookGroup(s.overlayBlur, s.overlayTint) { blur, tint ->
+            g.settings.update { it.copy(overlayBlur = blur, overlayTint = tint) }
         }
         HelpText(
             "螢幕翻譯的浮動按鈕、字幕的樣子，在「螢幕」「字幕」那兩頁調整。",

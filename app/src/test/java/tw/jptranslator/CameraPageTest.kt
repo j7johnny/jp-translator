@@ -90,36 +90,35 @@ class CameraPageTest {
     }
 
     @Test
-    fun fogStrengthAndOpacityFollowTheSettings() {
+    fun blurAndTintFollowTheSettings() {
         try {
             OverlayStyle.set(0, 100)
-            assertEquals(0f, OverlayStyle.towardBase, 0f)
-            assertEquals(255, OverlayStyle.alpha(255))
-            OverlayStyle.set(100, 60)
-            assertEquals(1f, OverlayStyle.towardBase, 0f)
-            assertEquals(153, OverlayStyle.alpha(255))
-            assertEquals("淡出的邊緣跟著變淡", 60, OverlayStyle.alpha(100))
-            // 超出範圍的收回來：不透明度最低四成，不然譯文會看不清楚
-            OverlayStyle.set(250, 5)
-            assertEquals(1f, OverlayStyle.towardBase, 0f)
-            assertEquals(0.4f, OverlayStyle.opacity, 0.001f)
+            assertEquals(0f, OverlayStyle.blur, 0f)
+            assertEquals(1f, OverlayStyle.tint, 0f)
+            OverlayStyle.set(250, -5)
+            assertEquals(1f, OverlayStyle.blur, 0f)
+            assertEquals(0f, OverlayStyle.tint, 0f)
         } finally {
-            OverlayStyle.set(OverlayStyle.FOG_DEFAULT, OverlayStyle.OPACITY_DEFAULT)
+            OverlayStyle.set(OverlayStyle.BLUR_DEFAULT, OverlayStyle.TINT_DEFAULT)
         }
-        assertEquals(Fog.TOWARD_BASE, OverlayStyle.towardBase, 0f)
 
-        // 左灰右白的背景：濃度越高越接近底色，調到滿就是純色（不用存霧）
-        val w = 40
-        val h = 24
-        val gray = 0xFFB0B0B0.toInt()
-        val px = IntArray(w * h) { i -> if (i % w < w / 2) gray else white }
-        val ink = TextInk(white, black, 16)
+        // 深淺相間的直條紋，中間調的底色
+        val w = 240
+        val h = 48
+        val px = IntArray(w * h) { i -> if (i % w / 16 % 2 == 0) 0xFFB0B0B0.toInt() else white }
+        val ink = TextInk(0xFFD8D8D8.toInt(), black, 32)
         val box = Box(0, 0, w, h)
+        /** 相鄰兩格差多少：花紋還看不看得出來。 */
+        fun pattern(f: Fog) = (1 until f.cols - 1).maxOf { kotlin.math.abs((f.colors[it] and 0xFF) - (f.colors[it - 1] and 0xFF)) }
+        val weak = pattern(Fog.make(px, box, ink, blur = 0f, tint = 0f)!!)
+        val strong = Fog.make(px, box, ink, blur = 1f, tint = 0f)?.let(::pattern) ?: 0
+        assertTrue("霧化開到最大，花紋要幾乎不見：$weak → $strong", weak >= 8 && strong * 4 <= weak)
+        // 底色：越多越接近純色，調到滿就不用存霧
         fun spread(f: Fog) = f.colors.maxOf { it and 0xFF } - f.colors.minOf { it and 0xFF }
-        val light = Fog.make(px, box, ink, 0.1f)!!
-        val heavy = Fog.make(px, box, ink, 0.8f)!!
-        assertTrue("濃的比較平：${spread(heavy)} < ${spread(light)}", spread(heavy) < spread(light))
-        assertNull(Fog.make(px, box, ink, 1f))
+        val light = Fog.make(px, box, ink, blur = 0f, tint = 0.1f)!!
+        val heavy = Fog.make(px, box, ink, blur = 0f, tint = 0.8f)!!
+        assertTrue("${spread(heavy)} < ${spread(light)}", spread(heavy) < spread(light))
+        assertNull(Fog.make(px, box, ink, blur = 0.5f, tint = 1f))
     }
 
     @Test

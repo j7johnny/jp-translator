@@ -2,6 +2,7 @@ package tw.jptranslator.engine.vision
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * 譯文底下的背景：把原文的筆畫抹掉、再模糊過的原畫面，像隔著一層霧。純 Kotlin，不依賴 Android。
@@ -9,8 +10,7 @@ import kotlin.math.max
  * 只存很小的一張圖（一格 [cell] 個像素），畫的時候放大、平滑內插就是模糊的樣子，不用真的對整塊做大範圍的模糊。
  * [box] 是它蓋住的範圍（畫面座標；最右、最下的一格可能超出去一點），[colors] 一列一列排、每列 [cols] 格，都是不透明的 ARGB。
  *
- * 霧要濃到底下的原文和花紋看不出來（設計規格 §9）：模糊的範圍是一開始的兩倍（[RADIUS]），
- * 模糊完再往那一塊的底色靠四成（[TOWARD_BASE]；可以在設定裡調，見 [OverlayStyle]）。相機和螢幕翻譯共用，要調只調這裡。
+ * 糊多遠、再疊多少底色可以在設定裡調（[OverlayStyle]）；相機和螢幕翻譯共用。
  */
 class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
     val rows: Int get() = colors.size / cols
@@ -20,21 +20,20 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
         if (dx == 0 && dy == 0) this else Fog(Box(box.left + dx, box.top + dy, box.right + dx, box.bottom + dy), cell, cols, colors)
 
     companion object {
-        /**
-         * 模糊幾次、每次看左右幾格：三次的平均很接近高斯模糊。
-         * 一格大約是四分之一個字，左右各兩格、做三次，等於看到一個半字以外：漫畫的網點、招牌的紋路都糊成一片。
-         */
+        /** 模糊幾次：三次的平均很接近高斯模糊。 */
         private const val PASSES = 3
-        private const val RADIUS = 2
 
         /**
-         * 模糊完再往底色靠多少。只靠模糊的話，筆畫粗、背景花的地方還是隱約看得到原文的形狀；
-         * 往底色靠四成之後看不出來，又還留著背景原本的明暗和顏色，不像另外貼了一塊色塊。
+         * 每次看左右幾格（一格大約是四分之一個字）。最少一格：筆畫抹掉之後要靠旁邊補進來；
+         * 最多八格，做三次等於看到六個字以外，漫畫的網點、招牌的紋路、照片的明暗都糊成一片。
          */
-        const val TOWARD_BASE = 0.4f
+        private const val RADIUS_MIN = 1
+        private const val RADIUS_MAX = 8
 
-        /** 筆畫往外多算幾個像素。 */
-        private const val EDGE = 2
+        fun radius(blur: Float): Int = RADIUS_MIN + ((RADIUS_MAX - RADIUS_MIN) * blur.coerceIn(0f, 1f)).roundToInt()
+
+        /** 筆畫往外多算幾個像素：大的字（照片拍的）邊緣糊得比較寬。 */
+        private fun strokeEdge(size: Int) = (size / 14).coerceIn(2, 6)
 
         /** 每格最多看幾乘幾個像素。 */
         private const val PER_CELL = 4
@@ -47,10 +46,16 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
 
         /**
          * [px] 是畫面上 [box] 這一塊的像素（一列一列排；全透明的當作不知道），[ink] 是取好的底色、字色和字的大小。
-         * 背景是純色時回傳 null：直接用底色蓋就好。[toward]：模糊完往底色靠多少（0～1；1 就是純色）。
+         * 背景是純色時回傳 null：直接用底色蓋就好。[blur]、[tint] 見 [OverlayStyle]（0～1；[tint] 是 1 就是純色）。
          */
-        fun make(px: IntArray, box: Box, ink: TextInk, toward: Float = TOWARD_BASE): Fog? {
-            if (toward >= 1f) return null
+        fun make(
+            px: IntArray,
+            box: Box,
+            ink: TextInk,
+            blur: Float = OverlayStyle.BLUR_DEFAULT / 100f,
+            tint: Float = OverlayStyle.TINT_DEFAULT / 100f,
+        ): Fog? {
+            if (tint >= 1f) return null
             val w = box.width
             if (box.isEmpty || px.size < w * box.height) return null
             val cell = (ink.size / 4).coerceIn(4, 16)
@@ -76,35 +81,37 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
                 }
                 if (seen > 0) for (a in acc) a[i] /= seen
             }
-            for (a in acc) repeat(PASSES) { blur(a, cols, rows) }
+            val radius = radius(blur)
+            for (a in acc) repeat(PASSES) { smooth(a, cols, rows, radius) }
             var flat = true
             val colors = IntArray(cols * rows) { i ->
                 val n = acc[3][i]
                 // 附近全是筆畫：不知道背景是什麼，用底色
-                val c = if (n < 0.02f) ink.background else mix(rgb(acc[0][i] / n, acc[1][i] / n, acc[2][i] / n), ink.background, toward.coerceIn(0f, 1f))
+                val c = if (n < 0.02f) ink.background else mix(rgb(acc[0][i] / n, acc[1][i] / n, acc[2][i] / n), ink.background, tint.coerceIn(0f, 1f))
                 readable(c, ink).also { if (delta(it, ink.background) > FLAT) flat = false }
             }
             return if (flat) null else Fog(box, cell, cols, colors)
         }
 
-        /** 筆畫佔了哪些像素：比較像字的，再往外多算 [EDGE] 個（筆畫的邊緣是和背景混在一起的顏色，留著會像髒痕）。 */
+        /** 筆畫佔了哪些像素：比較像字的，再往外多算幾個（[strokeEdge]）（筆畫的邊緣是和背景混在一起的顏色，留著會像髒痕）。 */
         private fun strokes(px: IntArray, w: Int, h: Int, ink: TextInk): BooleanArray {
             val core = BooleanArray(w * h) { i ->
                 val c = px[i]
                 (c ushr 24) != 0 && c != ink.background && delta(c, ink.text) < delta(c, ink.background) * 1.5f
             }
-            return grow(grow(core, w, h, 1), w, h, w)
+            val edge = strokeEdge(ink.size)
+            return grow(grow(core, w, h, 1, edge), w, h, w, edge)
         }
 
-        /** 往前、往後各多算 [EDGE] 個；[stride] 是 1（左右）或 [w]（上下）。 */
-        private fun grow(a: BooleanArray, w: Int, h: Int, stride: Int): BooleanArray {
+        /** 往前、往後各多算 [edge] 個；[stride] 是 1（左右）或 [w]（上下）。 */
+        private fun grow(a: BooleanArray, w: Int, h: Int, stride: Int, edge: Int): BooleanArray {
             val out = a.copyOf()
             for (y in 0 until h) for (x in 0 until w) {
                 val i = y * w + x
                 if (!a[i]) continue
                 val at = if (stride == 1) x else y
                 val last = (if (stride == 1) w else h) - 1
-                for (d in max(-EDGE, -at)..minOf(EDGE, last - at)) out[i + d * stride] = true
+                for (d in max(-edge, -at)..minOf(edge, last - at)) out[i + d * stride] = true
             }
             return out
         }
@@ -121,14 +128,14 @@ class Fog(val box: Box, val cell: Int, val cols: Int, val colors: IntArray) {
         }
 
         /** 左右、上下各平均一次；邊上缺的那幾格不算。 */
-        private fun blur(a: FloatArray, cols: Int, rows: Int) {
+        private fun smooth(a: FloatArray, cols: Int, rows: Int, radius: Int) {
             val line = FloatArray(max(cols, rows))
             fun pass(start: Int, stride: Int, n: Int) {
                 for (i in 0 until n) line[i] = a[start + i * stride]
                 for (i in 0 until n) {
                     var sum = 0f
-                    val from = max(0, i - RADIUS)
-                    val to = minOf(n - 1, i + RADIUS)
+                    val from = max(0, i - radius)
+                    val to = minOf(n - 1, i + radius)
                     for (j in from..to) sum += line[j]
                     a[start + i * stride] = sum / (to - from + 1)
                 }

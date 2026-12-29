@@ -41,17 +41,17 @@ import tw.jptranslator.ui.components.SettingsGroup
 import tw.jptranslator.ui.components.SliderItem
 
 /**
- * 「設定 → 外觀」裡調譯文疊圖的那一組：蓋住原文的那層霧有多濃、有多不透明（相機和螢幕翻譯共用，見 [OverlayStyle]）。
- * 上面有一張示意圖，拉的時候馬上看得到；放開才存起來。[fog]、[opacity] 是存著的值（百分比）。
+ * 「設定 → 外觀」裡調譯文疊圖的那一組：背景糊到多遠、再疊多少底色（相機和螢幕翻譯共用，見 [OverlayStyle]）。
+ * 上面有一張示意圖，拉的時候馬上看得到；放開才存起來。[blur]、[tint] 是存著的值（百分比）。
  */
 @Composable
-internal fun OverlayLookGroup(fog: Int, opacity: Int, onChange: (fog: Int, opacity: Int) -> Unit) {
-    var f by remember(fog) { mutableIntStateOf(fog) }
-    var o by remember(opacity) { mutableIntStateOf(opacity) }
+internal fun OverlayLookGroup(blur: Int, tint: Int, onChange: (blur: Int, tint: Int) -> Unit) {
+    var b by remember(blur) { mutableIntStateOf(blur) }
+    var t by remember(tint) { mutableIntStateOf(tint) }
     // 螢幕的即時翻譯：整個視窗最多八成不透明（Android 的規定）
     var live by rememberSaveable { mutableStateOf(false) }
     SettingsGroup("畫面上的譯文") {
-        OverlayPreview(f, o, live, Modifier.padding(horizontal = PagePadding, vertical = 8.dp))
+        OverlayPreview(b, t, live, Modifier.padding(horizontal = PagePadding, vertical = 8.dp))
         ChipChoice(
             listOf(false to "相機、暫停畫面", true to "螢幕即時翻譯"),
             live,
@@ -59,33 +59,33 @@ internal fun OverlayLookGroup(fog: Int, opacity: Int, onChange: (fog: Int, opaci
             Modifier.padding(horizontal = PagePadding),
         )
         SliderItem(
-            "霧的濃度",
-            f.toFloat(),
-            { f = it.toInt() / STEP * STEP },
+            "霧化程度",
+            b.toFloat(),
+            { b = it.toInt() / STEP * STEP },
             0f..100f,
-            "$f%",
-            body = "蓋住原文的那一層。低：留著背景的花紋，原文的痕跡比較明顯；高：接近一整塊純色。",
-            onValueChangeFinished = { onChange(f, o) },
+            "$b%",
+            body = "背景要糊到什麼程度。低：花紋大致還在；高：糊成一片。",
+            onValueChangeFinished = { onChange(b, t) },
         )
         SliderItem(
-            "底的不透明度",
-            o.toFloat(),
-            { o = it.toInt() / STEP * STEP },
-            OverlayStyle.OPACITY_MIN.toFloat()..100f,
-            "$o%",
-            body = "調低會透出底下的畫面和原文。",
-            onValueChangeFinished = { onChange(f, o) },
+            "底色不透明度",
+            t.toFloat(),
+            { t = it.toInt() / STEP * STEP },
+            0f..100f,
+            "$t%",
+            body = "糊完再疊上一層底色。0% 只有霧化，100% 是整塊純色。",
+            onValueChangeFinished = { onChange(b, t) },
         )
         Row(Modifier.padding(horizontal = 4.dp)) {
             TextButton(
-                onClick = { onChange(OverlayStyle.FOG_DEFAULT, OverlayStyle.OPACITY_DEFAULT) },
-                enabled = f != OverlayStyle.FOG_DEFAULT || o != OverlayStyle.OPACITY_DEFAULT,
+                onClick = { onChange(OverlayStyle.BLUR_DEFAULT, OverlayStyle.TINT_DEFAULT) },
+                enabled = b != OverlayStyle.BLUR_DEFAULT || t != OverlayStyle.TINT_DEFAULT,
             ) { Text("恢復預設") }
         }
     }
     HelpText(
-        "相機和螢幕翻譯共用。螢幕的即時翻譯要讓你還能點、能捲底下的 App，Android 規定浮在上面的視窗最多 80% 不透明，" +
-            "所以原文一定會隱約透出來，調到 100% 也一樣；相機和螢幕翻譯的暫停畫面沒有這個限制。濃度改了之後，新辨識到的字才會換。",
+        "怎麼調都不會透出原文。本來就是單色的背景（白底的網頁、書頁）沒有東西可以糊，調了看起來會一樣。" +
+            "螢幕即時翻譯的底會比原本的白色暗一點，這樣才蓋得住原文。調整之後，新辨識到的字才會換。",
         Modifier.padding(horizontal = PagePadding + 8.dp),
     )
 }
@@ -93,25 +93,18 @@ internal fun OverlayLookGroup(fog: Int, opacity: Int, onChange: (fog: Int, opaci
 /** 滑桿一格是百分之幾（不畫刻度，放開時落在最近的一格）。 */
 private const val STEP = 5
 
-/** 示意圖：一張有花紋、有純色的假畫面，上面兩行日文，用現在的數字蓋上譯文。[live]：再疊成螢幕即時翻譯的樣子（八成）。 */
+/** 示意圖：一張有花紋、有純色的假畫面，上面兩行日文，用現在的數字蓋上譯文。[live]：照螢幕即時翻譯的樣子，畫在八成不透明的視窗上。 */
 @Composable
-private fun OverlayPreview(fog: Int, opacity: Int, live: Boolean, modifier: Modifier = Modifier) {
+private fun OverlayPreview(blur: Int, tint: Int, live: Boolean, modifier: Modifier = Modifier) {
     val sample = remember { OverlaySample.make() }
-    val covered = remember(fog, opacity) {
+    val covered = remember(blur, tint, live) {
         // 設定存起來之前先用拉到的數字畫；放開之後 App 會寫進同樣的數字
-        OverlayStyle.set(fog, opacity)
-        OverlayRenderer.flatten(sample.bitmap, sample.items(), sample.dp).asImageBitmap()
+        OverlayStyle.set(blur, tint)
+        val alpha = if (live) LIVE_ALPHA else 1f
+        OverlayRenderer.flatten(sample.bitmap, sample.items(alpha), sample.dp, alpha).asImageBitmap()
     }
-    val original = remember(sample) { sample.bitmap.asImageBitmap() }
     Box(modifier.fillMaxWidth().aspectRatio(OverlaySample.W.toFloat() / OverlaySample.H).clip(MaterialTheme.shapes.medium)) {
-        if (live) Image(original, contentDescription = null, Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
-        Image(
-            covered,
-            contentDescription = "譯文蓋在畫面上的樣子",
-            Modifier.fillMaxWidth(),
-            contentScale = ContentScale.FillWidth,
-            alpha = if (live) LIVE_ALPHA else 1f,
-        )
+        Image(covered, contentDescription = "譯文蓋在畫面上的樣子", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
     }
 }
 
@@ -123,7 +116,8 @@ internal class OverlaySample(val bitmap: Bitmap, private val blocks: List<Pair<O
     val dp: Float get() = 2f
 
     /** 用現在的 [OverlayStyle] 取顏色、做霧。 */
-    fun items(): List<OverlayItem> = blocks.map { (block, translation) -> OverlayItem(Rect(block.box), translation, InkSampler.sample(bitmap, block)) }
+    fun items(windowAlpha: Float = 1f): List<OverlayItem> =
+        blocks.map { (block, translation) -> OverlayItem(Rect(block.box), translation, InkSampler.sample(bitmap, block, windowAlpha = windowAlpha)) }
 
     companion object {
         const val W = 720

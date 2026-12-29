@@ -15,8 +15,8 @@ import android.text.TextPaint
 import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.Fog
 import tw.jptranslator.engine.vision.OverlayGeometry
-import tw.jptranslator.engine.vision.OverlayStyle
 import tw.jptranslator.engine.vision.TextInk
+import tw.jptranslator.engine.vision.Veil
 import tw.jptranslator.engine.vision.VerticalText
 
 /**
@@ -55,7 +55,7 @@ class OverlayRenderer(private val dp: Float) {
     )
 
     /** [lay] 排好的一組譯文，交給 [draw]。 */
-    class Sheet internal constructor(internal val laid: List<Laid>, internal val shaders: Map<Fog, BitmapShader>) {
+    class Sheet internal constructor(internal val laid: List<Laid>, internal val shaders: Map<Any, BitmapShader>) {
         val size: Int get() = laid.size
     }
 
@@ -65,7 +65,7 @@ class OverlayRenderer(private val dp: Float) {
     private var fitted: Map<FitKey, StaticLayout> = emptyMap()
 
     /** 每一塊霧放大來畫的筆刷：同一塊譯文重畫時不用重做。 */
-    private var shaders: Map<Fog, BitmapShader> = emptyMap()
+    private var shaders: Map<Any, BitmapShader> = emptyMap()
 
     private val boxRect = RectF()
     private val otherRect = RectF()
@@ -98,8 +98,21 @@ class OverlayRenderer(private val dp: Float) {
             Laid(item.box, layout, OverlayGeometry.textTop(item.box.height(), layout.height, item.ink?.size ?: 0), item.ink)
         }
         fitted = next
-        shaders = items.mapNotNull { it.ink?.fog }.associateWith { shaders[it] ?: shaderOf(it) }
+        shaders = items.mapNotNull { base(it.ink, it.box) }.associateWith { shaders[it] ?: if (it is Veil) shaderOf(it) else shaderOf(it as Fog) }
         return Sheet(laid, shaders)
+    }
+
+    /** 這一塊用哪一種底：[Veil]（半透明的視窗）或 [Fog]；純色是 null。框已經移到別的位置的話，扣原文的那一份就對不上了，不用。 */
+    private fun base(ink: TextInk?, box: Rect): Any? =
+        ink?.veil?.takeIf { v -> v.box.left <= box.left && v.box.top <= box.top && v.box.right >= box.right && v.box.bottom >= box.bottom } ?: ink?.fog
+
+    private fun shaderOf(veil: Veil): BitmapShader {
+        val bitmap = Bitmap.createBitmap(veil.colors, veil.box.width, veil.box.height, Bitmap.Config.ARGB_8888)
+        // 一個像素對一個像素，不能平滑：差半個像素，筆畫的邊緣就扣不乾淨
+        return BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            filterMode = BitmapShader.FILTER_MODE_NEAREST
+            setLocalMatrix(Matrix().apply { setTranslate(veil.box.left.toFloat(), veil.box.top.toFloat()) })
+        }
     }
 
     private fun shaderOf(fog: Fog): BitmapShader {
@@ -194,7 +207,7 @@ class OverlayRenderer(private val dp: Float) {
      */
     private fun drawFog(canvas: Canvas, l: Laid, sheet: Sheet) {
         boxPaint.color = l.ink?.background ?: OverlayPalette.SURFACE
-        boxPaint.shader = l.ink?.fog?.let { sheet.shaders[it] }
+        boxPaint.shader = base(l.ink, l.box)?.let { sheet.shaders[it] }
         val fade = OverlayGeometry.fade(l.ink)
         canvas.save()
         boxRect.set(l.box)
@@ -208,7 +221,7 @@ class OverlayRenderer(private val dp: Float) {
         // 一圈一圈接著畫，不重疊（疊很多層淡的顏色，誤差會累積成一條看得到的線）；關掉反鋸齒，圈和圈之間才不會有縫
         boxPaint.isAntiAlias = false
         for (d in fade downTo 1) {
-            boxPaint.alpha = OverlayStyle.alpha(OverlayGeometry.fadeAlpha(d, fade))
+            boxPaint.alpha = OverlayGeometry.fadeAlpha(d, fade)
             boxRect.set(l.box)
             boxRect.inset(-COVER_PX - d, -COVER_PX - d)
             otherRect.set(boxRect)
@@ -217,11 +230,10 @@ class OverlayRenderer(private val dp: Float) {
         }
         boxPaint.isAntiAlias = true
         canvas.restore()
-        boxPaint.alpha = OverlayStyle.alpha(255)
+        boxPaint.alpha = 255
         boxRect.set(l.box)
         boxRect.inset(-COVER_PX, -COVER_PX)
         canvas.drawRoundRect(boxRect, corner, corner, boxPaint)
-        boxPaint.alpha = 255
         boxPaint.shader = null
     }
 
@@ -252,10 +264,13 @@ class OverlayRenderer(private val dp: Float) {
          * 把 [photo] 和疊好的譯文畫成一張新的圖（相機「存成圖片」）：和畫面上是同一套畫法、同一個 [dp]，
          * 所以存出來的就是看到的那一張。[photo] 不會被改動。要在背景執行緒呼叫（複製整張圖、排版都要時間）。
          */
-        fun flatten(photo: Bitmap, items: List<OverlayItem>, dp: Float): Bitmap {
+        fun flatten(photo: Bitmap, items: List<OverlayItem>, dp: Float, windowAlpha: Float = 1f): Bitmap {
             val out = photo.copy(Bitmap.Config.ARGB_8888, true) ?: error("記憶體不足，沒辦法複製這張照片")
             val renderer = OverlayRenderer(dp)
-            renderer.draw(Canvas(out), renderer.lay(items))
+            val canvas = Canvas(out)
+            if (windowAlpha < 1f) canvas.saveLayerAlpha(null, (255 * windowAlpha).toInt())
+            renderer.draw(canvas, renderer.lay(items))
+            if (windowAlpha < 1f) canvas.restore()
             return out
         }
 

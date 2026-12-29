@@ -29,6 +29,7 @@ import tw.jptranslator.engine.translate.BlockTranslator
 import tw.jptranslator.engine.translate.TranslationMemory
 import tw.jptranslator.service.BubbleStyle
 import tw.jptranslator.service.ScreenBubble
+import tw.jptranslator.service.OverlayRenderer
 import tw.jptranslator.service.ScreenOverlayView
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.ui.camera.CameraActions
@@ -474,8 +475,7 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
         val view = ScreenOverlayView(rule.activity)
         view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, w, h)
-        val items = scene.overlayItems()
-        view.setContent(null, items)
+        view.setContent(null, scene.overlayItems(204 / 255f))
         c.save()
         c.translate(w + gapPx.toFloat(), 0f)
         c.drawBitmap(scene.bitmap, 0f, 0f, null)
@@ -483,7 +483,7 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
         view.draw(c)
         c.restore()
         c.restore()
-        view.setContent(scene.bitmap, items)
+        view.setContent(scene.bitmap, scene.overlayItems())
         draw(view, c, 2f * (w + gapPx), 0f)
         save(name, bmp)
     }
@@ -502,6 +502,34 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun overlayNight() = overlay("S4-overlay-night", Scene.night())
+
+    /** 兩個滑桿的效果：每一列是一種背景，由左到右是原本的畫面、霧化 0／60／100（底色 0）、霧化 60 底色 40／100。只畫底、不寫字。 */
+    @Test
+    fun fogLevels() {
+        if (dark) return
+        val scenes = listOf(Scene.busy(), Scene.night(), Scene.manga())
+        val levels = listOf(0 to 0, 60 to 0, 100 to 0, 60 to 40, 60 to 100)
+        val w = scenes[0].bitmap.width
+        val h = 520
+        val bmp = Bitmap.createBitmap((w + 20) * (levels.size + 1), (h + 20) * scenes.size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.GRAY)
+        try {
+            scenes.forEachIndexed { row, scene ->
+                val y = (row * (h + 20)).toFloat()
+                val top = (scene.found.first().box.centerY() - h / 2).coerceIn(0, scene.bitmap.height - h)
+                fun put(b: Bitmap, col: Int) = c.drawBitmap(b, android.graphics.Rect(0, top, w, top + h), android.graphics.RectF(col * (w + 20f), y, col * (w + 20f) + w, y + h), null)
+                put(scene.bitmap, 0)
+                levels.forEachIndexed { i, (blur, tint) ->
+                    tw.jptranslator.engine.vision.OverlayStyle.set(blur, tint)
+                    put(OverlayRenderer.flatten(scene.bitmap, scene.overlayItems().map { it.copy(text = "") }, 2.75f), i + 1)
+                }
+            }
+        } finally {
+            tw.jptranslator.engine.vision.OverlayStyle.set(60, 40)
+        }
+        save("S9-fog-levels", bmp)
+    }
 
     companion object {
         @JvmStatic
