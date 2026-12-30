@@ -18,7 +18,12 @@ class OpenCC(private val open: (String) -> InputStream) {
 
     constructor(assets: AssetManager) : this({ name -> assets.open("opencc/$name") })
 
-    private class Dict(val map: HashMap<String, String>, val maxLen: Int)
+    /**
+     * [longest]：以某個字開頭的詞最長有幾個字（0 = 沒有這種詞）。
+     * 字典裡最長的詞有一百多字，但幾乎每個字開頭的詞都只有幾個字：照開頭的字決定從多長開始試，
+     * 不用每個位置都從最長的試起，結果一樣。
+     */
+    private class Dict(val map: HashMap<String, String>, val longest: ShortArray)
 
     private class Chain(val stages: List<Dict>)
 
@@ -31,7 +36,7 @@ class OpenCC(private val open: (String) -> InputStream) {
 
     fun s2twp(text: String): String {
         if (text.isEmpty()) return text
-        val c = ensureLoaded() ?: return text
+        val c = chain.get() ?: ensureLoaded() ?: return text
         var out = text
         for (stage in c.stages) out = convert(out, stage)
         return out
@@ -51,7 +56,7 @@ class OpenCC(private val open: (String) -> InputStream) {
 
     private fun loadDicts(vararg files: String, skip: Set<String> = emptySet()): Dict {
         val map = HashMap<String, String>(65536)
-        var maxLen = 1
+        val longest = ShortArray(65536)
         // 前面的檔案優先（詞組字典放在單字字典前面）
         for (file in files) {
             open(file).bufferedReader().useLines { lines ->
@@ -65,11 +70,12 @@ class OpenCC(private val open: (String) -> InputStream) {
                     val values = line.substring(tab + 1)
                     val space = values.indexOf(' ')
                     map[key] = if (space > 0) values.substring(0, space) else values
-                    if (key.length > maxLen) maxLen = key.length
+                    val head = key[0].code
+                    if (key.length > longest[head]) longest[head] = key.length.toShort()
                 }
             }
         }
-        return Dict(map, maxLen)
+        return Dict(map, longest)
     }
 
     /** 正向最長匹配。 */
@@ -79,7 +85,7 @@ class OpenCC(private val open: (String) -> InputStream) {
         val n = text.length
         while (i < n) {
             var matched = false
-            var len = minOf(dict.maxLen, n - i)
+            var len = minOf(dict.longest[text[i].code].toInt(), n - i)
             while (len > 0) {
                 val value = dict.map[text.substring(i, i + len)]
                 if (value != null) {

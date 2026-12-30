@@ -53,6 +53,17 @@ class Veil(val box: Box, val colors: IntArray) {
             }
             val cols = fog.cols
             val row = FloatArray(cols * 3)
+            // 每一欄落在哪兩格之間，每一列都一樣：先算好
+            val left = IntArray(w)
+            val right = IntArray(w)
+            val part = FloatArray(w)
+            for (x in 0 until w) {
+                val gx = ((x + 0.5f) / fog.cell - 0.5f).coerceIn(0f, cols - 1f)
+                val x0 = gx.toInt()
+                left[x] = x0 * 3
+                right[x] = minOf(x0 + 1, cols - 1) * 3
+                part[x] = gx - x0
+            }
             for (y in 0 until h) {
                 val gy = ((y + 0.5f) / fog.cell - 0.5f).coerceIn(0f, fog.rows - 1f)
                 val y0 = gy.toInt()
@@ -61,11 +72,9 @@ class Veil(val box: Box, val colors: IntArray) {
                 val down = minOf(y0 + 1, fog.rows - 1) * cols * 3
                 for (j in row.indices) row[j] = cells[up + j] * (1 - ty) + cells[down + j] * ty
                 for (x in 0 until w) {
-                    val gx = ((x + 0.5f) / fog.cell - 0.5f).coerceIn(0f, cols - 1f)
-                    val x0 = gx.toInt()
-                    val t = gx - x0
-                    val l = x0 * 3
-                    val r = minOf(x0 + 1, cols - 1) * 3
+                    val t = part[x]
+                    val l = left[x]
+                    val r = right[x]
                     val i = y * w + x
                     out[i] = cancel(
                         px[i],
