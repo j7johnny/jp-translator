@@ -11,7 +11,8 @@
 import hashlib, re, struct, sys, zipfile
 from multiprocessing import Pool
 
-ALLOWED_CLASSES = re.compile(r"Landroidx/compose/material/icons/(automirrored/)?(filled|outlined|rounded|sharp|twotone)/\w+Kt;$")
+# 沒用到的圖示；extended/R 是打包工具替圖示庫產生的空類別（沒有欄位，也沒有人引用）
+ALLOWED_CLASSES = re.compile(r"Landroidx/compose/material/icons/((automirrored/)?(filled|outlined|rounded|sharp|twotone)/\w+Kt|extended/R);$")
 ALLOWED_FILES = re.compile(r"org/bouncycastle/pqc/crypto/(picnic|sike)/[^/]*\.properties$")
 # 內容跟著 dex 走的（基準設定檔記的是 dex 的索引和校驗碼）、簽章
 DERIVED = re.compile(r"assets/dexopt/|META-INF/([^/]*\.(SF|RSA|DSA|EC|MF)|com/android/build/gradle/app-metadata\.properties|version-control-info\.textproto)")
