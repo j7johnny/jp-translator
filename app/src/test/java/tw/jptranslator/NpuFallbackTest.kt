@@ -282,6 +282,11 @@ class NpuFallbackTest {
         val p = together()
         assertEquals(8, p.onCpu + p.onNpu)
         assertTrue("$p", p.onCpu > 0 && p.onNpu > 0)
+        // 「溫度比較」：句子還很多，叫停之後把手上的翻完就結束
+        val many = List(1000) { prompts[0] }
+        val until = System.nanoTime() + 200_000_000
+        val q = llm.benchmarkTogether(model(LlmDevice.CPU), model(LlmDevice.AUTO), Sampling(), 4, 1, 8, many) { System.nanoTime() > until }
+        assertTrue("$q", q.onCpu > 0 && q.onNpu > 0 && q.onCpu + q.onNpu < 1000)
         npu.runStatus = -1
         assertTrue(runCatching { together() }.isFailure)
         assertEquals("cpu:x", say(LlmDevice.CPU))

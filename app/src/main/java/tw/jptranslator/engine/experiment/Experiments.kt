@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -61,6 +62,11 @@ import java.util.Date
 import java.util.Locale
 
 enum class Experiment(val title: String, val blurb: String) {
+    HEAT(
+        "溫度比較（哪種跑法最省熱）",
+        "用影片字幕那樣的句子，每種跑法各翻 3 分鐘，比較翻了幾句、升了幾度、用了多少電。中間會等手機降溫，一種約 5～14 分鐘。" +
+            "測之前請拔掉充電線、關掉遊戲，螢幕調暗並停在這一頁。可以分幾次測，結果會合在一起；電池到 43°C 會自動停。",
+    ),
     ASR_SPEED(
         "語音辨識速度（已下載的模型）",
         "同一段日文錄音，每個已下載的語音模型各跑三次：載入多久、短中長句各花多久、手機同時在忙時會慢多少，" +
@@ -114,7 +120,15 @@ class Experiments(
     private val gate: NpuGate,
     private val asr: AsrEngine,
     private val models: ModelManager,
+    /** 暫時改 NPU 的供電模式（下次載入模型時生效）；null 是恢復預設。 */
+    private val setPowerMode: (String?) -> Unit,
+    /** NPU 那邊的紀錄裡，最近一次開工作區用的是哪種供電模式；看不到是 null。 */
+    private val powerModeSeen: () -> String?,
+    /** NPU 現在不能換供電模式來測的原因；可以是 null。 */
+    private val npuTrouble: () -> String?,
 ) {
+    private val heatHistory = HeatHistory(File(app.filesDir, "experiments/heat-runs.json"))
+
     private val dir = File(app.filesDir, "experiments")
     private fun fileOf(e: Experiment) = File(dir, "${e.name.lowercase()}.txt")
 
@@ -132,7 +146,28 @@ class Experiments(
         }
     }
 
-    fun start(e: Experiment) {
+    /** 「溫度比較」可以選的模型：已下載、會日翻中的翻譯模型；影片轉字幕現在用的排第一個。 */
+    fun heatModels(): List<ModelSpec> {
+        val now = translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
+        return listOfNotNull(now) + translator.localModels(Lang.JA).filter { it.id != now?.id }
+    }
+
+    /** 開始「溫度比較」：用 [spec]，測 [ways] 這幾種跑法。 */
+    fun startHeat(spec: ModelSpec, ways: Set<HeatWay>) = start(Experiment.HEAT) { heat(it, spec, ways.sorted()) }
+
+    fun start(e: Experiment) = start(e) { out ->
+        when (e) {
+            Experiment.HEAT -> heat(out, heatModels().firstOrNull() ?: error("還沒有下載本機翻譯模型"), HeatWay.entries.filter { it.byDefault })
+            Experiment.ASR_SPEED -> asrSpeed(out)
+            Experiment.BUSY -> busy(out)
+            Experiment.PERF_HINT -> perfHint(out)
+            Experiment.TOGETHER -> together(out)
+            Experiment.BIG_NPU -> bigNpu(out)
+            Experiment.OCR_NPU -> ocrNpu(out)
+        }
+    }
+
+    private fun start(e: Experiment, body: suspend (Report) -> Unit) {
         if (job?.isActive == true) return
         _state.update { it.copy(running = e, step = "準備中", results = it.results - e) }
         job = scope.launch(Dispatchers.Default) {
@@ -140,14 +175,7 @@ class Experiments(
             try {
                 out.line("$TITLE${BuildConfig.VERSION_NAME} 實驗：${e.title}")
                 out.line("${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())}，開始時 ${heat()}")
-                when (e) {
-                    Experiment.ASR_SPEED -> asrSpeed(out)
-                    Experiment.BUSY -> busy(out)
-                    Experiment.PERF_HINT -> perfHint(out)
-                    Experiment.TOGETHER -> together(out)
-                    Experiment.BIG_NPU -> bigNpu(out)
-                    Experiment.OCR_NPU -> ocrNpu(out)
-                }
+                body(out)
                 out.line("結束時 ${heat()}")
                 out.line(END)
             } catch (c: CancellationException) {
@@ -209,6 +237,114 @@ class Experiments(
     /** 在 NPU 上翻一次整頁；其實沒在 NPU 上跑時丟例外。 */
     private suspend fun onNpu(): LlmPerf = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.AUTO).also {
         check(it.device == LlmDevice.NPU) { "NPU 不能用（詳細原因在「設定 → 翻譯引擎」）" }
+    }
+
+    // ── 溫度比較 ─────────────────────────────────────────────────
+
+    private fun phone(): PhoneSample {
+        val i = runCatching { app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+        val bm = app.getSystemService(BatteryManager::class.java)
+        val now = runCatching { bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) }.getOrDefault(0)
+        return PhoneSample(
+            batteryC = i?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)?.takeIf { it > 0 }?.let { it / 10f },
+            watts = HeatTrial.watts(now, i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1),
+            plugged = (i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0 || runCatching { bm.isCharging }.getOrDefault(false),
+            status = runCatching { app.getSystemService(PowerManager::class.java).currentThermalStatus }.getOrDefault(0),
+        )
+    }
+
+    private suspend fun heat(out: Report, spec: ModelSpec, ways: List<HeatWay>) {
+        check(ways.isNotEmpty()) { "沒有選要測哪些跑法" }
+        check(!phone().plugged) { HeatTrial.PLUGGED }
+        val threads = settings.current.llmThreads
+        val few = (threads / 2).coerceAtLeast(2)
+        val big = NpuPlan.isBig(models.primaryFile(spec).length())
+        val trial = HeatTrial(::phone, { System.nanoTime() / 1_000_000 })
+        out.line("模型 ${spec.name}；一組 $BENCH_LINES 句、帶前文；CPU 用 $threads 條執行緒，「少用幾顆核心」用 $few 條")
+        heatHistory.of(spec.id).filter { it.way !in ways }.takeIf { it.isNotEmpty() }?.let { old ->
+            out.line("（之前測過：${old.joinToString("、") { "${it.way.label} ${it.at}" }}，最後一起比較）")
+        }
+        // 每一種都從差不多的溫度開始：以第一個開始時為準（它自己也不能太熱才開始）
+        var target = HEAT_FIRST_C
+        var first = true
+        try {
+            for ((i, way) in ways.withIndex()) {
+                val name = "${way.label}（${i + 1}／${ways.size}）"
+                out.line("── ${way.label} ──")
+                try {
+                    if (way.npu) npuTrouble()?.let { error(it) }
+                    if (way == HeatWay.BOTH) check(!big) { "這個模型太大，CPU 和 NPU 各放一份記憶體不夠" }
+                    // 全部卸載，NPU 的工作區才會收掉，下次載入才會用新的模式
+                    llm.unload()
+                    val cooled = trial.cool(target) { s, waited ->
+                        step("$name：等手機降溫到 ${"%.1f".format(target)}°C，現在 ${s.batteryC ?: "？"}°C，等了 ${waited / 1000} 秒")
+                    }
+                    if (first) cooled.sample.batteryC?.let { target = it + HEAT_START_MARGIN_C }
+                    first = false
+                    if (!cooled.reached) out.line("等了 ${HeatTrial.COOL_MAX_MS / 60_000} 分鐘還沒降到一樣的溫度，直接開始（看焦耳比較準）")
+                    setPowerMode(way.powerMode)
+                    step("$name：載入模型")
+                    val run = heatRun(out, trial, spec, way, name, if (way == HeatWay.CPU_FEW) few else threads, cooled.idleWatts)
+                    heatHistory.put(run)
+                    HeatReport.lines(run).forEach(out::line)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    out.line("失敗：${t.message ?: t.javaClass.simpleName}")
+                    if (phone().plugged) break
+                }
+            }
+        } finally {
+            setPowerMode(null)
+            // 卸掉這次載入的，之後正常使用時會用預設的模式重新載入
+            withContext(NonCancellable) { llm.unload() }
+        }
+        val runs = heatHistory.of(spec.id)
+        HeatReport.compare(runs).takeIf { it.isNotEmpty() }?.let { lines ->
+            out.line("── 比較 ──")
+            lines.forEach(out::line)
+            if (runs.any { it.way !in ways }) {
+                out.line("── 之前測的 ──")
+                runs.filter { it.way !in ways }.flatMap(HeatReport::lines).forEach(out::line)
+            }
+        }
+    }
+
+    private suspend fun heatRun(out: Report, trial: HeatTrial, spec: ModelSpec, way: HeatWay, name: String, threads: Int, idleWatts: Double?): HeatRun {
+        val device = if (way.npu) LlmDevice.NPU else LlmDevice.CPU
+        suspend fun round(n: Int): Int {
+            val p = translator.benchmark(threads, 1, device, spec = spec, videoRounds = 1, videoFrom = n)
+            check(p.device == device) { "沒有在 ${device.label} 上跑" }
+            return BENCH_LINES
+        }
+        // 載入和第一組不算
+        if (way == HeatWay.BOTH) {
+            var asked = 0
+            translator.benchmarkTogetherVideo(spec, threads) { asked++ >= 2 }
+        } else {
+            round(0)
+        }
+        // 確認真的換了：看 NPU 那邊自己的紀錄（看不到就不寫）
+        if (way.npu) powerModeSeen()?.let { out.line("　NPU 紀錄的供電模式：$it${if (it == way.powerMode) "" else "（和要測的不一樣，這次的結果不能用）"}") }
+        currentJob()?.ensureActive()
+        step("$name：開始翻，共 ${HeatTrial.RUN_MS / 60_000} 分鐘")
+        val m = trial.measure(
+            HeatTrial.RUN_MS,
+            onRound = { s, rounds -> step("$name：${rounds.last().endMs / 1000} 秒，翻了 ${rounds.sumOf { it.sentences }} 句，${s.batteryC ?: "？"}°C") },
+        ) { n, stop ->
+            currentJob()?.ensureActive()
+            if (way == HeatWay.BOTH) {
+                val job = currentJob()
+                val t = translator.benchmarkTogetherVideo(spec, threads) { stop() || job?.isActive == false }
+                (t.onCpu + t.onNpu) * BENCH_LINES
+            } else {
+                round(n + 1)
+            }
+        }
+        llm.unload()
+        step("$name：翻完了，再看一下餘熱")
+        val at = SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())
+        return HeatTrial.summarize(spec.id, way, at, m, trial.settle(), idleWatts)
     }
 
     // ── 語音辨識速度 ─────────────────────────────────────────────
@@ -641,6 +777,12 @@ class Experiments(
         }
 
         fun currentOnly(results: Collection<String>, version: String): List<String> = results.filter { versionOf(it) == version }
+
+        /** 「溫度比較」第一種跑法開始之前，先降到這個溫度以下。 */
+        private const val HEAT_FIRST_C = 35f
+
+        /** 「溫度比較」後面幾種跑法，開始時最多比第一種熱幾度。 */
+        private const val HEAT_START_MARGIN_C = 0.5f
         const val CYCLES = 4
         const val ROUNDS = 3
         const val RUNS = 5

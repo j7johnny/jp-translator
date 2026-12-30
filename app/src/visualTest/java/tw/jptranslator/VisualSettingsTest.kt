@@ -1,6 +1,12 @@
 package tw.jptranslator
 
 import android.graphics.BitmapFactory
+import tw.jptranslator.engine.experiment.Experiment
+import tw.jptranslator.engine.experiment.HeatReport
+import tw.jptranslator.engine.experiment.HeatRun
+import tw.jptranslator.engine.experiment.HeatWay
+import tw.jptranslator.ui.settings.ExperimentResultContent
+import tw.jptranslator.ui.settings.HeatOptions
 import tw.jptranslator.ui.theme.AppTheme
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.io.File
@@ -388,6 +394,23 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
     fun diagnosticsSimpleBottom() {
         standardModels()
         shot("S9-diagnostics-simple-bottom", before = toBottom, allow = resultsMayNameModels) { DiagnosticsScreen() }
+    }
+
+    /** 溫度比較：選模型和跑法，下面是上次的結果。 */
+    @Test
+    fun heatTrial() {
+        standardModels()
+        val ways = HeatWay.entries.filter { it.byDefault }.toSet()
+        fun run(way: HeatWay, sentences: Int, peak: Float, watts: Double) =
+            HeatRun("m", way, "12-30 10:00", sentences, 180_000, 34.8f, peak, watts, 2.1, 180.0 / sentences, 180.0 / sentences)
+        val runs = listOf(run(HeatWay.NPU_BURST, 88, 39.6f, 13.1), run(HeatWay.NPU_SAVER, 56, 36.4f, 6.2))
+        val result = (listOf("翻譯飯糰 ${BuildConfig.VERSION_NAME} 實驗：溫度比較") + runs.flatMap(HeatReport::lines) + HeatReport.compare(runs)).joinToString("\n")
+        shot("S9-diagnostics-heat", allow = resultsMayNameModels) {
+            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HeatOptions(listOf("a" to "Sakura 14B NPU 版", "b" to "GalTransl v4 4B"), "a", {}, HeatWay.entries, ways, {})
+                ExperimentResultContent(Experiment.HEAT, result) {}
+            }
+        }
     }
 
     @Test

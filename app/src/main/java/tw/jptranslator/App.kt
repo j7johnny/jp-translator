@@ -59,6 +59,7 @@ import tw.jptranslator.engine.llm.LlmBudget
 import tw.jptranslator.engine.llm.LlmConfig
 import tw.jptranslator.engine.llm.LocalLlm
 import tw.jptranslator.engine.experiment.Experiments
+import tw.jptranslator.engine.experiment.HeatTrial
 import tw.jptranslator.engine.npu.NpuCheck
 import tw.jptranslator.engine.npu.NpuCheckDevice
 import tw.jptranslator.engine.npu.NpuCheckPrefs
@@ -175,6 +176,10 @@ class AppGraph(val app: Application) {
     @Volatile
     var npuBusyWaitTest: Boolean? = null
 
+    /** 實驗進行中：NPU 用這種供電模式（null 是預設的全速）。下次載入翻譯模型時才會生效。 */
+    @Volatile
+    var npuPowerModeTest: String? = null
+
     /**
      * 翻譯模型的執行位置：CPU（正式版的 llama.cpp）或 NPU（GenieX）。
      * 沒有打包 GenieX 的版本（-Pnpu=false）只有 CPU。
@@ -190,7 +195,7 @@ class AppGraph(val app: Application) {
                 File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
             )
         },
-        npu = NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }) { what ->
+        npu = NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }, powerMode = { npuPowerModeTest.orEmpty() }) { what ->
             CrashReporter.note("NPU 沒有回應", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}")
             restartWhenUnused()
         },
@@ -482,7 +487,18 @@ class AppGraph(val app: Application) {
     )
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
-    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, { llmBackend.npuError.value }, npuGate, asr, models)
+    val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, { llmBackend.npuError.value }, npuGate, asr, models,
+        setPowerMode = { npuPowerModeTest = it },
+        powerModeSeen = { runCatching { HeatTrial.powerModeIn(logcat(5000)) }.getOrNull() },
+        npuTrouble = {
+            when {
+                llmBackend.npuNeedsRestart -> "NPU 這次開 App 已經不能用了，請把 App 完全關掉再打開"
+                // 這時翻譯模型會先留在 NPU 上不關，工作區沒有重開，換供電模式不會生效（見 RoutingLlmBackend）
+                npuGate.usedByOcr || speechUsesNpu() -> "這次開 App 已經用 NPU 做過文字或語音辨識，換 NPU 模式不會生效。請把 App 完全關掉再打開，直接來測這一項"
+                else -> null
+            }
+        },
+    )
 
     /**
      * 「設定 → NPU 加速」的檢測。建立時會順便看上次是不是檢測到一半 App 被關掉（是的話記成「中斷」、NPU 加速維持關閉）。
@@ -495,11 +511,15 @@ class AppGraph(val app: Application) {
         version = BuildConfig.VERSION_NAME,
     )
 
+    /** 這個 App 最近 [lines] 行 logcat。 */
+    private fun logcat(lines: Int): String =
+        ProcessBuilder("logcat", "-d", "-v", "time", "-t", "$lines").redirectErrorStream(true).start()
+            .inputStream.bufferedReader().use { it.readText() }
+
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {
-        val p = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "3000").redirectErrorStream(true).start()
         val want = Regex("geniex|RoutingLlm|QnnSenseVoice|NpuOcr|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
-        p.inputStream.bufferedReader().useLines { l -> l.filter { want.containsMatchIn(it) }.toList() }
+        logcat(3000).lineSequence().filter { want.containsMatchIn(it) }.toList()
             .let(NpuGate::collapse).takeLast(60).joinToString("\n") { it.take(300) }
     }.getOrElse { "讀不到 logcat：$it" }
 

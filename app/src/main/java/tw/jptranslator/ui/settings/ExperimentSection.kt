@@ -2,6 +2,8 @@ package tw.jptranslator.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -26,15 +29,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,9 +50,11 @@ import tw.jptranslator.BuildConfig
 import tw.jptranslator.R
 import tw.jptranslator.engine.experiment.Experiment
 import tw.jptranslator.engine.experiment.Experiments
+import tw.jptranslator.engine.experiment.HeatWay
 import tw.jptranslator.engine.ocr.NpuOcr
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.components.Banner
+import tw.jptranslator.ui.components.ChipChoice
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PagePadding
@@ -80,6 +88,21 @@ internal fun ExperimentSection() {
     val asrName = { id: String -> g.models.spec(id)?.shortName ?: id }
     // 點開看完整結果的那一項
     var openResult by rememberSaveable { mutableStateOf<Experiment?>(null) }
+
+    // 溫度比較：用哪個模型、測哪幾種
+    val npuOk = g.llmBackend.npuBundled && s.npuEnabled
+    val installed by g.models.models.collectAsState()
+    val heatModels = remember(installed, s) { g.experiments.heatModels() }
+    var heatModel by rememberSaveable { mutableStateOf<String?>(null) }
+    val heatChoices = HeatWay.entries.filter { !it.npu || npuOk }
+    var heatWays by rememberSaveable { mutableStateOf(heatChoices.filter { it.byDefault || !npuOk }.map { it.name }) }
+
+    // 測的時候螢幕關掉，系統會讓 App 變慢，量到的就不準了
+    val view = LocalView.current
+    DisposableEffect(ex.running != null) {
+        if (ex.running != null) view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
 
     fun copy(text: String) {
         copyToClipboard(context, "實驗結果", text)
@@ -153,22 +176,34 @@ internal fun ExperimentSection() {
         for (e in Experiment.entries) {
             // 其他幾項都會把模型放上 NPU：沒有打包 NPU 的版本、NPU 加速沒開（還沒通過檢測）時不列，只剩語音辨識速度、效能提示可以測。
             // 沒做過檢測的手機，任何地方都不該碰到 NPU（設計規格 S10 的驗收）
-            val usesNpu = e != Experiment.PERF_HINT && e != Experiment.ASR_SPEED
+            val usesNpu = e != Experiment.PERF_HINT && e != Experiment.ASR_SPEED && e != Experiment.HEAT
             if (usesNpu && !(g.llmBackend.npuBundled && s.npuEnabled)) continue
             // 組合以外的大模型、文字辨識放 NPU，都是專業模式才有的東西（規格 §6）
             if ((e == Experiment.BIG_NPU || e == Experiment.OCR_NPU) && !pro) continue
             HorizontalDivider(Modifier.padding(horizontal = PagePadding, vertical = 4.dp))
+            val heatSpec = heatModels.firstOrNull { it.id == heatModel } ?: heatModels.firstOrNull()
+            val ways = heatChoices.filter { it.name in heatWays }.toSet()
             ExperimentBlock(
                 e,
                 running = ex.running == e,
                 step = ex.step,
                 // 一次只跑一項，也不和測速、影片轉字幕搶
-                canStart = ex.running == null && !bench.running && !videoBusy,
+                canStart = ex.running == null && !bench.running && !videoBusy && (e != Experiment.HEAT || (heatSpec != null && ways.isNotEmpty())),
                 result = ex.results[e],
-                onStart = { g.experiments.start(e) },
+                onStart = { if (e == Experiment.HEAT && heatSpec != null) g.experiments.startHeat(heatSpec, ways) else g.experiments.start(e) },
                 onCancel = { g.experiments.cancel() },
                 onOpen = { openResult = e },
                 onCopy = { ex.results[e]?.let { copy(it) } },
+                options = if (e != Experiment.HEAT) null else ({
+                    HeatOptions(
+                        models = heatModels.map { it.id to it.shortName },
+                        model = heatSpec?.id,
+                        onModel = { heatModel = it },
+                        choices = heatChoices,
+                        ways = ways,
+                        onWay = { w -> heatWays = if (w.name in heatWays) heatWays - w.name else heatWays + w.name },
+                    )
+                }),
             )
         }
     }
@@ -229,6 +264,29 @@ private fun ItemNote(text: String) {
     HelpText(text, Modifier.padding(start = PagePadding, end = PagePadding, bottom = 8.dp))
 }
 
+/** 「溫度比較」的選項：哪個翻譯模型、測哪幾種跑法（可以多選）。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun HeatOptions(
+    models: List<Pair<String, String>>,
+    model: String?,
+    onModel: (String) -> Unit,
+    choices: List<HeatWay>,
+    ways: Set<HeatWay>,
+    onWay: (HeatWay) -> Unit,
+) {
+    if (models.isEmpty()) {
+        HelpText("還沒有下載本機翻譯模型")
+        return
+    }
+    Text("翻譯模型", style = MaterialTheme.typography.labelLarge)
+    ChipChoice(models, model ?: models.first().first, onModel)
+    Text("要測哪幾種", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (w in choices) FilterChip(selected = w in ways, onClick = { onWay(w) }, label = { Text(w.label) })
+    }
+}
+
 /** 一項實測：名稱＋開始／停止、說明；跑的時候顯示做到哪，跑過之後顯示結果的開頭幾行。 */
 @Composable
 private fun ExperimentBlock(
@@ -241,6 +299,8 @@ private fun ExperimentBlock(
     onCancel: () -> Unit,
     onOpen: () -> Unit,
     onCopy: () -> Unit,
+    /** 開始之前可以選的東西；跑的時候不顯示。 */
+    options: (@Composable () -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth().then(GroupContent), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -252,6 +312,7 @@ private fun ExperimentBlock(
             }
         }
         HelpText(e.blurb)
+        if (!running) options?.invoke()
         if (running) {
             if (step.isNotBlank()) Text(step, style = MaterialTheme.typography.bodyMedium.tabular)
             LinearProgressIndicator(Modifier.fillMaxWidth())

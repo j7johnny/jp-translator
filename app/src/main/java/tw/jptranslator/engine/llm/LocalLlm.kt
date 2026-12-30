@@ -891,12 +891,16 @@ class LocalLlm(
         parallel: Int,
         maxTokens: Int,
         prompts: List<(ChatTemplater) -> String>,
+        /** 變成 true 之後不再拿新的，手上的翻完就結束。 */
+        stop: () -> Boolean = { false },
     ): TogetherPerf = control {
         val c = sessionFor(cpu)
         val n = sessionFor(npu)
         if (backend.placement(n.handle) != LlmDevice.NPU) throw LlmException("這個模型不能在 NPU 上跑")
         if (sessions[c.key] !== c) throw LlmException("記憶體放不下兩份模型（CPU 和 NPU 各一份）")
         val left = ConcurrentLinkedQueue(prompts)
+        val taken = AtomicInteger(0)
+        val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
         val done = AtomicInteger(0)
         val firstMs = AtomicLong(0)
         val failure = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -909,7 +913,12 @@ class LocalLlm(
             var count = 0
             val rc = backend.run(s.handle, slots, params, null, object : LlamaNative.RunCallback {
                 override fun next(slot: Int): ByteArray? {
+                    if (stopped.get() || stop()) {
+                        stopped.set(true)
+                        return null
+                    }
                     val p = left.poll() ?: return null
+                    taken.incrementAndGet()
                     val v = floatArrayOf(maxTokens.toFloat(), sampling.temperature, sampling.topK.toFloat(), sampling.topP, sampling.minP, sampling.repeatPenalty)
                     v.copyInto(params, slot * LlamaNative.PARAMS_PER_SLOT)
                     return p(template).toByteArray()
@@ -946,7 +955,8 @@ class LocalLlm(
                 }
                 val wall = (System.nanoTime() - start) / 1_000_000
                 failure.get()?.let { throw LlmException(it) }
-                if (done.get() != prompts.size) throw LlmException("只翻了 ${done.get()}／${prompts.size} 句")
+                val want = if (stopped.get()) taken.get() else prompts.size
+                if (done.get() != want) throw LlmException("只翻了 ${done.get()}／$want 句")
                 TogetherPerf(wall, firstMs.get(), onCpu, onNpu)
             }
         } finally {

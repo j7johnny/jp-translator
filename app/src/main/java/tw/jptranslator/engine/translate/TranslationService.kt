@@ -533,6 +533,8 @@ class TranslationService(
         spec: ModelSpec = localModel(UseCase.SCREEN, Lang.JA) ?: throw TranslateException("還沒有下載本機翻譯模型"),
         /** 改成像影片那樣一次翻好幾句、帶前文，而且重複幾次；0 是翻平常那 8 個短句。 */
         videoRounds: Int = 0,
+        /** 影片的句子從第幾組開始（連續測很久時，每次的內容不一樣）。 */
+        videoFrom: Int = 0,
     ): LlmPerf {
         return llm.benchmark(
             model = LlmModel(models.primaryFile(spec), spec.name, device),
@@ -540,7 +542,7 @@ class TranslationService(
             threads = threads,
             parallel = parallel,
             maxTokens = if (videoRounds > 0) 300 else 64,
-            prompts = if (videoRounds > 0) List(videoRounds) { videoPrompt(spec, it) } else benchPrompts(spec),
+            prompts = if (videoRounds > 0) List(videoRounds) { videoPrompt(spec, videoFrom + it) } else benchPrompts(spec),
             perfHint = perfHint,
         )
     }
@@ -551,6 +553,15 @@ class TranslationService(
         return llm.benchmarkTogether(
             LlmModel(file, spec.name, LlmDevice.CPU), LlmModel(file, spec.name, LlmDevice.AUTO),
             spec.sampling, threads, parallel, maxTokens = 64, prompts = benchPrompts(spec),
+        )
+    }
+
+    /** 同上，但翻的是影片那樣的組，一直翻到 [stop]。 */
+    suspend fun benchmarkTogetherVideo(spec: ModelSpec, threads: Int, stop: () -> Boolean): TogetherPerf {
+        val file = models.primaryFile(spec)
+        return llm.benchmarkTogether(
+            LlmModel(file, spec.name, LlmDevice.CPU), LlmModel(file, spec.name, LlmDevice.NPU),
+            spec.sampling, threads, 1, maxTokens = 300, prompts = List(MANY_ROUNDS) { videoPrompt(spec, it) }, stop = stop,
         )
     }
 
@@ -620,6 +631,9 @@ class TranslationService(
 
         /** 用雲端翻畫面上的多塊文字時，最多同時送幾塊。 */
         const val CLOUD_PARALLEL = 4
+
+        /** 「一直翻到叫停」時先準備幾組（幾分鐘內翻不完）。 */
+        private const val MANY_ROUNDS = 2_000
 
         /** 測速用的句子：招牌、廣播、對話、漫畫台詞，長短都有。 */
         val BENCH_TEXTS = listOf(

@@ -42,6 +42,11 @@ class GenieXLlmBackend(
     private val context: Context,
     /** 等 NPU 回覆時要不要空轉（可能快一點，但每次翻譯都佔滿一顆核心）。 */
     private val busyWait: () -> Boolean = { false },
+    /**
+     * NPU 的供電模式：「burst」（空字串也是，時脈鎖在最高）到「low_power_saver」，見 GenieX 的 power_mode。
+     * 只對載入時新開的工作區有效：NPU 上還有別的翻譯模型時改了不會生效。
+     */
+    private val powerMode: () -> String = { "" },
     /** NPU 沒有回應時呼叫一次，參數是給開發者看的經過。 */
     private val onHung: (String) -> Unit = {},
 ) : NpuLlmBackend {
@@ -143,7 +148,7 @@ class GenieXLlmBackend(
         val batch = NpuPlan.microBatch(bytes)
         val config = ModelConfig(
             nCtx = ctx, nThreads = threads, nThreadsBatch = threadsBatch, nBatch = 512, nUBatch = batch, nSeqMax = 1,
-            nGpuLayers = 999, power_mode = "",
+            nGpuLayers = 999, power_mode = powerMode(),
         )
         val t0 = System.nanoTime()
         val errors = ArrayList<String>()
