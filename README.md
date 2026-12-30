@@ -116,6 +116,21 @@ Android 上的日文 ⇄ 台灣繁體中文翻譯 App。它能翻你貼上的字
 | 水墨 | 遠山、墨塊、朱印；濃墨是定稿，淡墨是草稿 | 有 |
 | 花磚 | 老屋的磁磚和鐵窗花 | 只有淺色 |
 
+<table>
+  <tr>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-manga-translate.png" alt="漫畫包裝的翻譯頁：桃紅色對話泡泡、黑色墨線、網點標題列"><br><sub><b>漫畫</b><br>墨線、網點、對話框</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-aizome-translate.png" alt="藍染包裝的翻譯頁：深藍色布塊、白色縫線、暖簾標題列"><br><sub><b>藍染</b><br>暖簾、青海波</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-sumi-translate.png" alt="水墨包裝的翻譯頁：墨塊對話框、朱紅印章、遠山標題列"><br><sub><b>水墨</b><br>濃墨定稿、淡墨草稿</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-tile-translate.png" alt="花磚包裝的翻譯頁：花磚標題列、四角內凹的牌子"><br><sub><b>花磚</b><br>磁磚、鐵窗花</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-manga-screen.png" alt="漫畫包裝的螢幕頁：斜切的分鏡格子和集中線按鈕"><br><sub>漫畫的螢幕頁</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-aizome-screen.png" alt="藍染包裝的螢幕頁：深藍色布塊和麻葉紋按鈕"><br><sub>藍染的螢幕頁</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-sumi-screen.png" alt="水墨包裝的螢幕頁：毛筆筆觸的按鈕和遠山標題列"><br><sub>水墨的螢幕頁</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-tile-screen.png" alt="花磚包裝的螢幕頁：花磚按鈕和鐵窗花分隔線"><br><sub>花磚的螢幕頁</sub></td>
+  </tr>
+</table>
+
 ### 其他順手的設計
 
 - **名詞表**：角色名、地名、招式名可以固定翻法，也能分作品各開一份。
