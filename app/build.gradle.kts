@@ -128,8 +128,10 @@ val trimIcons by tasks.registering(Jar::class) {
     inputs.property("usedIcons", usedIcons)
     from({ iconsFull.map { aar -> zipTree(zipTree(aar).matching { include("classes.jar") }.singleFile) } })
     val base = "androidx/compose/material/icons/"
+    // 只掃一次原始碼：provider 每次 get() 都會重算，放在下面的條件裡會變成每個圖示（一萬多個）都重讀全部原始碼
+    val used by lazy { usedIcons.get() }
     // META-INF 的 kotlin_module 要留著：Kotlin 編譯器靠它找到 Icons.Outlined.Xxx 這種擴充屬性
-    include { it.isDirectory || it.path.startsWith("META-INF/") || it.path.removePrefix(base) in usedIcons.get() }
+    include { it.isDirectory || it.path.startsWith("META-INF/") || it.path.removePrefix(base) in used }
     includeEmptyDirs = false
 }
 
@@ -159,8 +161,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 48
-        versionName = "2.0.0-preview6"
+        versionCode = 49
+        versionName = "2.0.0-preview7"
         // 只有一個檢查：螢幕翻譯的疊圖在真的 Android 上看不看得到原文（scripts/overlay-test.sh）
         testInstrumentationRunner = "tw.jptranslator.OverlayCheck"
 
