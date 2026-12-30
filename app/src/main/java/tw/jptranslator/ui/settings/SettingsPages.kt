@@ -1,5 +1,8 @@
 package tw.jptranslator.ui.settings
 
+import tw.jptranslator.core.UiSkin
+import androidx.compose.material.icons.outlined.Style
+import tw.jptranslator.ui.components.display
 import android.content.Intent
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
@@ -28,15 +31,15 @@ import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.components.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -159,6 +162,8 @@ internal fun SettingsHomePage(
             SettingsItem("朗讀", body = speechLine(s), icon = Icons.AutoMirrored.Outlined.VolumeUp, onClick = { onOpen(Page.SPEECH) })
             RowDivider()
             SettingsItem("外觀", body = appearanceLine(s), icon = Icons.Outlined.Palette, onClick = { onOpen(Page.APPEARANCE) })
+            RowDivider()
+            SettingsItem("換個包裝", body = s.skin.label, icon = Icons.Outlined.Style, onClick = { onOpen(Page.SKIN) })
             RowDivider()
             SettingsItem(
                 stringResource(R.string.bento_title),
@@ -321,12 +326,15 @@ fun SpeechSettingsScreen() {
     }
 }
 
-/** 外觀：深淺色、跟隨系統色彩。 */
+/** 外觀：深淺色、跟隨系統色彩。用了「換個包裝」的包裝時，配色照包裝的（見 [SkinScreen]）。 */
 @Composable
 fun AppearanceScreen() {
     val g = App.graph
     val nav = LocalAppNav.current
     val s by g.settings.state.collectAsState()
+    // 包裝有自己的配色；沒有深色版的，深淺色也不用選
+    val skinned = s.skin != UiSkin.PLAIN
+    val name = s.skin.label
     SubPage("外觀", onBack = nav.back) {
         SettingsGroup {
             ChoiceItem(
@@ -334,13 +342,16 @@ fun AppearanceScreen() {
                 ThemeMode.entries.map { it to it.label },
                 s.themeMode,
                 { m -> g.settings.update { it.copy(themeMode = m) } },
+                body = if (s.skin.hasDark) null else "「$name」只有淺色，手機切到深色時也一樣",
+                enabled = s.skin.hasDark,
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SwitchItem(
                     "跟隨系統色彩",
                     s.dynamicColor,
                     { v -> g.settings.update { it.copy(dynamicColor = v) } },
-                    body = "用手機桌布的顏色（Material You）；關掉用 App 自己的配色",
+                    body = if (skinned) "「$name」用它自己的配色；換回「原味」才能跟隨系統" else "用手機桌布的顏色（Material You）；關掉用 App 自己的配色",
+                    enabled = !skinned,
                 )
             }
         }
@@ -593,7 +604,7 @@ internal fun ExportDiagnosticsContent(withText: Boolean, busy: Boolean, onShare:
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("匯出診斷資料", style = MaterialTheme.typography.titleLarge)
+        Text("匯出診斷資料", style = MaterialTheme.typography.titleLarge.display("匯出診斷資料"))
         Text(
             "把找問題需要的資料整理成一個文字檔：\n" +
                 "• 手機型號、晶片、記憶體、Android 版本\n" +

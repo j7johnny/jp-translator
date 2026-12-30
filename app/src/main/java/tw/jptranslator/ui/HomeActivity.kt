@@ -1,5 +1,6 @@
 package tw.jptranslator.ui
 
+import tw.jptranslator.ui.components.DarkBars
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
@@ -51,16 +52,19 @@ class HomeActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
             val settings by App.graph.settings.state.collectAsState()
-            AppTheme(settings.themeMode, settings.dynamicColor) {
+            AppTheme(settings.themeMode, settings.dynamicColor, settings.skin) {
                 // 內容一路鋪到狀態列、導覽列後面；系統圖示的深淺跟著 App 的主題（不是系統的）
                 val dark = isAppDark
-                DisposableEffect(dark) {
-                    val style = if (dark) {
+                // 有些包裝的標題列、導覽列是深色的：淺色主題也要用白的圖示
+                val header = dark || DarkBars.header > 0
+                val nav = dark || DarkBars.nav > 0
+                DisposableEffect(header, nav) {
+                    fun style(dark: Boolean) = if (dark) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                     }
-                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                    enableEdgeToEdge(statusBarStyle = style(header), navigationBarStyle = style(nav))
                     onDispose { }
                 }
                 AppRoot(incomingText, requestedTab, requestedStart)

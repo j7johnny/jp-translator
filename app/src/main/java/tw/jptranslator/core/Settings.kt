@@ -112,6 +112,18 @@ enum class ThemeMode(val label: String) {
     DARK("深色"),
 }
 
+/**
+ * App 裡面的樣子（「換個包裝」）。原味是 Material 3；其他的配色、花紋、標題字體不同，按鈕的位置和功能都一樣。
+ * [hasDark]：有沒有深色版；沒有的，手機切到深色時也維持淺色。
+ */
+enum class UiSkin(val label: String, val note: String, val hasDark: Boolean) {
+    PLAIN("原味", "原本的樣子，乾淨耐看。", true),
+    MANGA("漫畫", "墨線、網點、對話框。", true),
+    AIZOME("藍染", "暖簾、青海波、白色縫線。", false),
+    SUMI("水墨", "濃墨定稿，淡墨是草稿。", true),
+    TILE("花磚", "老屋的磁磚和鐵窗花。", false),
+}
+
 data class Settings(
     val engineMode: EngineMode = EngineMode.LOCAL_FIRST,
     /**
@@ -215,6 +227,8 @@ data class Settings(
     val mergeVertical: Boolean = true,
 
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** App 裡面的包裝；不是原味時，配色用包裝自己的（[dynamicColor] 不作用）。 */
+    val skin: UiSkin = UiSkin.PLAIN,
     /** 介面的顏色跟隨系統（Material You，從桌布取色）；關掉用 App 自己的配色。 */
     val dynamicColor: Boolean = false,
     /**
@@ -443,6 +457,8 @@ class SettingsStore(context: Context) {
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
             themeMode = prefs.getString("themeMode", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
+            skin = prefs.getString("skin", null)
+                ?.let { runCatching { UiSkin.valueOf(it) }.getOrNull() } ?: d.skin,
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             proMode = prefs.getBoolean("proMode", d.proMode),
             debugOverlay = prefs.getBoolean("debugOverlay", d.debugOverlay),
@@ -560,6 +576,7 @@ class SettingsStore(context: Context) {
             .putString("bubblePull", s.bubblePull.name)
             .putBoolean("mergeVertical", s.mergeVertical)
             .putString("themeMode", s.themeMode.name)
+            .putString("skin", s.skin.name)
             .remove("style")
             .putBoolean("dynamicColor", s.dynamicColor)
             .putBoolean("proMode", s.proMode)

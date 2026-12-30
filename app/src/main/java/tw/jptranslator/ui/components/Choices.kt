@@ -1,5 +1,11 @@
 package tw.jptranslator.ui.components
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import tw.jptranslator.ui.theme.skin.LookBox
+import tw.jptranslator.ui.theme.skin.MangaKit
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -47,6 +53,22 @@ fun <T> SegmentedChoice(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    LocalSkin.current?.let { kit ->
+        // 漫畫的格子邊線疊在一起，其他的一格一格分開
+        val gap = if (kit is MangaKit) (-MangaKit.LINE).dp else 8.dp
+        Row(modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            options.forEach { (value, label) ->
+                val on = value == selected
+                PartChoice(kit.look(if (on) Part.CHIP else Part.OUTLINED).let { if (kit is MangaKit) kit.segment(on) else it }, on, { onSelect(value) }, Modifier.weight(1f).heightIn(min = 46.dp), enabled) {
+                    Text(
+                        label, Modifier.weight(1f), textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+        return
+    }
     SingleChoiceSegmentedButtonRow(modifier) {
         options.forEachIndexed { index, (value, label) ->
             SegmentedButton(
@@ -167,12 +189,8 @@ fun ChoiceCard(
     enabled: Boolean = true,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        selected = selected,
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = MaterialTheme.shapes.medium,
+    ChoiceSurface(
+        selected, onClick, modifier, enabled,
         color = if (selected) scheme.secondaryContainer else scheme.surface,
         contentColor = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
         border = if (selected) null else BorderStroke(1.dp, scheme.outlineVariant),
@@ -186,9 +204,29 @@ fun ChoiceCard(
                 Text(
                     body,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                    color = if (LocalSkin.current != null) MaterialTheme.colorScheme.onSurfaceVariant else if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
                 )
             }
         }
+    }
+}
+
+/** 單選卡片的底：原味是 Material 的 Surface，有包裝時換成包裝的樣子。整張都可以點。 */
+@Composable
+internal fun ChoiceSurface(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean = true,
+    color: Color,
+    contentColor: Color,
+    border: BorderStroke?,
+    content: @Composable () -> Unit,
+) {
+    val kit = LocalSkin.current
+    if (kit == null) {
+        Surface(selected, onClick, modifier, enabled, MaterialTheme.shapes.medium, color, contentColor, border = border, content = content)
+    } else {
+        LookBox(kit.look(if (selected) Part.CHOICE_ON else Part.CHOICE_OFF), modifier, onClick, selected, enabled) { content() }
     }
 }

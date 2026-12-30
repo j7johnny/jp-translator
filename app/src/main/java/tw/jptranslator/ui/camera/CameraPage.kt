@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.camera
 
+import tw.jptranslator.ui.components.display
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -50,13 +51,13 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconToggleButton
-import androidx.compose.material3.FilledTonalButton
+import tw.jptranslator.ui.components.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
@@ -64,10 +65,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.components.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -878,7 +879,7 @@ internal fun CloudKeyHelpContent(onDismiss: () -> Unit, onSettings: () -> Unit, 
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("雲端精翻需要你自己的 API 金鑰", style = MaterialTheme.typography.titleLarge)
+        Text("雲端精翻需要你自己的 API 金鑰", style = MaterialTheme.typography.titleLarge.display("雲端精翻需要你自己的 API 金鑰"))
         Text(
             "它會把這張照片送到你選的雲端 AI 重新翻一次，通常比較準，但要網路，費用由那家服務向你收。這個 App 不提供金鑰。",
             style = MaterialTheme.typography.bodyMedium,

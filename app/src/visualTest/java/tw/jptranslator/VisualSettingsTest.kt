@@ -1,5 +1,7 @@
 package tw.jptranslator
 
+import tw.jptranslator.core.ThemeMode
+import tw.jptranslator.ui.settings.SkinPage
 import android.graphics.BitmapFactory
 import tw.jptranslator.ui.theme.AppTheme
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -209,6 +211,10 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun speech() = shot("S9-settings-speech") { SpeechSettingsScreen() }
+
+    /** 換個包裝：五種包裝的清單。 */
+    @Test
+    fun skinPicker() = shot("S9-skin") { SkinPage(skin, if (dark) ThemeMode.DARK else ThemeMode.LIGHT, onPick = {}, onMode = {}, onBack = {}) }
 
     @Test
     fun appearance() = shot("S9-settings-appearance") { AppearanceScreen() }

@@ -1,5 +1,11 @@
 package tw.jptranslator.ui.components
 
+import tw.jptranslator.ui.theme.skin.LookBox
+import tw.jptranslator.ui.theme.skin.SkinKit
+import tw.jptranslator.ui.theme.skin.SumiKit
+import tw.jptranslator.ui.theme.skin.MangaKit
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,15 +36,12 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,13 +107,17 @@ fun Banner(
         Tone.WARNING -> Icons.Outlined.WarningAmber
         Tone.ERROR -> Icons.Outlined.ErrorOutline
     }
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = bg, contentColor = fg) {
+    val kit = LocalSkin.current
+    // 一般的說明、提醒用包裝的橫幅；警告、錯誤、完成維持固定的顏色，才一眼看得出來
+    val skinned = kit != null && tone == Tone.INFO
+    val textColor = if (kit != null && skinned) kit.look(Part.BANNER).content else fg
+    BannerSurface(skinned, modifier.fillMaxWidth(), bg, fg) {
         Column(Modifier.padding(start = 16.dp, end = if (onDismiss != null) 4.dp else 16.dp, top = 12.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Icon(mark, null, Modifier.padding(top = 2.dp).size(20.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f).padding(top = 1.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (title != null) Text(title, style = MaterialTheme.typography.titleSmall)
+                    if (title != null) Text(title, style = MaterialTheme.typography.titleSmall.let { if (skinned) it.display(title, if (kit is MangaKit) 1.1f else 1.3f) else it })
                     if (text.isNotEmpty()) Text(text, style = MaterialTheme.typography.bodyMedium)
                     content?.invoke()
                 }
@@ -124,7 +131,7 @@ fun Banner(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
                     if (secondaryLabel != null && onSecondary != null) {
-                        TextButton(onClick = onSecondary) { Text(secondaryLabel, color = fg) }
+                        TextButton(onClick = onSecondary) { Text(secondaryLabel, color = textColor) }
                     }
                     if (actionLabel != null && onAction != null) {
                         when (tone) {
@@ -138,6 +145,15 @@ fun Banner(
     }
 }
 
+@Composable
+private fun BannerSurface(skinned: Boolean, modifier: Modifier, color: Color, contentColor: Color, content: @Composable () -> Unit) {
+    if (skinned) {
+        PartSurface(Part.BANNER, modifier, MaterialTheme.shapes.medium, color, contentColor, content)
+    } else {
+        Surface(modifier, shape = MaterialTheme.shapes.medium, color = color, contentColor = contentColor, content = content)
+    }
+}
+
 /** 狀態的種類：待命、進行中（即時、聆聽）、處理中、完成、出錯。 */
 enum class StatusKind { IDLE, LIVE, BUSY, DONE, ERROR }
 
@@ -147,6 +163,11 @@ enum class StatusKind { IDLE, LIVE, BUSY, DONE, ERROR }
  */
 @Composable
 fun StatusChip(kind: StatusKind, text: String, modifier: Modifier = Modifier, onImage: Boolean = false) {
+    val kit = LocalSkin.current
+    if (kit != null && kind == StatusKind.LIVE && !onImage) {
+        LiveStatus(kit, text, modifier)
+        return
+    }
     val scheme = MaterialTheme.colorScheme
     val ext = MaterialTheme.extended
     val bg: Color
@@ -189,6 +210,21 @@ fun StatusChip(kind: StatusKind, text: String, modifier: Modifier = Modifier, on
             }
         }
         Text(text, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
+    }
+}
+
+/** 進行中的狀態（包裝用）。水墨是一顆朱印：聆聽中蓋「聽」、其他蓋「譯」。 */
+@Composable
+private fun LiveStatus(kit: SkinKit, text: String, modifier: Modifier) {
+    val look = kit.look(Part.STATUS)
+    // 外面多包一層：放在 Column 裡時不會被撐成整列寬
+    Row(modifier) {
+        LookBox(look) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (kit is SumiKit) Seal(if ("聽" in text) "聽" else "譯", 28.dp) else PulsingDot(look.dim, Modifier.size(9.dp))
+                Text(text, style = MaterialTheme.typography.labelLarge, color = look.content, maxLines = 1)
+            }
+        }
     }
 }
 

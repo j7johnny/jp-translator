@@ -79,6 +79,9 @@ enum class Page {
     /** 換個口味：桌面圖示和桌面名稱。 */
     FLAVOR,
 
+    /** 換個包裝：App 裡面的樣子。 */
+    SKIN,
+
     /** 記住翻過的句子。 */
     MEMORY,
     PERFORMANCE,

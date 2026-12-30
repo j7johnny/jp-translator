@@ -11,7 +11,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material3.HorizontalDivider
+import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -156,6 +156,7 @@ private val LICENSES = """
     • Anthropic Java SDK（MIT License）— Claude 雲端備援
     • OkHttp（Apache License 2.0）— 其他雲端 AI（Gemini、OpenAI…）
     • Kotlin、Jetpack Compose、CameraX（Apache License 2.0）
+    • 「換個包裝」的標題字體（SIL Open Font License 1.1，只取用得到的字並改名）：Reggae One、Kaisei Tokumin、Yuji Boku、WDXL Lubrifont TC
     • 測速用的日文錄音：Mozilla Common Voice（CC0）
 
     模型：

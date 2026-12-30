@@ -1,5 +1,9 @@
 package tw.jptranslator
 
+import org.robolectric.RuntimeEnvironment
+import tw.jptranslator.ui.components.AppNavigationBar
+import tw.jptranslator.core.UiSkin
+import org.junit.Assume.assumeTrue
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
@@ -12,14 +16,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
@@ -67,6 +65,8 @@ import java.io.RandomAccessFile
  * 執行（要加 -PvisualCheck 才會編這個資料夾）：
  *   ./gradlew :app:testDebugUnitTest -PvisualCheck --offline --tests 'tw.jptranslator.Visual*'
  *
+ * 要看某一種包裝加 -PvisualSkin=MANGA（AIZOME、SUMI、TILE），圖在 build/visual/manga/；要看大字體加 -PvisualFontScale=1.5。
+ *
  * 檔名：`S<設計規格的節>-<頁>-<狀態>-light|dark.png`。
  * 這台機器的 locale 是 POSIX，測試函式一律用英文名稱（中文名會產生中文檔名的 class，寫不出來）。
  */
@@ -74,12 +74,17 @@ abstract class VisualBase(protected val dark: Boolean) {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    protected val out = File("build/visual").apply { mkdirs() }
+    /** 用哪一種包裝畫（-PvisualSkin=MANGA…）；沒給就是原味。每種包裝的圖放在自己的資料夾。 */
+    protected val skin = UiSkin.valueOf(System.getProperty("visualSkin") ?: UiSkin.PLAIN.name)
+    protected val out = File(if (skin == UiSkin.PLAIN) "build/visual" else "build/visual/${skin.name.lowercase()}").apply { mkdirs() }
     protected val g get() = App.graph
     protected val suffix get() = if (dark) "dark" else "light"
 
     @Before
     fun cleanStart() {
+        // 沒有深色版的包裝：深色那一輪不用畫
+        assumeTrue(skin.hasDark || !dark)
+        System.getProperty("visualFontScale")?.let { RuntimeEnvironment.setFontScale(it.toFloat()) }
         AppLog.resetForTest()
         clearVideoJobs()
         g.catalog.urls = emptyList()
@@ -183,10 +188,10 @@ abstract class VisualBase(protected val dark: Boolean) {
         content: @Composable () -> Unit,
     ) {
         val mode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
-        g.settings.update { it.copy(themeMode = mode, onboardingDone = onboarded, whatsNewSeen = !whatsNew) }
+        g.settings.update { it.copy(themeMode = mode, skin = skin, onboardingDone = onboarded, whatsNewSeen = !whatsNew) }
         // 有些畫面有轉圈的動畫，等不到「靜止」：自己控制時間
         rule.mainClock.autoAdvance = false
-        rule.setContent { AppTheme(mode) { Surface(Modifier.fillMaxSize()) { content() } } }
+        rule.setContent { AppTheme(mode, skin = skin) { Surface(Modifier.fillMaxSize()) { content() } } }
         rule.mainClock.advanceTimeBy(600)
         before()
         rule.mainClock.advanceTimeBy(600)
@@ -248,20 +253,7 @@ abstract class VisualBase(protected val dark: Boolean) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 CompositionLocalProvider(LocalUseCase provides useCaseOf(tab)) { content() }
             }
-            NavigationBar {
-                Tab.entries.forEach { t ->
-                    NavigationBarItem(
-                        selected = t == tab,
-                        onClick = {},
-                        icon = {
-                            BadgedBox(badge = { if (t in running) Badge(Modifier.semantics { contentDescription = "執行中" }) }) {
-                                Icon(if (t == tab) t.selectedIcon else t.icon, null)
-                            }
-                        },
-                        label = { Text(t.label) },
-                    )
-                }
-            }
+            AppNavigationBar(tab, running) {}
         }
     }
 

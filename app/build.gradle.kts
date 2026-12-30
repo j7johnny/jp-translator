@@ -290,6 +290,9 @@ tasks.withType<Test>().configureEach {
     }
     if (visualCheck) {
         systemProperty("roborazzi.test.record", "true")
+        // 用哪一種包裝畫：-PvisualSkin=MANGA（AIZOME、SUMI、TILE）；不給是原味
+        providers.gradleProperty("visualSkin").orNull?.let { systemProperty("visualSkin", it) }
+        providers.gradleProperty("visualFontScale").orNull?.let { systemProperty("visualFontScale", it) }
         // 一百多張整頁截圖在同一個 JVM 裡畫，預設的 512 MB 不夠
         maxHeapSize = "3g"
         // 截圖測試彼此獨立，分給三個 JVM 同時跑

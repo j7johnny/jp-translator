@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.subtitles
 
+import tw.jptranslator.ui.components.ActionText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -20,16 +21,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import tw.jptranslator.ui.components.FilledTonalButton
+import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.components.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -188,16 +189,16 @@ internal fun VideoTranscriptView(
                 // 推進來的頁面，下面沒有底部導覽列：自己避開系統的導覽列
                 PrimaryActionBar(aboveNavBar = true) {
                     if (active) {
-                        FilledTonalButton(onClick = onPause, Modifier.weight(1f)) { Text("暫停") }
+                        FilledTonalButton(onClick = onPause, Modifier.weight(1f)) { ActionText("暫停") }
                     } else {
                         if (job.canResume) {
-                            Button(onClick = onResume, Modifier.weight(1f)) { Text(resumeLabel(job)) }
+                            Button(onClick = onResume, Modifier.weight(1f)) { ActionText(resumeLabel(job)) }
                         }
                         if (job.canExport) {
                             if (job.canResume) {
-                                OutlinedButton(onClick = onExport) { Text("匯出") }
+                                OutlinedButton(onClick = onExport) { ActionText("匯出") }
                             } else {
-                                Button(onClick = onExport, Modifier.weight(1f)) { Text("匯出") }
+                                Button(onClick = onExport, Modifier.weight(1f)) { ActionText("匯出") }
                             }
                         }
                     }

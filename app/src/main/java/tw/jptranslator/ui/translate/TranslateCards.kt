@@ -1,5 +1,12 @@
 package tw.jptranslator.ui.translate
 
+import androidx.compose.foundation.layout.offset
+import tw.jptranslator.ui.components.Seal
+import tw.jptranslator.ui.components.PartSurface
+import tw.jptranslator.ui.theme.skin.look
+import tw.jptranslator.ui.theme.skin.SumiKit
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,9 +36,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -106,15 +112,16 @@ internal fun CardBubble(
     val mine = card.from == MY_LANG
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
+    val look = LocalSkin.current?.look(if (mine) Part.MINE else Part.THEIRS)
     val container = if (mine) scheme.primaryContainer else scheme.surfaceContainerHigh
-    val main = if (mine) scheme.onPrimaryContainer else scheme.onSurface
-    val dim = if (mine) scheme.onPrimaryContainer.copy(alpha = 0.75f) else scheme.onSurfaceVariant
+    val main = look?.content ?: if (mine) scheme.onPrimaryContainer else scheme.onSurface
+    val dim = look?.dim ?: if (mine) scheme.onPrimaryContainer.copy(alpha = 0.75f) else scheme.onSurfaceVariant
     var menu by remember { mutableStateOf(false) }
     var detail by rememberSaveable(card.id) { mutableStateOf(false) }
 
     BubbleSide(mine, modifier) {
         Box {
-            Surface(Modifier.widthIn(max = BubbleMaxWidth), shape = MaterialTheme.shapes.medium, color = container, contentColor = main) {
+            PartSurface(if (mine) Part.MINE else Part.THEIRS, Modifier.widthIn(max = BubbleMaxWidth), MaterialTheme.shapes.medium, container, main) {
                 Column(
                     Modifier
                         .combinedClickable(
@@ -128,7 +135,9 @@ internal fun CardBubble(
                         )
                         .padding(top = 8.dp),
                 ) {
-                    Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    // 水墨的卡片右上角蓋一個印，字讓開
+                    val sealed = LocalSkin.current is SumiKit
+                    Column(Modifier.padding(start = 12.dp, end = if (sealed) 30.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         // 原文：貼進來的一大段只露出前幾行（放大可以看全部）
                         Text(
                             card.source,
@@ -179,6 +188,7 @@ internal fun CardBubble(
                     )
                 }
             }
+            Seal(if (card.from == Lang.ZH) "中" else "日", 26.dp, Modifier.align(Alignment.TopEnd).offset((-9).dp, (-5).dp), filled = mine)
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 val pick = { action: (TranslateCard) -> Unit ->
                     menu = false
@@ -217,19 +227,20 @@ internal fun DraftBubble(
 ) {
     val scheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
-    val line = scheme.primary
+    val look = LocalSkin.current?.look(Part.DRAFT)
+    val line = LocalSkin.current?.link ?: scheme.primary
     BubbleSide(from == MY_LANG, modifier) {
         Column(
             Modifier
                 .widthIn(max = BubbleMaxWidth)
-                .drawBehind {
+                .then(if (look != null) Modifier.look(look).padding(look.pad) else Modifier.drawBehind {
                     // 虛線框：照卡片的圓角畫，線往裡面縮半條線寬才不會被切掉
                     val w = 1.5.dp.toPx()
                     val outline = shape.createOutline(Size(size.width - w, size.height - w), layoutDirection, this)
                     translate(w / 2, w / 2) {
                         drawOutline(outline, line, style = Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))))
                     }
-                }
+                })
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -237,7 +248,7 @@ internal fun DraftBubble(
             Text(
                 source,
                 style = MaterialTheme.typography.bodyMedium.forLang(from),
-                color = scheme.onSurfaceVariant,
+                color = look?.dim ?: scheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -247,7 +258,7 @@ internal fun DraftBubble(
                     // 舊譯文（之後又改了字）留著但變淡
                     Modifier.alpha(if (stale) 0.45f else 1f),
                     style = translationStyle(translation, from.other),
-                    color = scheme.onSurface,
+                    color = look?.content ?: scheme.onSurface,
                     maxLines = 6,
                     overflow = TextOverflow.Ellipsis,
                 )

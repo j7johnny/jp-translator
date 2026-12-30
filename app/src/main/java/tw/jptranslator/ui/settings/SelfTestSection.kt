@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.settings
 
+import tw.jptranslator.ui.components.display
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -168,7 +169,7 @@ internal fun SelfTestCaseContent(c: SelfTestCase, image: Bitmap?, previous: Self
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(c.title, Modifier.padding(horizontal = PagePadding), style = MaterialTheme.typography.titleLarge)
+        Text(c.title, Modifier.padding(horizontal = PagePadding), style = MaterialTheme.typography.titleLarge.display(c.title))
         if (c.error != null) {
             Banner(c.error, Modifier.padding(horizontal = PagePadding), tone = Tone.ERROR, title = "這張畫面沒有測完")
             return@Column
@@ -237,7 +238,7 @@ internal fun SelfTestHistoryContent(runs: List<SelfTestRun>) {
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("之前的結果", style = MaterialTheme.typography.titleLarge)
+        Text("之前的結果", style = MaterialTheme.typography.titleLarge.display("之前的結果"))
         Row {
             Spacer(Modifier.weight(1f))
             HistoryCell("正確率", 56, header = true)
