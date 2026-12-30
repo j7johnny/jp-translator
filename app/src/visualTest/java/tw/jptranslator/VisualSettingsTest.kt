@@ -1,12 +1,14 @@
 package tw.jptranslator
 
 import android.graphics.BitmapFactory
-import tw.jptranslator.engine.experiment.Experiment
+import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.engine.experiment.HeatReport
 import tw.jptranslator.engine.experiment.HeatRun
 import tw.jptranslator.engine.experiment.HeatWay
-import tw.jptranslator.ui.settings.ExperimentResultContent
-import tw.jptranslator.ui.settings.HeatOptions
+import tw.jptranslator.ui.settings.HeatContent
+import tw.jptranslator.ui.settings.HeatModel
+import tw.jptranslator.ui.settings.HeatPageState
+import tw.jptranslator.ui.settings.HeatScreen
 import tw.jptranslator.ui.theme.AppTheme
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.io.File
@@ -396,21 +398,52 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
         shot("S9-diagnostics-simple-bottom", before = toBottom, allow = resultsMayNameModels) { DiagnosticsScreen() }
     }
 
-    /** 溫度比較：選模型和跑法，下面是上次的結果。 */
-    @Test
-    fun heatTrial() {
-        standardModels()
-        val ways = HeatWay.entries.filter { it.byDefault }.toSet()
+    /** 溫度比較：選模型、選跑法、開始、看結果都在同一頁。 */
+    private val heat = HeatPageState(
+        listOf(HeatModel("a", "Sakura 14B NPU 版", true), HeatModel("b", "GalTransl v4 4B", false)), setOf("a", "b"),
+        HeatWay.entries.filter { it.byDefault }.toSet() + HeatWay.BOTH,
+    )
+
+    private fun heatResult(): String {
         fun run(way: HeatWay, sentences: Int, peak: Float, watts: Double) =
             HeatRun("m", way, "12-30 10:00", sentences, 180_000, 34.8f, peak, watts, 2.1, 180.0 / sentences, 180.0 / sentences)
         val runs = listOf(run(HeatWay.NPU_BURST, 88, 39.6f, 13.1), run(HeatWay.NPU_SAVER, 56, 36.4f, 6.2))
-        val result = (listOf("翻譯飯糰 ${BuildConfig.VERSION_NAME} 實驗：溫度比較") + runs.flatMap(HeatReport::lines) + HeatReport.compare(runs)).joinToString("\n")
-        shot("S9-diagnostics-heat", allow = resultsMayNameModels) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                HeatOptions(listOf("a" to "Sakura 14B NPU 版", "b" to "GalTransl v4 4B"), "a", {}, HeatWay.entries, ways, {})
-                ExperimentResultContent(Experiment.HEAT, result) {}
-            }
-        }
+        return (listOf("翻譯飯糰 ${BuildConfig.VERSION_NAME} 實驗：溫度比較") + runs.flatMap(HeatReport::lines) + HeatReport.compare(runs)).joinToString("\n")
+    }
+
+    private fun heatShot(name: String, state: HeatPageState, before: () -> Unit = {}) =
+        shot(name, before = before, allow = resultsMayNameModels) { SubPage("溫度比較", onBack = {}) { HeatContent(state) } }
+
+    @Test
+    fun heatReady() = heatShot("S9-heat-ready", heat.copy(plugged = true, restart = true))
+
+    @Test
+    fun heatReadyBottom() = heatShot("S9-heat-ready-bottom", heat.copy(plugged = true, restart = true), toBottom)
+
+    @Test
+    fun heatNpuOff() = heatShot("S9-heat-npu-off", heat.copy(npuOn = false))
+
+    @Test
+    fun heatRunning() = heatShot(
+        "S9-heat-running", heat.copy(running = true, step = "模型 1／2・NPU 平衡（3／4）：等手機降溫到 35.3°C，現在 37.1°C，等了 80 秒", result = heatResult()),
+    )
+
+    @Test
+    fun heatDone() = heatShot("S9-heat-done", heat.copy(result = heatResult()), toBottom)
+
+    /** 按鈕能按、NPU 沒開時選了 NPU 也不算、大模型不算「一起」。 */
+    @Test
+    fun heatCounts() {
+        assertEquals(4 + 5, heat.runs)
+        assertEquals(0, heat.copy(npuOn = false, ways = HeatWay.entries.filter { it.npu }.toSet()).runs)
+        assertEquals(1, heat.copy(chosen = setOf("a"), ways = setOf(HeatWay.CPU, HeatWay.BOTH)).runs)
+    }
+
+    /** 真的頁面接得起來（還沒下載會日翻中的模型時也打得開）。 */
+    @Test
+    fun heatScreen() {
+        standardModels()
+        shot("S9-heat-screen", allow = resultsMayNameModels) { HeatScreen() }
     }
 
     @Test

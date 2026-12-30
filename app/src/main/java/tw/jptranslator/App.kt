@@ -85,6 +85,9 @@ import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.QuickTiles
 import tw.jptranslator.service.ScreenTranslateBus
+import tw.jptranslator.service.ScreenTranslateService
+import tw.jptranslator.service.SubtitleBus
+import tw.jptranslator.service.SubtitleService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -324,14 +327,17 @@ class AppGraph(val app: Application) {
     /** [needsRestart] 之後有可能變成 true（要用 NPU 上的大模型，現在還沒用過文字辨識）。 */
     fun mayNeedRestart(job: VideoJob): Boolean = needsRestart(job, assumeOcr = true)
 
-    /** 關掉並重新打開 App（NPU 卡住時，要整個重來才會恢復）。[continueVideo]：打開後接著處理這部影片。 */
-    fun restartApp(continueVideo: String? = null) {
+    /** 關掉並重新打開 App（NPU 卡住時，要整個重來才會恢復）。[continueVideo]：打開後接著處理這部影片；[tab]：打開後停在哪一頁。 */
+    fun restartApp(continueVideo: String? = null, tab: String? = null) {
         val main = ComponentName(app, HomeActivity::class.java)
         // 設定寫完、正在做的步驟不要算成當機（不然下次會避開 NPU）
         runCatching { settings.flush() }
         NativeGuard.leaving()
         app.startActivity(
-            Intent.makeRestartActivityTask(main).apply { if (continueVideo != null) HomeActivity.continueVideo(this, continueVideo, restarted = true) },
+            Intent.makeRestartActivityTask(main).apply {
+                if (tab != null) putExtra(HomeActivity.EXTRA_TAB, tab)
+                if (continueVideo != null) HomeActivity.continueVideo(this, continueVideo, restarted = true)
+            },
         )
         android.os.Process.killProcess(android.os.Process.myPid())
     }
@@ -492,10 +498,18 @@ class AppGraph(val app: Application) {
         powerModeSeen = { runCatching { HeatTrial.powerModeIn(logcat(5000)) }.getOrNull() },
         npuTrouble = {
             when {
-                llmBackend.npuNeedsRestart -> "NPU 這次開 App 已經不能用了，請把 App 完全關掉再打開"
+                llmBackend.npuNeedsRestart -> "NPU 這次開 App 已經不能用了"
                 // 這時翻譯模型會先留在 NPU 上不關，工作區沒有重開，換供電模式不會生效（見 RoutingLlmBackend）
-                npuGate.usedByOcr || speechUsesNpu() -> "這次開 App 已經用 NPU 做過文字或語音辨識，換 NPU 模式不會生效。請把 App 完全關掉再打開，直接來測這一項"
+                npuGate.usedByOcr || speechUsesNpu() -> "這次開 App 已經用 NPU 做過文字或語音辨識，換 NPU 模式不會生效"
                 else -> null
+            }
+        },
+        restart = {
+            scope.launch(Dispatchers.Main) {
+                if (ScreenTranslateBus.running.value) runCatching { ScreenTranslateService.stop(app) }
+                if (SubtitleBus.running.value) runCatching { SubtitleService.stop(app) }
+                delay(500)
+                restartApp(tab = HomeActivity.TAB_HEAT)
             }
         },
     )

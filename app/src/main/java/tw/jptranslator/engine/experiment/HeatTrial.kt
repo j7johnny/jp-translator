@@ -79,6 +79,33 @@ data class HeatRun(
     }
 }
 
+/** 選了哪些模型、哪些跑法：下次打開還在。 */
+@Serializable
+data class HeatPlan(
+    val models: List<String> = emptyList(),
+    val ways: List<HeatWay> = HeatWay.entries.filter { it.byDefault },
+    /** 為了測試重新開啟 App 的時間；打開後接著開始。0 是沒有在等。 */
+    val restartedAt: Long = 0,
+) {
+    /** 剛重新開啟的才算：開不起來、過了很久才自己打開 App 的，不要突然開始測。 */
+    fun waiting(now: Long): Boolean = restartedAt > 0 && now - restartedAt in 0..RESTART_MS
+
+    companion object {
+        const val RESTART_MS = 2 * 60_000L
+    }
+}
+
+class HeatPlanFile(private val file: File) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun read(): HeatPlan = runCatching { json.decodeFromString(HeatPlan.serializer(), file.readText()) }.getOrDefault(HeatPlan())
+
+    fun write(plan: HeatPlan) {
+        file.parentFile?.mkdirs()
+        file.writeText(json.encodeToString(HeatPlan.serializer(), plan))
+    }
+}
+
 /** 測過的結果存在哪裡（可以分好幾次測，結果合在一起看）。 */
 class HeatHistory(private val file: File) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -109,9 +136,17 @@ class HeatTrial(
     class Cooled(val sample: PhoneSample, val idleWatts: Double?, val reached: Boolean)
 
     /**
-     * 等電池降到 [targetC] 以下，最多等 [COOL_MAX_MS]。順便量沒在翻譯時的耗電（最後 [IDLE_SAMPLES] 次的平均）。
+     * 接著電源的話先等人拔掉（最多 [PLUG_WAIT_MS]）。再等電池降到 [targetC] 以下，最多等 [COOL_MAX_MS]。順便量沒在翻譯時的耗電（最後 [IDLE_SAMPLES] 次的平均）。
      */
     suspend fun cool(targetC: Float, onWait: (PhoneSample, waitedMs: Long) -> Unit): Cooled {
+        val asked = now()
+        while (true) {
+            val s = read()
+            if (!s.plugged) break
+            check(now() - asked < PLUG_WAIT_MS) { PLUGGED }
+            onWait(s, 0)
+            sleep(SAMPLE_MS)
+        }
         val t0 = now()
         val watts = ArrayDeque<Double>()
         while (true) {
@@ -183,6 +218,11 @@ class HeatTrial(
         const val RUN_MS = 3 * 60_000L
         const val COOL_MAX_MS = 10 * 60_000L
         const val SETTLE_MS = 45_000L
+        const val PLUG_WAIT_MS = 10 * 60_000L
+
+        /** 一種跑法大約幾分鐘：不用等降溫的時候，和等到最久的時候。 */
+        const val MINUTES_MIN = 5
+        const val MINUTES_MAX = 15
         const val SAMPLE_MS = 1_000L
 
         /** 測試時的安全上限。 */

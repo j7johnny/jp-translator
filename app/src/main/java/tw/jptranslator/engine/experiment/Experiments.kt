@@ -64,8 +64,8 @@ import java.util.Locale
 enum class Experiment(val title: String, val blurb: String) {
     HEAT(
         "溫度比較（哪種跑法最省熱）",
-        "用影片字幕那樣的句子，每種跑法各翻 3 分鐘，比較翻了幾句、升了幾度、用了多少電。中間會等手機降溫，一種約 5～14 分鐘。" +
-            "測之前請拔掉充電線、關掉遊戲，螢幕調暗並停在這一頁。可以分幾次測，結果會合在一起；電池到 43°C 會自動停。",
+        "用影片字幕那樣的句子，每種跑法各翻 3 分鐘，比較翻了幾句、升了幾度、用了多少電。中間會等手機降溫，可以分幾次測，結果會合在一起。" +
+            "只量，不會改變平常翻譯的方式；電池到 43°C 會自動停。",
     ),
     ASR_SPEED(
         "語音辨識速度（已下載的模型）",
@@ -126,7 +126,10 @@ class Experiments(
     private val powerModeSeen: () -> String?,
     /** NPU 現在不能換供電模式來測的原因；可以是 null。 */
     private val npuTrouble: () -> String?,
+    /** 重新開啟 App，回到「溫度比較」。 */
+    private val restart: () -> Unit,
 ) {
+    private val heatPlans = HeatPlanFile(File(app.filesDir, "experiments/heat-plan.json"))
     private val heatHistory = HeatHistory(File(app.filesDir, "experiments/heat-runs.json"))
 
     private val dir = File(app.filesDir, "experiments")
@@ -146,18 +149,46 @@ class Experiments(
         }
     }
 
-    /** 「溫度比較」可以選的模型：已下載、會日翻中的翻譯模型；影片轉字幕現在用的排第一個。 */
+    /** 「溫度比較」可以選的模型：已下載、會日翻中的翻譯模型。沒選過時測第一個，所以影片轉字幕現在用的排最前面。 */
     fun heatModels(): List<ModelSpec> {
         val now = translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
         return listOfNotNull(now) + translator.localModels(Lang.JA).filter { it.id != now?.id }
     }
 
-    /** 開始「溫度比較」：用 [spec]，測 [ways] 這幾種跑法。 */
-    fun startHeat(spec: ModelSpec, ways: Set<HeatWay>) = start(Experiment.HEAT) { heat(it, spec, ways.sorted()) }
+    /** 上次選的模型和跑法。 */
+    fun heatPlan(): HeatPlan = heatPlans.read()
+
+    /** 測 [plan] 之前要先重新開啟 App 的原因（[startHeat] 會自己處理）；不用是 null。 */
+    fun heatNeedsRestart(plan: HeatPlan): String? = npuTrouble().takeIf { plan.ways.any { it.npu } }
+
+    /** 開始「溫度比較」。NPU 要從乾淨的狀態開始的話，先重新開啟 App，打開後自動接著測（見 [resumeHeat]）。 */
+    fun startHeat(plan: HeatPlan) {
+        if (job?.isActive == true) return
+        if (heatNeedsRestart(plan) != null) {
+            heatPlans.write(plan.copy(restartedAt = System.currentTimeMillis()))
+            restart()
+        } else {
+            runHeat(plan)
+        }
+    }
+
+    /** 剛剛為了測試重新開啟 App 的話，接著開始。只有一次；這次還是不行就把原因寫進結果，不會一直重開。 */
+    fun resumeHeat() {
+        val plan = heatPlans.read()
+        if (plan.restartedAt == 0L) return
+        val go = plan.waiting(System.currentTimeMillis())
+        heatPlans.write(plan.copy(restartedAt = 0))
+        if (go) runHeat(plan)
+    }
+
+    private fun runHeat(plan: HeatPlan) {
+        heatPlans.write(plan.copy(restartedAt = 0))
+        start(Experiment.HEAT) { out -> heat(out, plan) }
+    }
 
     fun start(e: Experiment) = start(e) { out ->
         when (e) {
-            Experiment.HEAT -> heat(out, heatModels().firstOrNull() ?: error("還沒有下載本機翻譯模型"), HeatWay.entries.filter { it.byDefault })
+            Experiment.HEAT -> heat(out, heatPlan())
             Experiment.ASR_SPEED -> asrSpeed(out)
             Experiment.BUSY -> busy(out)
             Experiment.PERF_HINT -> perfHint(out)
@@ -241,6 +272,9 @@ class Experiments(
 
     // ── 溫度比較 ─────────────────────────────────────────────────
 
+    /** 現在接著電源。 */
+    fun plugged(): Boolean = phone().plugged
+
     private fun phone(): PhoneSample {
         val i = runCatching { app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
         val bm = app.getSystemService(BatteryManager::class.java)
@@ -253,14 +287,22 @@ class Experiments(
         )
     }
 
-    private suspend fun heat(out: Report, spec: ModelSpec, ways: List<HeatWay>) {
+    private suspend fun heat(out: Report, plan: HeatPlan) {
+        val all = heatModels()
+        val specs = all.filter { it.id in plan.models }.ifEmpty { all.take(1) }
+        val ways = plan.ways.distinct().sorted()
+        check(specs.isNotEmpty()) { "還沒有下載本機翻譯模型" }
         check(ways.isNotEmpty()) { "沒有選要測哪些跑法" }
-        check(!phone().plugged) { HeatTrial.PLUGGED }
+        for ((i, spec) in specs.withIndex()) heat(out, spec, ways, if (specs.size > 1) "模型 ${i + 1}／${specs.size}・" else "")
+    }
+
+    private suspend fun heat(out: Report, spec: ModelSpec, ways: List<HeatWay>, prefix: String) {
         val threads = settings.current.llmThreads
         val few = (threads / 2).coerceAtLeast(2)
         val big = NpuPlan.isBig(models.primaryFile(spec).length())
         val trial = HeatTrial(::phone, { System.nanoTime() / 1_000_000 })
-        out.line("模型 ${spec.name}；一組 $BENCH_LINES 句、帶前文；CPU 用 $threads 條執行緒，「少用幾顆核心」用 $few 條")
+        out.line("═ ${spec.name} ═")
+        out.line("一組 $BENCH_LINES 句、帶前文；CPU 用 $threads 條執行緒，「少用幾顆核心」用 $few 條")
         heatHistory.of(spec.id).filter { it.way !in ways }.takeIf { it.isNotEmpty() }?.let { old ->
             out.line("（之前測過：${old.joinToString("、") { "${it.way.label} ${it.at}" }}，最後一起比較）")
         }
@@ -269,7 +311,7 @@ class Experiments(
         var first = true
         try {
             for ((i, way) in ways.withIndex()) {
-                val name = "${way.label}（${i + 1}／${ways.size}）"
+                val name = "$prefix${way.label}（${i + 1}／${ways.size}）"
                 out.line("── ${way.label} ──")
                 try {
                     if (way.npu) npuTrouble()?.let { error(it) }
@@ -277,7 +319,7 @@ class Experiments(
                     // 全部卸載，NPU 的工作區才會收掉，下次載入才會用新的模式
                     llm.unload()
                     val cooled = trial.cool(target) { s, waited ->
-                        step("$name：等手機降溫到 ${"%.1f".format(target)}°C，現在 ${s.batteryC ?: "？"}°C，等了 ${waited / 1000} 秒")
+                        if (s.plugged) step("$name：請拔掉充電線，拔掉後會自動開始") else step("$name：等手機降溫到 ${"%.1f".format(target)}°C，現在 ${s.batteryC ?: "？"}°C，等了 ${waited / 1000} 秒")
                     }
                     if (first) cooled.sample.batteryC?.let { target = it + HEAT_START_MARGIN_C }
                     first = false
@@ -291,7 +333,6 @@ class Experiments(
                     throw c
                 } catch (t: Throwable) {
                     out.line("失敗：${t.message ?: t.javaClass.simpleName}")
-                    if (phone().plugged) break
                 }
             }
         } finally {

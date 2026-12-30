@@ -7,6 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.engine.experiment.HeatHistory
+import tw.jptranslator.engine.experiment.HeatPlan
+import tw.jptranslator.engine.experiment.HeatPlanFile
 import tw.jptranslator.engine.experiment.HeatReport
 import tw.jptranslator.engine.experiment.HeatRun
 import tw.jptranslator.engine.experiment.HeatTrial
@@ -45,6 +47,11 @@ class HeatTrialTest {
         assertTrue(clock.get() < 60_000)
         val e = runCatching { trial { PhoneSample(30f, plugged = true) }.cool(35f) { _, _ -> } }.exceptionOrNull()
         assertEquals(HeatTrial.PLUGGED, e?.message)
+        // 開始之後才拔線：等到拔掉就接著測，不用重按
+        clock.set(0)
+        var asked = 0
+        val ok = trial { PhoneSample(30f, 2.0, plugged = it < 30_000) }.cool(35f) { s, _ -> if (s.plugged) asked++ }
+        assertTrue(ok.reached && asked >= 29)
     }
 
     /** 真的時間取樣，假的時間往前走：一組 [ms] 毫秒。 */
@@ -126,6 +133,20 @@ class HeatTrialTest {
         assertEquals(1, HeatHistory(file).of("b").size)
         file.writeText("壞掉")
         assertEquals(emptyList<HeatRun>(), HeatHistory(file).all())
+        file.parentFile!!.deleteRecursively()
+    }
+
+    /** 為了測試重新開啟 App：馬上打開的接著測，很久以後才打開的不算；選過的留著。 */
+    @Test
+    fun planSurvivesTheRestartButDoesNotStartMuchLater() {
+        val file = File(File(System.getProperty("java.io.tmpdir"), "heat-${System.nanoTime()}"), "plan.json")
+        assertFalse(HeatPlanFile(file).read().waiting(1_000))
+        HeatPlanFile(file).write(HeatPlan(listOf("a", "b"), listOf(HeatWay.CPU), restartedAt = 1_000))
+        val p = HeatPlanFile(file).read()
+        assertEquals(listOf("a", "b") to listOf(HeatWay.CPU), p.models to p.ways)
+        assertTrue(p.waiting(3_000))
+        assertFalse(p.waiting(1_000 + HeatPlan.RESTART_MS + 1))
+        assertFalse(p.waiting(500))
         file.parentFile!!.deleteRecursively()
     }
 

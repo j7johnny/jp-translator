@@ -89,6 +89,7 @@ import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.ui.settings.AboutScreen
 import tw.jptranslator.ui.settings.AppearanceScreen
 import tw.jptranslator.ui.settings.DiagnosticsScreen
+import tw.jptranslator.ui.settings.HeatScreen
 import tw.jptranslator.ui.settings.EngineSettingsScreen
 import tw.jptranslator.ui.settings.FlavorScreen
 import tw.jptranslator.ui.settings.LanguageSettingsScreen
@@ -110,6 +111,9 @@ private val RouteStackSaver = listSaver<SnapshotStateList<Route>, String>(
     save = { it.map(Route::encode) },
     restore = { it.mapNotNull(Route::decode).toMutableStateList() },
 )
+
+/** 直接打開「溫度比較」時，返回鍵照樣一層一層退回去。 */
+private val HEAT_ROUTES = arrayOf(Route(Page.SETTINGS), Route(Page.DIAGNOSTICS), Route(Page.HEAT))
 
 /** 目前顯示的是第幾層的哪一頁（0 = 底部導覽的功能頁）。換頁動畫靠它判斷是推進去還是退回來。 */
 private data class Shown(val depth: Int, val route: Route?)
@@ -133,8 +137,9 @@ internal fun AppRoot(
         mutableStateOf(Tab.fromKey(requestedTab.value) ?: Tab.fromKey(g.settings.current.lastTab) ?: Tab.TRANSLATE)
     }
     val stack = rememberSaveable(saver = RouteStackSaver) {
-        // 影片轉字幕的通知：一開始就停在「更多」裡的那一頁
-        VideoSubtitleService.kindOfTab(requestedTab.value)?.let { mutableStateListOf(Route(toolPage(it))) } ?: mutableStateListOf()
+        // 影片轉字幕的通知：一開始就停在「更多」裡的那一頁。
+        // 溫度比較也是：先出現功能頁的話，那一頁會把文字辨識放上 NPU，又不能測了
+        if (requestedTab.value == HomeActivity.TAB_HEAT) mutableStateListOf(*HEAT_ROUTES) else VideoSubtitleService.kindOfTab(requestedTab.value)?.let { mutableStateListOf(Route(toolPage(it))) } ?: mutableStateListOf()
     }
     val requested by requestedTab.collectAsState()
     val start by requestedStart.collectAsState()
@@ -152,6 +157,7 @@ internal fun AppRoot(
                 // 模型下載的通知
                 "models" -> stack.add(Route(Page.DOWNLOADS))
                 "settings" -> stack.add(Route(Page.SETTINGS))
+                HomeActivity.TAB_HEAT -> stack.addAll(HEAT_ROUTES)
                 // 影片轉字幕（和其他三個工具）的通知：「更多」裡的那一頁
                 else -> VideoSubtitleService.kindOfTab(key)?.let { stack.add(Route(toolPage(it))) }
             }
@@ -341,7 +347,7 @@ internal fun AppRoot(
 private fun RoutePage(route: Route, videoRunning: Boolean) {
     val nav = LocalAppNav.current
     val locked = videoRunning && route.page in setOf(
-        Page.DOWNLOADS, Page.MODELS, Page.MODEL_LIBRARY, Page.MODEL_DETAIL, Page.ENGINE, Page.PERFORMANCE, Page.NPU, Page.DIAGNOSTICS,
+        Page.DOWNLOADS, Page.MODELS, Page.MODEL_LIBRARY, Page.MODEL_DETAIL, Page.ENGINE, Page.PERFORMANCE, Page.NPU, Page.DIAGNOSTICS, Page.HEAT,
     )
     if (locked) {
         VideoBusyScreen("這一頁", onBack = nav.back)
@@ -369,6 +375,7 @@ private fun RoutePage(route: Route, videoRunning: Boolean) {
         Page.FLAVOR -> FlavorScreen()
         Page.PERFORMANCE -> PerformanceScreen()
         Page.DIAGNOSTICS -> DiagnosticsScreen()
+        Page.HEAT -> HeatScreen()
         Page.ABOUT -> AboutScreen()
     }
 }

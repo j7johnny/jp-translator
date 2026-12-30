@@ -87,6 +87,9 @@ enum class Page {
     NPU,
     DIAGNOSTICS,
 
+    /** 實驗「溫度比較」：選模型、選跑法、開始、看結果都在這一頁。 */
+    HEAT,
+
     /** 專業模式的紀錄檔；[Route.arg] 給了是要捲到的那一行的編號。 */
     LOG,
     ABOUT,
