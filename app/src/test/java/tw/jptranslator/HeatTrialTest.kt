@@ -26,32 +26,63 @@ class HeatTrialTest {
     private fun trial(phone: (Long) -> PhoneSample) =
         HeatTrial({ phone(clock.get()) }, clock::get, { clock.addAndGet(it) })
 
+    /** 會照「正在做什麼」升降溫的手機：閒著每分鐘降 1 度（最低 [room]），加溫或翻譯每分鐘升 [up] 度。 */
+    private inner class Phone(var t: Float, val room: Float = 28f, val up: Float = 2f, val plugged: (Long) -> Boolean = { false }) {
+        var warming = false
+        var warmed = 0
+        fun pass(ms: Long, working: Boolean) {
+            clock.addAndGet(ms)
+            t = if (working) t + up * ms / 60_000f else maxOf(room, t - ms / 60_000f)
+        }
+        val trial = HeatTrial({ PhoneSample(t, 2.0, plugged(clock.get())) }, clock::get, { pass(it, warming) })
+        fun ready(c: Float) = runBlocking { trial.ready(c, { warming = it; if (it) warmed++ }) { _, _ -> } }
+        fun warmTo(c: Float) = runBlocking { trial.warmTo(c) { _, _ -> pass(10_000, true) } }
+    }
+
+    /** 不管一開始多熱多冷，開始量的時候都在基準溫度。 */
     @Test
-    fun waitsUntilTheBatteryIsCoolEnough() = runBlocking {
-        // 每分鐘降 1 度，從 40 度開始
-        val c = trial { PhoneSample(40f - it / 60_000f, watts = 2.0) }.cool(37f) { _, _ -> }
-        assertTrue(c.reached)
-        assertTrue("${c.sample.batteryC}", c.sample.batteryC!! in 36.9f..37f)
-        assertEquals(2.0, c.idleWatts!!, 1e-6)
+    fun everyRunStartsFromTheSameTemperature() {
+        for (begin in listOf(22f, 28f, 33.5f, 34f, 35f, 40f, 43f)) {
+            val p = Phone(begin, room = 20f)
+            assertEquals("$begin", 2.0, p.ready(34f)!!, 1e-6)
+            assertTrue("$begin → ${p.t}", p.t in 33f..34f)
+            assertEquals("$begin", begin < 33f, p.warmed > 0)
+            assertFalse("加溫沒有關掉", p.warming)
+            val start = p.warmTo(35f)
+            assertTrue("$begin → $start", start in 35f..35f + HeatTrial.OVER_C)
+        }
+    }
+
+    /** 到不了就說清楚，不會將就著開始，也不會一直等。 */
+    @Test
+    fun refusesToStartWhenTheBaselineCannotBeReached() {
+        // 室溫高，最低只到 36.2 度
+        val hot = Phone(40f, room = 36.2f)
+        val e = runCatching { hot.ready(34f) }.exceptionOrNull()
+        assertTrue("$e", e is HeatTrial.CannotReach && "調高到 38°C" in e.message!!)
+        assertTrue(clock.get() < 15 * 60_000)
+        // 一直在降，但慢到等不完
+        clock.set(0)
+        val slow = runCatching { runBlocking { trial { PhoneSample(40f - it / 600_000f) }.ready(34f, {}) { _, _ -> } } }.exceptionOrNull()
+        assertTrue("$slow", slow is HeatTrial.CannotReach)
+        assertTrue(clock.get() <= HeatTrial.COOL_MAX_MS + 5_000)
+        val blind = runCatching { runBlocking { trial { PhoneSample(null) }.ready(34f, {}) { _, _ -> } } }.exceptionOrNull()
+        assertTrue("$blind", blind is HeatTrial.CannotReach)
+        // 怎麼翻都升不上去
+        assertTrue(runCatching { Phone(30f, up = 0f).warmTo(35f) }.isFailure)
+        val cold = Phone(20f, room = 20f, up = 0f)
+        assertTrue(runCatching { cold.ready(34f) }.exceptionOrNull() is HeatTrial.CannotReach)
+        assertFalse(cold.warming)
     }
 
     @Test
-    fun givesUpCoolingAfterAWhileAndRefusesWhenPluggedIn() = runBlocking {
-        val c = trial { PhoneSample(40f) }.cool(35f) { _, _ -> }
-        assertFalse(c.reached)
-        assertNull(c.idleWatts)
-        assertTrue(clock.get() in HeatTrial.COOL_MAX_MS..HeatTrial.COOL_MAX_MS + 5_000)
-        // 讀不到溫度：不能一直等
+    fun waitsForTheCableToBeUnplugged() {
+        val p = Phone(33.6f, plugged = { it < 30_000 })
+        p.ready(34f)
+        assertTrue(clock.get() >= 30_000)
         clock.set(0)
-        assertTrue(trial { PhoneSample(null) }.cool(35f) { _, _ -> }.reached)
-        assertTrue(clock.get() < 60_000)
-        val e = runCatching { trial { PhoneSample(30f, plugged = true) }.cool(35f) { _, _ -> } }.exceptionOrNull()
+        val e = runCatching { Phone(33.6f, plugged = { true }).ready(34f) }.exceptionOrNull()
         assertEquals(HeatTrial.PLUGGED, e?.message)
-        // 開始之後才拔線：等到拔掉就接著測，不用重按
-        clock.set(0)
-        var asked = 0
-        val ok = trial { PhoneSample(30f, 2.0, plugged = it < 30_000) }.cool(35f) { s, _ -> if (s.plugged) asked++ }
-        assertTrue(ok.reached && asked >= 29)
     }
 
     /** 真的時間取樣，假的時間往前走：一組 [ms] 毫秒。 */
@@ -89,7 +120,7 @@ class HeatTrialTest {
     @Test
     fun summaryShowsSpeedHeatEnergyAndSlowingDown() {
         // 前半一組 40 秒，後半一組 80 秒；停下來之後餘熱又升了 0.5 度
-        val r = HeatTrial.summarize("m", HeatWay.NPU_BURST, "12-30 10:00", measured(listOf(40, 40, 80), 35f, 38f, 10.0, hot = true), 38.5f, 2.0)
+        val r = HeatTrial.summarize("m", HeatWay.NPU_BURST, "12-30 10:00", 35, measured(listOf(40, 40, 80), 35f, 38f, 10.0, hot = true), 38.5f, 2.0)
         assertEquals(24, r.sentences)
         assertEquals(5.0, r.firstHalf, 1e-6)
         assertEquals(10.0, r.secondHalf, 1e-6)
@@ -99,7 +130,7 @@ class HeatTrialTest {
         val text = HeatReport.lines(r).joinToString("\n")
         assertTrue(text, "35.0 → 38.5°C（+3.5）" in text && "太熱，提早停下來" in text)
         // 只有一組（一起翻時）：前後一樣，不會除以 0
-        val one = HeatTrial.summarize("m", HeatWay.BOTH, "", measured(listOf(180), 35f, 35.2f, 10.0), null, null)
+        val one = HeatTrial.summarize("m", HeatWay.BOTH, "", 35, measured(listOf(180), 35f, 35.2f, 10.0), null, null)
         assertEquals(one.firstHalf, one.secondHalf, 0.0)
         // 只升 0.2 度：誤差比數字大，不算
         assertNull(one.perDegree)
@@ -107,9 +138,9 @@ class HeatTrialTest {
 
     @Test
     fun comparisonIsAgainstTheCurrentWay() {
-        val burst = HeatTrial.summarize("m", HeatWay.NPU_BURST, "", measured(listOf(20, 20, 20), 35f, 39f, 12.0), null, null)
+        val burst = HeatTrial.summarize("m", HeatWay.NPU_BURST, "", 35, measured(listOf(20, 20, 20), 35f, 39f, 12.0), null, null)
         // 慢 20%，但功率只有一半：同樣的電量多翻 60%
-        val saver = HeatTrial.summarize("m", HeatWay.NPU_SAVER, "", measured(listOf(25, 25, 25), 35f, 37f, 6.0), null, null)
+        val saver = HeatTrial.summarize("m", HeatWay.NPU_SAVER, "", 35, measured(listOf(25, 25, 25), 35f, 37f, 6.0), null, null)
         val text = HeatReport.compare(listOf(saver, burst)).joinToString("\n")
         assertTrue(text, "和「NPU 全速" in text)
         assertTrue(text, "NPU 省電：一開始的速度 −20%，同樣的電量（熱量）能翻的句數 +60%，每升 1°C 的句數 +100%" in text)
@@ -123,14 +154,18 @@ class HeatTrialTest {
     @Test
     fun resultsFromSeveralSessionsAreKeptTogether() {
         val file = File(File(System.getProperty("java.io.tmpdir"), "heat-${System.nanoTime()}"), "runs.json")
-        fun run(model: String, way: HeatWay, n: Int) = HeatRun(model, way, "t", n, 1000, 35f, 36f, null, null, 1.0, 1.0)
+        fun run(model: String, way: HeatWay, n: Int, base: Int = 35) = HeatRun(model, way, "t", n, 1000, 35f, 36f, null, null, 1.0, 1.0, baseC = base)
         assertEquals(emptyList<HeatRun>(), HeatHistory(file).all())
         HeatHistory(file).put(run("a", HeatWay.CPU, 1))
         HeatHistory(file).put(run("a", HeatWay.NPU_BURST, 2))
         HeatHistory(file).put(run("b", HeatWay.CPU, 3))
         HeatHistory(file).put(run("a", HeatWay.CPU, 4)) // 再測一次：換成新的
-        assertEquals(listOf(HeatWay.NPU_BURST to 2, HeatWay.CPU to 4), HeatHistory(file).of("a").map { it.way to it.sentences })
-        assertEquals(1, HeatHistory(file).of("b").size)
+        assertEquals(listOf(HeatWay.NPU_BURST to 2, HeatWay.CPU to 4), HeatHistory(file).of("a", 35).map { it.way to it.sentences })
+        assertEquals(1, HeatHistory(file).of("b", 35).size)
+        // 基準溫度不同的不混在一起比
+        HeatHistory(file).put(run("a", HeatWay.CPU, 5, base = 37))
+        assertEquals(listOf(5), HeatHistory(file).of("a", 37).map { it.sentences })
+        assertEquals(2, HeatHistory(file).of("a", 35).size)
         file.writeText("壞掉")
         assertEquals(emptyList<HeatRun>(), HeatHistory(file).all())
         file.parentFile!!.deleteRecursively()

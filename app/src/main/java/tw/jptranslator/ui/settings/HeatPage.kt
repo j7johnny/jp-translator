@@ -34,6 +34,7 @@ import tw.jptranslator.engine.llm.NpuPlan
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.CheckItem
+import tw.jptranslator.ui.components.ChipChoice
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PagePadding
@@ -50,6 +51,8 @@ internal data class HeatPageState(
     val models: List<HeatModel>,
     val chosen: Set<String>,
     val ways: Set<HeatWay>,
+    /** 基準溫度。 */
+    val baseC: Int = HeatTrial.BASE_C,
     /** 這支手機、這個版本能用 NPU。 */
     val npuPossible: Boolean = true,
     /** 「NPU 加速」打開了（通過檢測）。 */
@@ -73,6 +76,7 @@ internal data class HeatPageState(
 internal class HeatPageActions(
     val onModel: (String) -> Unit = {},
     val onWay: (HeatWay) -> Unit = {},
+    val onBase: (Int) -> Unit = {},
     val onStart: () -> Unit = {},
     val onCancel: () -> Unit = {},
     val onOpenNpu: () -> Unit = {},
@@ -97,6 +101,7 @@ fun HeatScreen() {
     val saved = remember { g.experiments.heatPlan() }
     var chosen by rememberSaveable { mutableStateOf(saved.models) }
     var ways by rememberSaveable { mutableStateOf(saved.ways.map { it.name }) }
+    var baseC by rememberSaveable { mutableStateOf(saved.baseC) }
     // 選過的模型刪掉了、或還沒選過：選第一個
     val valid = chosen.filter { id -> models.any { it.id == id } }.ifEmpty { models.take(1).map { it.id } }
     val picked = HeatWay.entries.filter { it.name in ways }.toSet()
@@ -120,7 +125,7 @@ fun HeatScreen() {
     }
 
     val state = HeatPageState(
-        models, valid.toSet(), picked,
+        models, valid.toSet(), picked, baseC,
         npuPossible = g.npuMaybe, npuOn = g.llmBackend.npuBundled && s.npuEnabled,
         plugged = phone.first, restart = phone.second,
         running = ex.running == Experiment.HEAT, step = ex.step,
@@ -136,7 +141,8 @@ fun HeatScreen() {
         // 至少留一個
         onModel = { id -> chosen = if (id !in valid) valid + id else (valid - id).ifEmpty { valid } },
         onWay = { w -> ways = if (w.name in ways) ways - w.name else ways + w.name },
-        onStart = { g.experiments.startHeat(HeatPlan(valid, state.usable)) },
+        onBase = { baseC = it },
+        onStart = { g.experiments.startHeat(HeatPlan(valid, state.usable, baseC)) },
         onCancel = { g.experiments.cancel() },
         onOpenNpu = { nav.openNpu() },
         onCopy = {
@@ -171,6 +177,13 @@ internal fun ColumnScope.HeatContent(state: HeatPageState, actions: HeatPageActi
                 if (w.npu && !state.npuOn) continue
                 CheckItem(w.label, w in state.ways, { actions.onWay(w) }, body = if (w == HeatWay.BOTH) "7B 以上的模型不測這種，記憶體不夠" else null)
             }
+        }
+        SettingsGroup(
+            "基準溫度",
+            footer = "每一次都從這個電池溫度開始量：太熱就等降溫，太冷就先加溫，沒到不會開始。" +
+                "要互相比較的請用同一個溫度；換了基準，結果會分開放。室溫高、降不下去時再調高。",
+        ) {
+            ChipChoice(HeatTrial.BASES.map { it to "$it°C" }, state.baseC, actions.onBase, GroupContent)
         }
         SettingsGroup("開始") {
             if (state.busy != null) Banner(state.busy, GroupContent, tone = Tone.WARNING)

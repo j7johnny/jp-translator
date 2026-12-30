@@ -406,7 +406,7 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
 
     private fun heatResult(): String {
         fun run(way: HeatWay, sentences: Int, peak: Float, watts: Double) =
-            HeatRun("m", way, "12-30 10:00", sentences, 180_000, 34.8f, peak, watts, 2.1, 180.0 / sentences, 180.0 / sentences)
+            HeatRun("m", way, "12-30 10:00", sentences, 180_000, 35.1f, peak, watts, 2.1, 180.0 / sentences, 180.0 / sentences)
         val runs = listOf(run(HeatWay.NPU_BURST, 88, 39.6f, 13.1), run(HeatWay.NPU_SAVER, 56, 36.4f, 6.2))
         return (listOf("翻譯飯糰 ${BuildConfig.VERSION_NAME} 實驗：溫度比較") + runs.flatMap(HeatReport::lines) + HeatReport.compare(runs)).joinToString("\n")
     }
@@ -425,7 +425,7 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun heatRunning() = heatShot(
-        "S9-heat-running", heat.copy(running = true, step = "模型 1／2・NPU 平衡（3／4）：等手機降溫到 35.3°C，現在 37.1°C，等了 80 秒", result = heatResult()),
+        "S9-heat-running", heat.copy(running = true, step = "模型 1／2・NPU 平衡（3／4）：等手機降到 34.0°C，現在 37.1°C", result = heatResult()),
     )
 
     @Test

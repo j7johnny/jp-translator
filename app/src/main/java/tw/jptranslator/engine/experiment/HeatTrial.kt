@@ -45,7 +45,7 @@ data class PhoneSample(
     val status: Int = 0,
 )
 
-/** 一種跑法測完的結果。同一個模型、同一種跑法只留最近一次。 */
+/** 一種跑法測完的結果。同一個模型、同一種跑法、同一個基準溫度只留最近一次。 */
 @Serializable
 data class HeatRun(
     val model: String,
@@ -63,6 +63,8 @@ data class HeatRun(
     /** 前半段、後半段一句各幾秒：後半明顯變慢就是降速了。 */
     val firstHalf: Double,
     val secondHalf: Double,
+    /** 從哪個基準溫度開始的。基準不同的不能互相比：手機越熱，散熱越快，升得越慢。 */
+    val baseC: Int = 0,
     val note: String = "",
 ) {
     val perSentence: Double get() = ms / 1000.0 / sentences
@@ -84,6 +86,8 @@ data class HeatRun(
 data class HeatPlan(
     val models: List<String> = emptyList(),
     val ways: List<HeatWay> = HeatWay.entries.filter { it.byDefault },
+    /** 基準溫度：每一次都從這裡開始量。 */
+    val baseC: Int = HeatTrial.BASE_C,
     /** 為了測試重新開啟 App 的時間；打開後接著開始。0 是沒有在等。 */
     val restartedAt: Long = 0,
 ) {
@@ -113,10 +117,10 @@ class HeatHistory(private val file: File) {
 
     fun all(): List<HeatRun> = runCatching { json.decodeFromString(format, file.readText()) }.getOrDefault(emptyList())
 
-    fun of(model: String): List<HeatRun> = all().filter { it.model == model }.sortedBy { it.way }
+    fun of(model: String, baseC: Int): List<HeatRun> = all().filter { it.model == model && it.baseC == baseC }.sortedBy { it.way }
 
     fun put(run: HeatRun) {
-        val kept = all().filterNot { it.model == run.model && it.way == run.way }
+        val kept = all().filterNot { it.model == run.model && it.way == run.way && it.baseC == run.baseC }
         file.parentFile?.mkdirs()
         val part = File(file.path + ".part")
         part.writeText(json.encodeToString(format, kept + run))
@@ -133,36 +137,92 @@ class HeatTrial(
     private val now: () -> Long,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
-    class Cooled(val sample: PhoneSample, val idleWatts: Double?, val reached: Boolean)
-
     /**
-     * 接著電源的話先等人拔掉（最多 [PLUG_WAIT_MS]）。再等電池降到 [targetC] 以下，最多等 [COOL_MAX_MS]。順便量沒在翻譯時的耗電（最後 [IDLE_SAMPLES] 次的平均）。
+     * 開始之前把電池帶到 [readyC] 附近（比 [readyC] 低不超過 [BAND_C]）：太熱就等降溫，太冷就用 [warmer] 加溫。
+     * 每一次都從同一個溫度開始，升幾度才能互相比。到不了就丟 [CannotReach]，不會將就著開始。
+     * 接著電源的話先等人拔掉（最多 [PLUG_WAIT_MS]）。回傳沒在翻譯時的耗電（讀不到是 null）。
      */
-    suspend fun cool(targetC: Float, onWait: (PhoneSample, waitedMs: Long) -> Unit): Cooled {
+    suspend fun ready(readyC: Float, warmer: (Boolean) -> Unit, onWait: (PhoneSample, Waiting) -> Unit): Double? {
         val asked = now()
         while (true) {
             val s = read()
             if (!s.plugged) break
             check(now() - asked < PLUG_WAIT_MS) { PLUGGED }
-            onWait(s, 0)
+            onWait(s, Waiting.PLUGGED)
             sleep(SAMPLE_MS)
         }
-        val t0 = now()
-        val watts = ArrayDeque<Double>()
-        while (true) {
-            val s = read()
+        fun battery(s: PhoneSample): Float {
             check(!s.plugged) { PLUGGED }
-            s.watts?.let(watts::addLast)
-            while (watts.size > IDLE_SAMPLES) watts.removeFirst()
-            val waited = now() - t0
-            val cool = s.batteryC == null || s.batteryC <= targetC
-            // 剛停下來時還在收尾：至少量幾次，閒置的耗電才準
-            if (waited >= IDLE_MS && (cool || waited >= COOL_MAX_MS)) {
-                return Cooled(s, watts.takeIf { it.isNotEmpty() }?.average(), cool)
-            }
-            onWait(s, waited)
-            sleep(IDLE_MS / IDLE_SAMPLES)
+            return s.batteryC ?: throw CannotReach("讀不到電池溫度，沒辦法從同一個溫度開始")
         }
+        while (true) {
+            // 太熱：等到降下來。一直沒有再變低就是降不下去了
+            var lowest = Float.MAX_VALUE
+            var lowestAt = now()
+            val since = now()
+            while (true) {
+                val s = read()
+                val t = battery(s)
+                if (t <= readyC) break
+                if (t < lowest) {
+                    lowest = t
+                    lowestAt = now()
+                }
+                if (now() - lowestAt >= STUCK_MS || now() - since >= COOL_MAX_MS) {
+                    throw CannotReach("手機停在 ${"%.1f".format(lowest)}°C 降不下去，到不了基準溫度。請把基準溫度調高到 ${kotlin.math.ceil(lowest + MARGIN_C).toInt()}°C 以上，或換個涼一點的地方")
+                }
+                onWait(s, Waiting.COOLING)
+                sleep(POLL_MS)
+            }
+            // 太冷：先加溫（和要測的跑法無關，每一種都一樣）
+            if (battery(read()) < readyC - BAND_C) {
+                val t0 = now()
+                warmer(true)
+                try {
+                    while (true) {
+                        val s = read()
+                        if (battery(s) >= readyC - BAND_C / 2) break
+                        if (now() - t0 >= WARM_MAX_MS) throw CannotReach("加溫了 ${WARM_MAX_MS / 60_000} 分鐘還到不了基準溫度，請把基準溫度調低")
+                        onWait(s, Waiting.WARMING)
+                        sleep(SAMPLE_MS)
+                    }
+                } finally {
+                    warmer(false)
+                }
+            }
+            // 停一下，量沒在翻譯時的耗電；這段時間溫度又跑掉的話重來
+            val watts = ArrayList<Double>()
+            repeat(IDLE_SAMPLES) {
+                val s = read()
+                battery(s)
+                s.watts?.let(watts::add)
+                onWait(s, Waiting.IDLE)
+                sleep(SAMPLE_MS)
+            }
+            if (battery(read()) in readyC - BAND_C..readyC) return watts.takeIf { it.isNotEmpty() }?.average()
+        }
+    }
+
+    /** [ready] 正在等什麼。 */
+    enum class Waiting { PLUGGED, COOLING, WARMING, IDLE }
+
+    /** 到不了基準溫度：其他跑法也一樣，整個測試停下來。 */
+    class CannotReach(message: String) : Exception(message)
+
+    /**
+     * 模型載好之後，用要測的跑法一直翻（不計分）到電池剛好升到 [baseC]，馬上接著量。
+     * 每一次開始時手機都是「正在升溫、剛到基準」的狀態。@return 開始時幾度
+     */
+    suspend fun warmTo(baseC: Float, work: suspend (Int, stop: () -> Boolean) -> Unit): Float {
+        val t0 = now()
+        val there = { (read().batteryC ?: Float.MAX_VALUE) >= baseC || now() - t0 >= WARM_MAX_MS }
+        var n = 0
+        while (!there()) work(n++, there)
+        val s = read()
+        check(!s.plugged) { PLUGGED }
+        val t = s.batteryC ?: throw CannotReach("讀不到電池溫度，沒辦法從同一個溫度開始")
+        check(t >= baseC) { "翻了 ${WARM_MAX_MS / 60_000} 分鐘還升不到基準溫度（停在 ${"%.1f".format(t)}°C），請把基準溫度調低" }
+        return t
     }
 
     class Measured(val samples: List<PhoneSample>, val rounds: List<Round>, val tooHot: Boolean)
@@ -216,18 +276,33 @@ class HeatTrial(
 
     companion object {
         const val RUN_MS = 3 * 60_000L
-        const val COOL_MAX_MS = 10 * 60_000L
+
+        /** 可以選的基準溫度。太低的話室溫高時降不下去，太高的話很快就到 [STOP_C]。 */
+        val BASES = listOf(33, 34, 35, 36, 37, 38)
+        const val BASE_C = 35
+
+        /** 載入模型本身就會升溫：先降到比基準低這麼多，載好再翻到基準。升過頭的話下一次多留一倍。 */
+        const val MARGIN_C = 1f
+
+        /** 開始時最多比基準高這麼多，超過就重來。 */
+        const val OVER_C = 0.4f
+        private const val BAND_C = 1f
+
+        /** 這麼久都沒有再變低，就是降不下去了。 */
+        const val STUCK_MS = 6 * 60_000L
+        const val COOL_MAX_MS = 30 * 60_000L
+        const val WARM_MAX_MS = 10 * 60_000L
         const val SETTLE_MS = 45_000L
         const val PLUG_WAIT_MS = 10 * 60_000L
 
-        /** 一種跑法大約幾分鐘：不用等降溫的時候，和等到最久的時候。 */
-        const val MINUTES_MIN = 5
-        const val MINUTES_MAX = 15
+        /** 一種跑法大約幾分鐘：降溫很快的時候，和很慢的時候。 */
+        const val MINUTES_MIN = 6
+        const val MINUTES_MAX = 20
         const val SAMPLE_MS = 1_000L
 
         /** 測試時的安全上限。 */
         const val STOP_C = 43f
-        private const val IDLE_MS = 10_000L
+        private const val POLL_MS = 2_000L
         private const val IDLE_SAMPLES = 10
         const val PLUGGED = "接著電源時量不準（充電本身會發熱）。請拔掉充電線再測"
 
@@ -242,7 +317,7 @@ class HeatTrial(
 
         fun powerModeIn(log: String): String? = MODE.findAll(log).lastOrNull()?.groupValues?.get(1)
 
-        fun summarize(model: String, way: HeatWay, at: String, m: Measured, settledC: Float?, idleWatts: Double?): HeatRun {
+        fun summarize(model: String, way: HeatWay, at: String, baseC: Int, m: Measured, settledC: Float?, idleWatts: Double?): HeatRun {
             val ms = m.rounds.last().endMs
             val sentences = m.rounds.sumOf { it.sentences }
             // 照時間切成兩半；只有一組時兩邊一樣
@@ -259,6 +334,7 @@ class HeatTrial(
                 watts = watts.takeIf { it.isNotEmpty() }?.average(),
                 idleWatts = idleWatts,
                 firstHalf = first, secondHalf = second,
+                baseC = baseC,
                 note = if (m.tooHot) "太熱，提早停下來" else "",
             )
         }
