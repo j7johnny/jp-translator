@@ -18,16 +18,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.R
-import tw.jptranslator.ui.MainActivity
+import tw.jptranslator.core.Flavors
+import tw.jptranslator.ui.HomeActivity
 
 /** 「打開 App 並直接開始」的 Intent：方塊和桌面捷徑共用。 */
 private fun startIntent(context: Context, extra: String, value: String): Intent =
-    Intent(context, MainActivity::class.java)
+    Intent(context, HomeActivity::class.java)
         .setAction(Intent.ACTION_VIEW)
         // App 已經開著時送到原本的畫面（onNewIntent），不要另外再開一個，也不要清掉原本的內容
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         .putExtra(extra, value)
-        .putExtra(MainActivity.EXTRA_TOKEN, App.graph.settings.launchToken)
+        .putExtra(HomeActivity.EXTRA_TOKEN, App.graph.settings.launchToken)
 
 /**
  * 快速設定面板（從螢幕上方往下拉）裡的方塊：不用先打開 App、切分頁，
@@ -40,7 +41,7 @@ private fun startIntent(context: Context, extra: String, value: String): Intent 
  * 而是服務開始或停止時由 [QuickTiles.watch] 通知系統更新。
  */
 abstract class StartTileService : TileService() {
-    /** 要打開並直接開始的分頁（[MainActivity.EXTRA_START] 的值）。 */
+    /** 要打開並直接開始的分頁（[HomeActivity.EXTRA_START] 的值）。 */
     protected abstract val tabKey: String
     protected abstract val running: StateFlow<Boolean>
     protected abstract fun stopFeature()
@@ -67,7 +68,12 @@ abstract class StartTileService : TileService() {
     }
 
     private fun open() {
-        val intent = startIntent(this, MainActivity.EXTRA_START, tabKey)
+        // 安全模式（上次一打開就閃退）沒有任何元件：只把 App 打開，讓它顯示原因
+        val intent = if (App.ready) {
+            startIntent(this, HomeActivity.EXTRA_START, tabKey)
+        } else {
+            Intent(this, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= 34) {
                 startActivityAndCollapse(
@@ -127,12 +133,15 @@ object QuickTiles {
 /**
  * 桌面長按 App 圖示出現的捷徑。用「動態捷徑」而不是寫在 XML 裡的靜態捷徑：
  * 靜態捷徑一定會把 App 原本的畫面整個清掉重開（對話紀錄、拍好的照片都會不見）。
+ * 捷徑掛在現在的桌面入口上：換了口味，系統會停用掛在舊入口的捷徑，所以換完要重新 [publish]。
  */
 object AppShortcuts {
     fun publish(context: Context) {
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
+        val entry = (Flavors.current(context) ?: return).component(context)
         fun shortcut(id: String, label: Int, icon: Int, extra: String, value: String, rank: Int) =
             ShortcutInfo.Builder(context, id)
+                .setActivity(entry)
                 .setShortLabel(context.getString(label))
                 .setIcon(Icon.createWithResource(context, icon))
                 .setIntent(startIntent(context, extra, value))
@@ -140,10 +149,10 @@ object AppShortcuts {
                 .build()
         runCatching {
             manager.dynamicShortcuts = listOf(
-                shortcut("start_screen", R.string.shortcut_screen, R.drawable.ic_shortcut_screen, MainActivity.EXTRA_START, "screen", 0),
-                shortcut("start_subtitles", R.string.shortcut_subtitles, R.drawable.ic_shortcut_subtitles, MainActivity.EXTRA_START, "subtitles", 1),
-                shortcut("tab_camera", R.string.shortcut_camera, R.drawable.ic_shortcut_camera, MainActivity.EXTRA_TAB, "camera", 2),
-                shortcut("tab_conversation", R.string.shortcut_conversation, R.drawable.ic_shortcut_conversation, MainActivity.EXTRA_TAB, "conversation", 3),
+                shortcut("start_screen", R.string.shortcut_screen, R.drawable.ic_shortcut_screen, HomeActivity.EXTRA_START, "screen", 0),
+                shortcut("start_subtitles", R.string.shortcut_subtitles, R.drawable.ic_shortcut_subtitles, HomeActivity.EXTRA_START, "subtitles", 1),
+                shortcut("tab_camera", R.string.shortcut_camera, R.drawable.ic_shortcut_camera, HomeActivity.EXTRA_TAB, "camera", 2),
+                shortcut("tab_conversation", R.string.shortcut_conversation, R.drawable.ic_shortcut_conversation, HomeActivity.EXTRA_TAB, "conversation", 3),
             )
         }
     }
@@ -156,7 +165,7 @@ class ScreenTileService : StartTileService() {
     override fun stopFeature() = ScreenTranslateService.stop(this)
 }
 
-/** 快速設定方塊：影音字幕。 */
+/** 快速設定方塊：即時字幕。 */
 class SubtitleTileService : StartTileService() {
     override val tabKey = "subtitles"
     override val running get() = SubtitleBus.running

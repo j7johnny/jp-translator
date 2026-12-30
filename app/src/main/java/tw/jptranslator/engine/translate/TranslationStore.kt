@@ -6,15 +6,16 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
- * 實驗：相機、螢幕翻過的句子存在手機裡，關掉 App 之後再看到同樣的字（遊戲選單、常去的店）直接用，不用再翻。
+ * 「記住翻過的句子」選「跨次保留」時，相機、螢幕、即時字幕翻過的句子存在手機裡，關掉 App 之後再看到同樣的字
+ * （遊戲選單、常去的店、反覆出現的狀聲詞）直接用，不用再翻。用它的是 [TranslationMemory]。
  *
- * 裡面是畫面上出現過的文字，可能有私人內容：預設關閉；只存在 App 自己的資料夾（不備份、不上傳），
- * 關掉這個功能就全部刪掉。
+ * 裡面是畫面上出現過、聽到過的文字，可能有私人內容：只存在 App 自己的資料夾（不備份、不上傳），
+ * 改成另外兩種設定就全部刪掉。App 更新後也全部清掉（[version] 變了）：翻譯的做法可能改了。
  *
  * 檔案一行一句（JSON 陣列：鍵、譯文、引擎），翻好一句就在最後面加一行；太多時丟掉最久沒用到的，重寫一次。
  * 鍵由呼叫端組，要包含會影響譯文的所有東西（模型、方向、名詞表、版本）。
  */
-class TranslationStore(private val file: File, private val maxEntries: Int = 5000) {
+class TranslationStore(private val file: File, val maxEntries: Int = 5000, private val version: Int = 0) {
     data class Entry(val text: String, val engine: String)
 
     /** 最近用過的排在最後；null 是還沒讀檔。 */
@@ -30,6 +31,13 @@ class TranslationStore(private val file: File, private val maxEntries: Int = 500
 
     @Synchronized
     fun size(): Int = load().size
+
+    /** 檔案現在佔多少位元組。 */
+    @Synchronized
+    fun bytes(): Long {
+        load()
+        return if (file.isFile) file.length() else 0
+    }
 
     @Synchronized
     fun get(key: String): Entry? = load()[key]?.also { hits++ }
@@ -50,14 +58,28 @@ class TranslationStore(private val file: File, private val maxEntries: Int = 500
         }
     }
 
+    /** 全部刪掉；回傳刪了幾句。 */
     @Synchronized
-    fun clear() {
+    fun clear(): Int {
+        val n = runCatching { load().size }.getOrDefault(0)
         file.delete()
         map = LinkedHashMap(16, 0.75f, true)
         lines = 0
+        return n
     }
 
+    private fun versionFile() = File(file.path + ".version")
+
     private fun load(): LinkedHashMap<String, Entry> = map ?: LinkedHashMap<String, Entry>(256, 0.75f, true).also { m ->
+        // 別的版本存的不算數
+        val stamp = versionFile()
+        if (runCatching { stamp.readText().trim() }.getOrNull() != version.toString()) {
+            file.delete()
+            runCatching {
+                file.parentFile?.mkdirs()
+                stamp.writeText(version.toString())
+            }
+        }
         if (file.isFile) {
             file.forEachLine { l ->
                 lines++

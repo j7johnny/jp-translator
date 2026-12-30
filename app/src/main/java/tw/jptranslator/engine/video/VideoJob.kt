@@ -39,6 +39,25 @@ enum class VideoJobPhase(val label: String) {
     val running: Boolean get() = this == RECOGNIZING || this == TRANSLATING || this == SAVING
 }
 
+/**
+ * 這個工作的來源是什麼。流程都是同一條（排隊、翻譯、放慢降溫、多份譯文對照），差在一開始的內容怎麼來、最後存成什麼：
+ * 影片和錄音要先辨識語音；字幕檔和文件直接把檔案裡的字讀進來。
+ */
+@Serializable
+enum class JobKind(
+    /** 不用語音辨識：內容是從檔案讀進來的 */
+    val imported: Boolean,
+) {
+    /** 影片 → 字幕檔 */
+    VIDEO(false),
+    /** 現成的字幕檔（.srt…）→ 翻好的字幕檔 */
+    SUBTITLE(true),
+    /** 錄音 → 逐字稿（文字檔） */
+    RECORDING(false),
+    /** 文件（txt、epub、Word、PDF）→ 翻好的文件 */
+    DOCUMENT(true),
+}
+
 /** 每個工作各自的選項。 */
 @Serializable
 data class VideoJobOptions(
@@ -54,6 +73,10 @@ data class VideoJobOptions(
     val llmModelId: String? = null,
     /** 指定了 [llmModelId] 時在哪裡算；null = 照建議 */
     val llmDevice: LlmDevice? = null,
+    /** 這個工作指定用雲端服務翻（[llmModelId] 是 null），不看設定的翻譯模式 */
+    val llmCloud: Boolean = false,
+    /** 文件：存成哪一種格式（DocFormat 的名稱）；null = 這種來源預設的（多半和原檔一樣） */
+    val docTarget: String? = null,
 ) {
     /** 要翻的語言和翻成的語言：中文影片翻成日文，其他（日文、自動判斷）翻成中文。 */
     val from: Lang get() = sourceLang ?: Lang.JA
@@ -74,6 +97,11 @@ data class TranslationVersion(
     val elapsedMs: Long = 0,
     val restMs: Long = 0,
     val maxBatteryC: Float? = null,
+    /** 花在翻譯本身的時間（不含辨識、降溫休息）和這段時間翻了幾句；舊的存檔沒有記是 0 */
+    val translateMs: Long = 0,
+    val timedLines: Int = 0,
+    /** 這一份是自己一句一句挑的：原本是以哪一份為底（見 [VideoJob.mixBase]） */
+    val mixBase: String? = null,
 )
 
 /** 即時預覽的一行。 */
@@ -160,6 +188,32 @@ data class VideoJob(
     val edition: Int = 0,
     val createdAt: Long = 0,
     val finishedAt: Long? = null,
+    // ── 2.0 加的；都有預設值，舊的存檔讀得回來 ──
+    /** 影片的聲音讀得出來了（步驟的第一格「取出聲音」） */
+    val audioReady: Boolean = false,
+    /** 現在的溫度等級和電池溫度（溫度量表用）；還沒量到是 null。只有處理中的才有意義 */
+    val heatLevel: HeatLevel? = null,
+    val batteryC: Float? = null,
+    /** 現在的電量（百分比）、是不是在充電（電量量表用）；還沒讀到是 null。只有處理中的才有意義 */
+    val batteryPercent: Int? = null,
+    val charging: Boolean? = null,
+    /** 停在「已暫停」的原因 */
+    val pauseReason: PauseReason? = null,
+    /** 語音辨識在哪裡算（CPU／NPU／GPU／雲端）；還沒開始辨識是 null */
+    val asrDevice: String? = null,
+    /** 放慢和暫停的次數、辨識和翻譯的速度 */
+    val stats: VideoStats = VideoStats(),
+    /** 失敗的時候做到哪裡；沒失敗是 null */
+    val failure: VideoFailure? = null,
+    /** 這個工作自己的紀錄（開始、每個步驟、放慢、暫停、失敗），一行一件事，不含原文和譯文 */
+    val log: List<String> = emptyList(),
+    /**
+     * 現在這份譯文是自己一句一句挑的（從別份拿、或另外請別的模型翻）：原本是以哪一份為底，例如「GalTransl v4 4B・NPU」。
+     * 不是的話是 null。這時 [translatorName] 固定是 [MIX_NAME]。
+     */
+    val mixBase: String? = null,
+    /** 來源是什麼（見 [JobKind]）；舊的存檔都是影片 */
+    val kind: JobKind = JobKind.VIDEO,
 ) {
     /** 目前這個階段的進度 0～1。 */
     val progress: Float
@@ -170,9 +224,13 @@ data class VideoJob(
             else -> 0f
         }
 
-    /** 整個工作的大略進度 0～1（辨識、翻譯各算一半）。 */
+    /** 整個工作的大略進度 0～1（辨識、翻譯各算一半；從檔案讀進來的只有翻譯）。 */
     val overallProgress: Float
-        get() = if (phase == VideoJobPhase.DONE) 1f else (recognitionProgress + translationProgress) / 2f
+        get() = when {
+            phase == VideoJobPhase.DONE -> 1f
+            kind.imported -> translationProgress
+            else -> (recognitionProgress + translationProgress) / 2f
+        }
 
     /** 可以按「繼續」：失敗、取消的工作，或完成但有幾句翻譯失敗（會只重翻那幾句）。 */
     val canResume: Boolean
@@ -182,6 +240,14 @@ data class VideoJob(
     /** 可以換一個翻譯模型：停著的、已經有辨識好的內容。 */
     val canRetranslate: Boolean
         get() = !phase.active && recognizedCount > 0
+
+    companion object {
+        /** 每個工作自己的紀錄最多留幾行。 */
+        const val MAX_LOG = 80
+
+        /** 自己一句一句挑的那一份叫什麼。 */
+        const val MIX_NAME = "自己挑的"
+    }
 }
 
 /** 辨識階段的中斷點。 */
@@ -193,6 +259,8 @@ data class RecognitionState(
     val complete: Boolean = false,
     /** 上次讀到這個時間就沒有資料了（離結尾還很遠）；-1 = 沒發生過。同一個地方連續兩次就當作影片只到這裡 */
     val truncatedAtMs: Long = -1,
+    /** 內容是從字幕檔、文件讀進來的：一段就是一句，不拆句、不調時間（見 [CueBuilder.build]） */
+    val verbatim: Boolean = false,
 )
 
 /** 辨識階段目前的存檔內容。 */
@@ -201,7 +269,11 @@ data class RecognitionCheckpoint(
     val resumeMs: Long,
     val complete: Boolean,
     val truncatedAtMs: Long = -1,
-)
+    val verbatim: Boolean = false,
+) {
+    /** 到目前為止的字幕。 */
+    fun cues(): List<SubtitleCue> = CueBuilder.build(segments, verbatim)
+}
 
 /** 一句已處理的翻譯（存檔用）。 */
 @Serializable
@@ -212,6 +284,8 @@ data class TranslatedLine(
     val source: String,
     val translation: String,
     val ok: Boolean = true,
+    /** 自己挑的那一份才記：這一句是從哪一份拿的、或另外請誰翻的，例如「Sakura 14B・NPU」 */
+    val by: String? = null,
 )
 
 /**
@@ -309,6 +383,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
                     error = INTERRUPTED_MESSAGE,
                     etaMs = null,
                     heat = null,
+                    failure = job.failureNow(),
                     finishedAt = job.finishedAt ?: now(),
                 )
             } else {
@@ -342,14 +417,26 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
     }
 
     fun loadRecognition(id: String): RecognitionCheckpoint {
+        val state = recognitionState(id)
         val segments = readLines(segmentsFile(id)) { json.decodeFromString<RecognizedSegment>(it) }
-            .sortedBy { it.startMs }
-        val state = runCatching {
-            json.decodeFromString<RecognitionState>(recognitionFile(id).readText())
-        }.getOrDefault(RecognitionState())
+            // 讀進來的照檔案裡的順序，不重排（文件沒有時間；穩定排序對字幕檔也沒有影響，但不排最單純）
+            .let { if (state.verbatim) it else it.sortedBy { s -> s.startMs } }
         // 段落是先寫的：中斷點至少要在最後一段的結尾，否則繼續時同一段會被辨識兩次
         val resumeMs = maxOf(state.resumeMs, segments.maxOfOrNull { it.endMs } ?: 0L)
-        return RecognitionCheckpoint(segments, resumeMs, state.complete, state.truncatedAtMs)
+        return RecognitionCheckpoint(segments, resumeMs, state.complete, state.truncatedAtMs, state.verbatim)
+    }
+
+    private fun recognitionState(id: String): RecognitionState = runCatching {
+        json.decodeFromString<RecognitionState>(recognitionFile(id).readText())
+    }.getOrDefault(RecognitionState())
+
+    /**
+     * 字幕檔、文件：把讀進來的內容一次存好，當成「已經辨識完」。之後換模型重翻、繼續，都不用再讀原檔。
+     */
+    fun importSegments(id: String, segments: List<RecognizedSegment>) {
+        dir(id).mkdirs()
+        writeAtomically(segmentsFile(id), segments.joinToString("") { "\n" + json.encodeToString(it) })
+        saveRecognitionState(id, RecognitionState(complete = true, verbatim = true))
     }
 
     fun appendTranslation(id: String, line: TranslatedLine) =
@@ -367,22 +454,23 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
      * [all]：全部重翻，現在的譯文留成一個 [TranslationVersion]；false 是翻好的留著，只用新的模型翻剩下的。
      */
     @Synchronized
-    fun retranslate(id: String, llmModelId: String?, llmDevice: LlmDevice?, all: Boolean): VideoJob? {
+    fun retranslate(id: String, llmModelId: String?, llmDevice: LlmDevice?, all: Boolean, cloud: Boolean = false): VideoJob? {
         val job = get(id)?.takeIf { it.canRetranslate } ?: return null
         val versions = if (all) archive(job) else job.versions
         return update(id, save = true) {
             val base = if (!all) it else it.copy(
                 translationProgress = 0f, translatedCues = 0, failedCues = 0,
-                elapsedMs = 0, restMs = 0, maxBatteryC = null,
-                translatorName = null,
+                elapsedMs = 0, restMs = 0, maxBatteryC = null, stats = it.stats.retranslated(),
+                translatorName = null, mixBase = null,
                 preview = it.preview.map { p -> p.copy(translation = "") },
                 versions = versions,
                 edition = it.edition + 1,
             )
             base.copy(
-                options = it.options.copy(llmModelId = llmModelId, llmDevice = llmDevice),
+                options = it.options.copy(llmModelId = llmModelId, llmDevice = llmDevice, llmCloud = cloud && llmModelId == null),
                 phase = VideoJobPhase.QUEUED, translatingTogether = null,
                 error = null, note = null, etaMs = null, heat = null, finishedAt = null,
+                failure = null, pauseReason = null,
             )
         }
     }
@@ -396,7 +484,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         val job = get(id)?.takeIf { it.canRetranslate } ?: return null
         val wanted = job.versions.firstOrNull { it.id == versionId } ?: return null
         if (!translationsFile(id, versionId).exists()) return null
-        val versions = archive(job, keep = versionId).filterNot { it.id == versionId }
+        val versions = archive(job, keep = setOf(versionId)).filterNot { it.id == versionId }
         translationsFile(id).delete()
         if (!translationsFile(id, versionId).renameTo(translationsFile(id))) return null
         val cues = transcript(id).read()
@@ -405,42 +493,120 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         if (complete) saveCues(id, cues)
         return update(id, save = true) {
             it.copy(
-                options = it.options.copy(llmModelId = wanted.llmModelId, llmDevice = wanted.llmDevice),
+                options = it.options.copy(llmModelId = wanted.llmModelId, llmDevice = wanted.llmDevice, llmCloud = false),
                 phase = if (complete) VideoJobPhase.DONE else VideoJobPhase.PAUSED,
                 translationProgress = if (cues.isEmpty()) 0f else done.toFloat() / cues.size,
                 totalCues = cues.size, translatedCues = done, failedCues = cues.count { c -> c.failed },
                 elapsedMs = wanted.elapsedMs, restMs = wanted.restMs, maxBatteryC = wanted.maxBatteryC,
-                translatorName = wanted.name, translatingTogether = null,
-                error = null, note = null, etaMs = null, heat = null,
+                // 那一份當時放慢了幾次沒有留下來
+                stats = it.stats.retranslated().copy(lines = wanted.timedLines, translateMs = wanted.translateMs),
+                translatorName = wanted.name, mixBase = wanted.mixBase, translatingTogether = null,
+                error = null, note = null, etaMs = null, heat = null, failure = null, pauseReason = null,
                 versions = versions,
                 edition = it.edition + 1,
             )
         }
     }
 
-    /** 把現在的譯文改名留下來（一句都還沒翻的不留），回傳新的清單；太多份時丟掉最舊的（[keep] 除外）。 */
-    private fun archive(job: VideoJob, keep: Int? = null): List<TranslationVersion> {
+    /**
+     * 把現在的譯文改名留下來（一句都還沒翻的不留），回傳新的清單；太多份時丟掉最舊的（[keep] 除外）。
+     * [copy]：現在的也留著（開始自己挑的時候用）。
+     */
+    private fun archive(job: VideoJob, keep: Set<Int> = emptySet(), copy: Boolean = false): List<TranslationVersion> {
         val lines = loadTranslations(job.id)
         val current = translationsFile(job.id)
         if (lines.isEmpty()) {
-            current.delete()
+            if (!copy) current.delete()
             return job.versions
         }
         val next = (job.versions.maxOfOrNull { it.id } ?: 0) + 1
         val file = translationsFile(job.id, next)
         file.delete()
-        if (!current.renameTo(file)) throw java.io.IOException("無法保留現在的譯文")
+        if (copy) current.copyTo(file, overwrite = true) else if (!current.renameTo(file)) throw java.io.IOException("無法保留現在的譯文")
         val all = job.versions + TranslationVersion(
             next, job.translatorName ?: "先前的譯文", job.options.llmModelId, job.options.llmDevice,
             lines.size, lines.values.count { !it.ok }, job.elapsedMs, job.restMs, job.maxBatteryC,
+            translateMs = job.stats.translateMs, timedLines = job.stats.lines, mixBase = job.mixBase,
         )
-        val drop = all.filter { it.id != keep }.dropLast(MAX_VERSIONS)
+        val drop = all.filter { it.id !in keep }.dropLast(MAX_VERSIONS)
         drop.forEach { translationsFile(job.id, it.id).delete() }
         return all - drop.toSet()
     }
 
+    // ── 自己挑：一句一句從別份拿，或另外請別的模型翻 ──────────────
+
+    /**
+     * 開始自己挑：現在這一份原封不動另外留一份（之後可以對照、換回去），接下來改的是「自己挑的」這一份。
+     * 已經在挑的不用再留。回傳要寫回工作的清單和「以哪一份為底」。
+     */
+    private fun startMix(job: VideoJob, keep: Set<Int>): Pair<List<TranslationVersion>, String> =
+        if (job.mixBase != null) job.versions to job.mixBase
+        else archive(job, keep, copy = true) to (job.translatorName ?: "還沒翻的")
+
+    /**
+     * 這幾句改用別份的譯文。[picks]：字幕序號 → 要用哪一份（[TranslationVersion.id]）。那一份沒有翻好的句子不動。
+     * 沒有真的停下來的工作不能挑（回傳 null）。完成的工作，字幕檔由呼叫的人重新匯出。
+     * @return 更新後的工作和實際換了幾句
+     */
+    @Synchronized
+    fun pick(id: String, picks: Map<Int, Int>): Pair<VideoJob, Int>? {
+        val job = get(id)?.takeIf { it.canRetranslate } ?: return null
+        val cues = transcript(id).read().associateBy { it.index }
+        val wanted = picks.values.toSet()
+        val sources = job.versions.filter { it.id in wanted }.associate { it.id to (it.name to loadTranslations(id, it.id)) }
+        val lines = picks.mapNotNull { (index, versionId) ->
+            val (name, all) = sources[versionId] ?: return@mapNotNull null
+            val cue = cues[index] ?: return@mapNotNull null
+            all[index]?.takeIf { it.ok && it.translation.isNotBlank() && it.source == cue.source }?.copy(by = name)
+        }
+        if (lines.isEmpty()) return job to 0
+        val (versions, base) = startMix(job, keep = wanted)
+        lines.forEach { appendTranslation(id, it) }
+        val now = transcript(id).read()
+        val done = now.count { it.translation.isNotBlank() || it.failed }
+        if (job.phase == VideoJobPhase.DONE) saveCues(id, now)
+        val updated = update(id, save = true) {
+            it.copy(
+                translatorName = VideoJob.MIX_NAME, mixBase = base, versions = versions,
+                totalCues = now.size, translatedCues = done, failedCues = now.count { c -> c.failed },
+                translationProgress = if (now.isEmpty()) 0f else done.toFloat() / now.size,
+                edition = it.edition + 1,
+            )
+        } ?: return null
+        return updated to lines.size
+    }
+
+    /**
+     * 這幾句（字幕序號）另外請別的模型重翻，其他句子不動；工作排進佇列。沒有真的停下來的工作不能做（回傳 null）。
+     * [cloud]：用雲端服務翻（這時 [llmModelId] 是 null）。
+     */
+    @Synchronized
+    fun redo(id: String, indices: Set<Int>, llmModelId: String?, llmDevice: LlmDevice?, cloud: Boolean = false): VideoJob? {
+        val job = get(id)?.takeIf { it.canRetranslate } ?: return null
+        val known = transcript(id).read().map { it.index }.toSet()
+        val which = indices.filter { it in known }
+        if (which.isEmpty()) return null
+        val (versions, base) = startMix(job, keep = emptySet())
+        // 原文對不上的紀錄 = 這一句還沒翻（見 TranslateLane）
+        which.forEach { appendTranslation(id, TranslatedLine(it, "", "", ok = false)) }
+        val now = transcript(id).read()
+        val done = now.count { it.translation.isNotBlank() || it.failed }
+        return update(id, save = true) {
+            it.copy(
+                options = it.options.copy(llmModelId = llmModelId, llmDevice = llmDevice, llmCloud = cloud && llmModelId == null),
+                translatorName = VideoJob.MIX_NAME, mixBase = base, versions = versions,
+                totalCues = now.size, translatedCues = done, failedCues = now.count { c -> c.failed },
+                translationProgress = if (now.isEmpty()) 0f else done.toFloat() / now.size,
+                phase = VideoJobPhase.QUEUED, translatingTogether = null,
+                error = null, note = null, etaMs = null, heat = null, finishedAt = null,
+                failure = null, pauseReason = null,
+                edition = it.edition + 1,
+            )
+        }
+    }
+
     /** 邊處理邊看全部內容用的（見 [VideoTranscript]）。 */
-    fun transcript(id: String) = VideoTranscript(dir(id))
+    fun transcript(id: String) = VideoTranscript(dir(id), verbatim = { recognitionState(id).verbatim })
 
     fun saveCues(id: String, cues: List<SubtitleCue>) {
         dir(id).mkdirs()
@@ -517,7 +683,7 @@ class VideoJobStore(private val root: File, private val now: () -> Long = System
         /** 換模型重翻時，最多留幾份以前的譯文。 */
         const val MAX_VERSIONS = 5
 
-        const val INTERRUPTED_MESSAGE = "上次還沒處理完 App 就被關閉了，可以按「繼續」從中斷的地方接著做"
+        const val INTERRUPTED_MESSAGE = "上次還沒處理完 App 就被關閉了。按「重試」會從中斷的地方接著做"
 
         private val ID = Regex("[A-Za-z0-9_-]{1,64}")
 

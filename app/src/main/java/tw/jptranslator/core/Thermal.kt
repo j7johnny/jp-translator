@@ -31,32 +31,40 @@ enum class Heat {
         }
 
         /**
-         * 電池溫度換成這三級，目標是不超過 43°C。系統的狀態來得很晚（實測電池到 42°C 以上都還可能是正常），所以也看電池。
-         * [previous] 是上次的：很熱的要降到 [CALM_C]、有點熱的要再低一度才算降下來，不會忽冷忽熱一直切換。
+         * 電池溫度換成這三級，界線照 [limits]（標準的目標是不超過 43°C）。系統的狀態來得很晚（實測電池到 42°C 以上都還可能是正常），所以也看電池。
+         * [previous] 是上次的：很熱的要降到 [HeatLimits.liveResume]、有點熱的要再低一度才算降下來，不會忽冷忽熱一直切換。
          */
-        fun ofBattery(celsius: Float, previous: Heat): Heat = when {
-            celsius >= HOT_C || (previous == HOT && celsius > CALM_C) -> HOT
-            celsius >= WARM_C || (previous != NORMAL && celsius > WARM_C - 1f) -> WARM
+        fun ofBattery(celsius: Float, previous: Heat, limits: HeatLimits = HeatLimits.STANDARD): Heat = when {
+            celsius >= limits.livePause || (previous == HOT && celsius > limits.liveResume) -> HOT
+            celsius >= limits.liveSlow || (previous != NORMAL && celsius > limits.liveSlow - 1f) -> WARM
             else -> NORMAL
         }
 
-        const val WARM_C = 40f
-        const val HOT_C = 42f
-        private const val CALM_C = 40.5f
+        /** 電池太燙、一定要停：到 [HeatLimits.MAX_C] 開始，低 1.5 度才解除（[previous] 是上次的）。 */
+        fun overMax(celsius: Float?, previous: Boolean): Boolean =
+            celsius != null && (celsius >= HeatLimits.MAX_C || (previous && celsius > HeatLimits.MAX_C - 1.5f))
     }
 }
 
 /**
  * 一直聽系統的溫度狀態和電池溫度（整個 App 一份）。即時螢幕翻譯、相機即時翻譯看 [heat] 決定要不要放慢、暫停。
  */
-class ThermalWatch(context: Context) {
+class ThermalWatch(context: Context, private val limits: () -> HeatLimits = { HeatLimits.STANDARD }) {
     private val power = context.getSystemService(PowerManager::class.java)
 
-    // 下面兩個都只在主執行緒上改
+    // 下面三個都只在主執行緒上改
     private var system = runCatching { Heat.of(power.currentThermalStatus) }.getOrDefault(Heat.NORMAL)
     private var battery = Heat.NORMAL
+    private var celsius: Float? = null
     private val _heat = MutableStateFlow(system)
     val heat: StateFlow<Heat> = _heat.asStateFlow()
+
+    /** 電池到了 [HeatLimits.MAX_C]：不管怎麼設定、有沒有按「繼續」都要停，降下來之後才能再開始。 */
+    private val _over = MutableStateFlow(false)
+    val over: StateFlow<Boolean> = _over.asStateFlow()
+
+    /** 上次用的界線：只有即時翻譯的界線改了才重新判斷。 */
+    private var used = limits()
 
     init {
         runCatching {
@@ -81,11 +89,25 @@ class ThermalWatch(context: Context) {
     private fun onBattery(intent: Intent?) {
         val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
         if (tenths <= 0) return
-        battery = Heat.ofBattery(tenths / 10f, battery)
+        celsius = tenths / 10f
+        battery = Heat.ofBattery(tenths / 10f, battery, limits())
+        publish()
+    }
+
+    /** 溫度的設定改了：照新的界線重新看一次，不用等電池溫度變。要在主執行緒上呼叫。 */
+    fun limitsChanged() {
+        val lines = limits()
+        // 改的是背景工作的溫度：正在等降溫的即時翻譯不能因此提早繼續
+        val same = lines.liveSlow == used.liveSlow && lines.livePause == used.livePause
+        used = lines
+        if (same) return
+        battery = Heat.ofBattery(celsius ?: return, Heat.NORMAL, lines)
         publish()
     }
 
     private fun publish() {
-        _heat.value = maxOf(system, battery)
+        _over.value = Heat.overMax(celsius, _over.value)
+        // 到了上限、還沒降下來：就算剛把界線調高也算很熱
+        _heat.value = if (_over.value) Heat.HOT else maxOf(system, battery)
     }
 }

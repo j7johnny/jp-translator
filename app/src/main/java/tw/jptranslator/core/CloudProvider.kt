@@ -21,7 +21,7 @@ data class CloudModelOption(
 )
 
 /**
- * 雲端備援可以選的服務。每家各自存一把 API Key，切換時不會弄丟。
+ * 雲端備援可以選的服務。每家各自存一把 API 金鑰，切換時不會弄丟。
  * 模型清單是推薦值；設定頁也能輸入其他模型名稱，或按「載入模型清單」向服務查詢。
  */
 enum class CloudProvider(
@@ -30,7 +30,7 @@ enum class CloudProvider(
     val description: String,
     val style: ApiStyle,
     val baseUrl: String,
-    /** 建立 API Key 的網頁 */
+    /** 建立 API 金鑰 的網頁 */
     val keyUrl: String,
     val models: List<CloudModelOption>,
     /** 支援 response_format = json_schema（照片翻譯的結構化輸出） */

@@ -16,7 +16,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.R
-import tw.jptranslator.ui.MainActivity
+import tw.jptranslator.service.OverlayPalette
+import tw.jptranslator.ui.HomeActivity
 
 /**
  * 下載大型模型時（最大約 4.6 GB）讓 App 保持在前景服務狀態，
@@ -52,12 +53,19 @@ class DownloadService : LifecycleService() {
                 }
                 val downloaded = active.values.sumOf { (it as InstallState.Downloading).downloaded }
                 val total = active.values.sumOf { (it as InstallState.Downloading).total }
-                val names = active.keys.mapNotNull { manager.spec(it)?.name }.joinToString("、")
+                // 簡易模式不出現模型名稱：只說是哪一種（翻譯模型、語音辨識模型…）
+                val specs = active.keys.mapNotNull { manager.spec(it) }
+                val names = if (App.graph.settings.current.proMode) {
+                    specs.joinToString("、") { it.shortName }
+                } else {
+                    specs.map { kindLabel(it.kind) }.distinct().joinToString("、")
+                }
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.notify(
                     NOTIFICATION_ID,
                     buildNotification(
-                        "下載中：$names",
+                        // 全部都在等網路時說清楚：不是卡住，會自己接著下載
+                        if (active.values.all { (it as InstallState.Downloading).waiting }) "連線中斷，會自動接著下載：$names" else "下載中：$names",
                         (downloaded / 1_000_000).toInt(),
                         (total / 1_000_000).toInt(),
                     ),
@@ -75,12 +83,13 @@ class DownloadService : LifecycleService() {
 
         private fun buildNotification(text: String, progress: Int, max: Int): Notification {
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
+            this, 0, Intent(this, HomeActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("下載翻譯模型")
+            .setColor(OverlayPalette.PRIMARY)
+            .setContentTitle("下載模型")
             .setContentText(text)
             .setOnlyAlertOnce(true)
             .setOngoing(true)

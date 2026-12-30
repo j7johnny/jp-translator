@@ -28,6 +28,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Heat
+import tw.jptranslator.core.HeatLimits
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.translate.Translation
@@ -246,6 +247,107 @@ class VideoFlowTest {
         // 重開 App 還在
         store.flush()
         assertEquals(back.versions, VideoJobStore(dir).get("j")!!.versions)
+    }
+
+    // ── 自己挑：從別份拿、另外請別的模型翻 ──
+
+    /** 舊模型翻完（第 3 句失敗）之後換新模型全部重翻完：現在是「新模型」，以前的一份是「舊模型」。 */
+    private fun twoVersions(): Pair<VideoJobStore, Int> {
+        val (_, store) = finished()
+        val old = store.retranslate("j", "new", null, all = true)!!.versions.single()
+        val lane = TranslateLane("j", store, store.loadTranslations("j"), Fake())
+        lane.show(CueBuilder.build(store.loadRecognition("j").segments))
+        runBlocking { lane.run(complete = true) }
+        store.saveCues("j", lane.cues)
+        store.update("j") {
+            it.copy(phase = VideoJobPhase.DONE, translatorName = "新模型・NPU", elapsedMs = 500, stats = tw.jptranslator.engine.video.VideoStats(lines = 3, translateMs = 3000))
+        }
+        return store to old.id
+    }
+
+    @Test
+    fun pickingALineKeepsTheOriginalAndMarksWhereItCameFrom() {
+        val (store, old) = twoVersions()
+        val first = CueBuilder.build(store.loadRecognition("j").segments).first()
+        val (job, count) = store.pick("j", mapOf(first.index to old))!!
+        assertEquals(1, count)
+        assertEquals(VideoJobPhase.DONE, job.phase)
+        assertEquals(VideoJob.MIX_NAME, job.translatorName)
+        assertEquals("新模型・NPU", job.mixBase)
+        // 原本那一份原封不動另外留著，時間也記下來
+        assertEquals(listOf("舊模型・CPU", "新模型・NPU"), job.versions.map { it.name })
+        val base = job.versions.last()
+        assertEquals(3000L, base.translateMs)
+        assertEquals(3, base.timedLines)
+        assertEquals("中" + first.source, store.loadTranslations("j", base.id).getValue(first.index).translation)
+        // 現在這一份：第一句換成舊的，其他不動
+        val mine = store.loadTranslations("j")
+        assertEquals("舊0", mine.getValue(first.index).translation)
+        assertEquals("舊模型・CPU", mine.getValue(first.index).by)
+        assertNull(mine.getValue(first.index + 1).by)
+        assertEquals("字幕檔的內容也換了", "舊0", store.loadCues("j")!!.first().translation)
+
+        // 再挑一句：不會再多留一份；挑回原本那一份的不算換過
+        val again = store.pick("j", mapOf(first.index to base.id, first.index + 1 to old))!!
+        assertEquals(2, again.second)
+        assertEquals(2, again.first.versions.size)
+        assertEquals(1, tw.jptranslator.ui.subtitles.changedLines(store.loadTranslations("j"), again.first.mixBase))
+    }
+
+    @Test
+    fun pickingALineTheOtherVersionFailedChangesNothing() {
+        val (store, old) = twoVersions()
+        val third = CueBuilder.build(store.loadRecognition("j").segments)[2]
+        val (job, count) = store.pick("j", mapOf(third.index to old))!!
+        assertEquals(0, count)
+        assertNull("沒有換到就不算開始自己挑", job.mixBase)
+        assertEquals(1, job.versions.size)
+        store.update("j") { it.copy(phase = VideoJobPhase.TRANSLATING) }
+        assertNull("處理中不能挑", store.pick("j", mapOf(1 to old)))
+    }
+
+    @Test
+    fun redoTranslatesOnlyTheChosenLinesAndRecordsWho() = runBlocking {
+        val (store, _) = twoVersions()
+        val cues = CueBuilder.build(store.loadRecognition("j").segments)
+        val job = store.redo("j", setOf(cues[1].index, 999), "third", LlmDevice.CPU)!!
+        assertEquals(VideoJobPhase.QUEUED, job.phase)
+        assertEquals("third", job.options.llmModelId)
+        assertEquals(VideoJob.MIX_NAME, job.translatorName)
+        assertEquals("新模型・NPU", job.mixBase)
+        assertEquals("只有那一句變成還沒翻", 2, job.translatedCues)
+        assertEquals(500L, job.elapsedMs)
+
+        val fake = Fake()
+        val lane = TranslateLane("j", store, store.loadTranslations("j"), fake, by = { "第三個・CPU" })
+        lane.show(cues)
+        lane.run(complete = true)
+        assertEquals("只翻了一句", listOf(cues[1].source), fake.singles)
+        assertTrue(fake.groups.isEmpty())
+        val mine = store.loadTranslations("j")
+        assertEquals("第三個・CPU", mine.getValue(cues[1].index).by)
+        assertNull(mine.getValue(cues[0].index).by)
+        // 換回原本那一份：自己挑的這一份留著，之後換回來還是「自己挑的」
+        store.update("j") { it.copy(phase = VideoJobPhase.DONE) }
+        val base = job.versions.last()
+        val back = store.useVersion("j", base.id)!!
+        assertEquals("新模型・NPU", back.translatorName)
+        assertNull(back.mixBase)
+        assertEquals(3000L, back.stats.translateMs)
+        val mix = back.versions.last()
+        assertEquals(listOf(VideoJob.MIX_NAME, "新模型・NPU"), listOf(mix.name, mix.mixBase))
+        assertEquals("新模型・NPU", store.useVersion("j", mix.id)!!.mixBase)
+    }
+
+    @Test
+    fun retranslatingEverythingEndsTheMix() {
+        val (store, old) = twoVersions()
+        store.pick("j", mapOf(1 to old))
+        val job = store.retranslate("j", null, null, all = true, cloud = true)!!
+        assertNull(job.mixBase)
+        assertNull(job.translatorName)
+        assertTrue(job.options.llmCloud)
+        assertEquals(VideoJob.MIX_NAME, job.versions.last().name)
     }
 
     @Test
@@ -592,8 +694,11 @@ class VideoFlowTest {
      * 停下來時照 30 度的室溫慢慢降；電池比晶片慢熱，所以熱度晚一點才傳到。
      */
     @Test
-    fun longJobStaysUnder43Degrees() = runBlocking {
-        for (chunk in listOf(3_000L, 27_000L)) {
+    fun longJobStaysUnderTheGoal() = runBlocking {
+        // 調到最高：45 度一定停，停之前手上那一段多衝的不超過 2 度
+        val highest = HeatLimits.Item.entries.fold(HeatLimits.STANDARD) { h, i -> h.with(i, 99f) }
+        val share = HashMap<Pair<HeatLimits, Long>, Long>()
+        for ((limits, goal) in listOf(HeatLimits.STANDARD to 43.0, HeatLimits.RELAXED to 45.0, highest to 47.0)) for (chunk in listOf(3_000L, 27_000L)) {
             var t = 0L
             var chip = 36.0
             var battery = 36.0
@@ -606,7 +711,7 @@ class VideoFlowTest {
                     hottest = maxOf(hottest, battery)
                 }
             }
-            val g = HeatGovernor({ HeatReading(battery.toFloat()) }, { t }, { pass(it, false) })
+            val g = HeatGovernor({ HeatReading(battery.toFloat()) }, { t }, { pass(it, false) }, limits = { limits })
             val lane = HeatGovernor.Lane()
             var worked = 0L
             while (t < 2 * 3_600_000L) {
@@ -614,10 +719,65 @@ class VideoFlowTest {
                 worked += chunk
                 g.pace(lane, chunk)
             }
-            assertTrue("一段 $chunk 毫秒：最高 $hottest 度", hottest < 43.0)
-            assertTrue("一段 $chunk 毫秒：只做了 ${worked * 100 / t}%", worked * 100 / t in 10..70)
-            println("一段 ${chunk / 1000} 秒：最高 ${"%.1f".format(hottest)} 度，${worked * 100 / t}% 的時間在工作")
+            assertTrue("一段 $chunk 毫秒：最高 $hottest 度", hottest < goal)
+            assertTrue("一段 $chunk 毫秒：只做了 ${worked * 100 / t}%", worked * 100 / t in 10..80)
+            share[limits to chunk] = worked * 100 / t
+            println("停在 ${limits.stop} 度、一段 ${chunk / 1000} 秒：最高 ${"%.1f".format(hottest)} 度，${worked * 100 / t}% 的時間在工作")
         }
+        for (chunk in listOf(3_000L, 27_000L)) {
+            assertTrue("$share", share.getValue(HeatLimits.RELAXED to chunk) > share.getValue(HeatLimits.STANDARD to chunk))
+        }
+    }
+
+    /** 等降溫的時候放寬了界線：馬上照新的判斷，不繼續停著。 */
+    @Test
+    fun changingTheLimitsWhileCoolingTakesEffect() = runBlocking {
+        var t = 0L
+        var limits = HeatLimits.STANDARD
+        val g = HeatGovernor({ HeatReading(42.5f) }, { t }, { t += it; if (t > 60_000) limits = HeatLimits.RELAXED }, limits = { limits })
+        val rested = g.pace(HeatGovernor.Lane(), 1000)
+        assertTrue("$rested", rested in 60_000..120_000)
+        assertEquals(HeatLevel.HOT, g.state.level)
+    }
+
+    /** 等降溫的時候調的是即時翻譯的溫度：和背景工作無關，要照樣等到降溫。 */
+    @Test
+    fun changingUnrelatedLimitsKeepsCooling() = runBlocking {
+        var t = 0L
+        var limits = HeatLimits.STANDARD
+        var temp = 42f
+        val g = HeatGovernor(
+            { HeatReading(temp) }, { t },
+            {
+                t += it
+                if (t > 40_000) temp = 40.5f // 低於停的溫度、還沒降到可以繼續的
+                if (t > 60_000) limits = limits.copy(liveSlow = 39f)
+                if (t > 200_000) temp = 38.9f
+            },
+            limits = { limits },
+        )
+        val rested = g.pace(HeatGovernor.Lane(), 1000)
+        assertTrue("$rested", rested >= 200_000)
+    }
+
+    /** 電池到 45 度：不管怎麼設定都要停，降 1.5 度才解除。 */
+    @Test
+    fun theTopTemperatureAlwaysStops() {
+        assertFalse(Heat.overMax(null, true))
+        assertFalse(Heat.overMax(44.9f, false))
+        assertTrue(Heat.overMax(45f, false))
+        assertTrue(Heat.overMax(43.6f, true))
+        assertFalse(Heat.overMax(43.5f, true))
+    }
+
+    @Test
+    fun liveTranslationFollowsTheLimits() {
+        val h = HeatLimits.RELAXED
+        assertEquals(Heat.NORMAL, Heat.ofBattery(41.9f, Heat.NORMAL, h))
+        assertEquals(Heat.WARM, Heat.ofBattery(43.9f, Heat.WARM, h))
+        assertEquals(Heat.HOT, Heat.ofBattery(44f, Heat.WARM, h))
+        assertEquals(Heat.HOT, Heat.ofBattery(42.6f, Heat.HOT, h))
+        assertEquals(Heat.WARM, Heat.ofBattery(42.5f, Heat.HOT, h))
     }
 
     private class Clock {

@@ -999,7 +999,7 @@ class VisionTest {
         assertEquals("PLaMo（3.2 秒）", done.detail)
         assertNull(EngineNotices.of(ready, AsrStatus.Idle, now + EngineNotices.DONE_FLASH_MS))
 
-        // 載入失敗會一直顯示；只用雲端時不顯示本地翻譯模型的錯誤
+        // 載入失敗會一直顯示；只用雲端時不顯示本機翻譯模型的錯誤
         val error = EngineNotices.of(LlmStatus.Error("無法載入 X"), AsrStatus.Idle, now)!!
         assertEquals(NoticeKind.ERROR, error.kind)
         assertNull(EngineNotices.of(LlmStatus.Error("無法載入 X"), AsrStatus.Idle, now, localInUse = false))

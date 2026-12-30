@@ -60,7 +60,7 @@ class VideoRecognizer(
      * @param audio 16 kHz 單聲道 float（[VideoAudioDecoder.decode] 的輸出）
      * @param startMs [audio] 的第一個取樣在影片裡的時間
      * @param lang 影片的語言；null = 每段自動判斷
-     * @param model 指定用哪個本地模型；null = 照設定（[AsrEngine.transcribe]）
+     * @param model 指定用哪個本機模型；null = 照設定（[AsrEngine.transcribe]）
      */
     fun recognize(
         audio: Flow<FloatArray>,

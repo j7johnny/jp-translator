@@ -77,7 +77,7 @@ class SelfTestScoreTest {
     @Test
     fun reportComparesWithTheLastRun() {
         fun run(version: String, acc: Float, ocr: Long, tr: Long) = SelfTestRun(
-            at = 0, version = version, ocrEngine = "PP-OCRv6 漫畫版", translator = "本地・Hy-MT3 1.8B", warmupMs = 1500,
+            at = 0, version = version, ocrEngine = "PP-OCRv6 漫畫版", translator = "本機・Hy-MT3 1.8B", warmupMs = 1500,
             cases = listOf(
                 SelfTestCase(
                     "signs", "招牌、標示", ocr, 2, acc,

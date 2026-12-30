@@ -12,8 +12,9 @@ object InkSampler {
     /**
      * 原文的樣子（[block] 是辨識到的一塊字）：框外面一圈當底色，框裡最不像底色的當字色，每一行的高度當字的大小，
      * 每一行細長直立就是直排。[masked] 是畫面上被塗掉的地方（浮動按鈕、狀態列、自己的譯文），那裡的顏色不算。
+     * [windowAlpha]：譯文畫在多不透明的視窗上；不到 1（螢幕即時翻譯）就多做一份扣掉原文的底，見 [Veil]。
      */
-    fun sample(frame: Bitmap, block: OcrBlock, masked: List<Box> = emptyList()): TextInk? = runCatching {
+    fun sample(frame: Bitmap, block: OcrBlock, masked: List<Box> = emptyList(), windowAlpha: Float = 1f): TextInk? = runCatching {
         val r = block.box
         val box = Box(r.left, r.top, r.right, r.bottom)
         val region = box.inflate(MARGIN).clip(frame.width, frame.height)
@@ -26,7 +27,10 @@ object InkSampler {
             ?: return@runCatching null
         // 霧要連淡出的邊緣一起蓋到，看的範圍比取底色時大一點
         val wide = box.inflate(ScreenLiveTracker.edge(ink)).clip(frame.width, frame.height)
-        ink.copy(fog = Fog.make(pixels(frame, wide, masked), wide, ink))
+        val around = pixels(frame, wide, masked)
+        val fog = Fog.make(around, wide, ink, OverlayStyle.blur, OverlayStyle.tint)
+        val veil = Veil.make(around, wide, windowAlpha, fog, ink.background)
+        ink.copy(fog = fog, veil = veil)
     }.getOrNull()
 
     /** [region] 的像素；[masked] 的地方是透明的（不知道）。 */

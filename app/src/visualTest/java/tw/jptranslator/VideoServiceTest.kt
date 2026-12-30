@@ -17,7 +17,6 @@ import org.robolectric.annotation.Config
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.video.RecognitionState
 import tw.jptranslator.engine.video.RecognizedSegment
-import tw.jptranslator.engine.video.TranslatedLine
 import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.engine.video.VideoJobOptions
 import tw.jptranslator.engine.video.VideoJobPhase
@@ -25,7 +24,10 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.service.VideoSubtitleService
 
-/** 影片服務整個跑一遍（不需要模型：已經辨識、翻譯好的中文影片，只剩整理和存檔）。 */
+/**
+ * 影片服務整個跑一遍（不需要模型：自動判斷語言、已經辨識好而且整部都是中文的影片，句子本來就是要翻成的語言，
+ * 只剩整理和存檔。指定「中文」的影片從 1.9.1 起會翻成日文，那就需要模型了）。
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class VideoServiceTest {
@@ -33,10 +35,8 @@ class VideoServiceTest {
     private val store get() = VideoSubtitleBus.store
 
     private fun add(id: String, phase: VideoJobPhase) {
-        store.add(VideoJob(id = id, uri = "content://x/$id", displayName = "$id.mp4", phase = phase, options = VideoJobOptions(sourceLang = Lang.ZH)))
+        store.add(VideoJob(id = id, uri = "content://x/$id", displayName = "$id.mp4", phase = phase, options = VideoJobOptions(sourceLang = null)))
         repeat(20) { store.appendSegment(id, RecognizedSegment(it * 2000L, it * 2000L + 1500, "第${it}句", "zh")) }
-        // 1.9.1 起中文影片會翻成日文：先放好譯文，這裡只看暫停、繼續、停用
-        repeat(20) { store.appendTranslation(id, TranslatedLine(it + 1, "第${it}句", "${it}番目")) }
         store.saveRecognitionState(id, RecognitionState(40_000, complete = true))
     }
 
@@ -70,7 +70,7 @@ class VideoServiceTest {
         waitFor("兩部都做完") { store.jobs.value.all { it.phase == VideoJobPhase.DONE } }
         waitFor("解除停用") { !VideoSubtitleBus.running.value }
         assertEquals(listOf(20, 20), store.jobs.value.map { it.translatedCues })
-        assertEquals("0番目", store.loadCues("a")!!.first().translation)
+        assertEquals("第0句", store.loadCues("a")!!.first().translation)
 
         // 在通知上按暫停、繼續
         add("c", VideoJobPhase.PAUSED)

@@ -10,7 +10,7 @@ plugins {
 }
 
 // 畫面截圖檢查（選用，開發介面時用）：
-//   ./gradlew :app:testDebugUnitTest -PvisualCheck [-PvisualStyle=STATION] --tests '*VisualCheck*'
+//   ./gradlew :app:testDebugUnitTest -PvisualCheck --tests '*VisualCheck*'
 // 會把各個畫面畫成 PNG 放在 app/build/visual/。平常建置與 CI 不會用到這些相依套件。
 val visualCheck = providers.gradleProperty("visualCheck").isPresent
 
@@ -109,6 +109,32 @@ val extractQnnExtra by tasks.registering(Sync::class) {
     into(qnnExtraDir)
 }
 
+// Material 圖示：完整的圖示庫有一萬多個圖示，App 只用到一百多個，沒有 R8 的話會整包進 APK。
+// 發行版只打包原始碼裡有 import 的那些（自動掃描，新增圖示不用改這裡）；圖示的內容不變，其他程式庫也完全不動。
+// debug 版用完整的，Android Studio 才找得到還沒用過的圖示。漏掉的話發行版會編譯失敗，不會到手機上才出錯。
+val iconsVersion = "1.7.8"
+val iconsFull by configurations.creating { isTransitive = false }
+val usedIcons = provider {
+    val import = Regex("""^import androidx\.compose\.material\.icons\.([a-z.]+)\.([A-Z0-9_]\w*)""", RegexOption.MULTILINE)
+    fileTree("src") { include("**/*.kt") }.files
+        .flatMap { f -> import.findAll(f.readText()).map { "${it.groupValues[1].replace('.', '/')}/${it.groupValues[2]}Kt.class" } }
+        .toSortedSet()
+}
+val trimIcons by tasks.registering(Jar::class) {
+    archiveFileName = "material-icons-used.jar"
+    destinationDirectory = layout.buildDirectory.dir("generated/icons")
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    inputs.property("usedIcons", usedIcons)
+    from({ iconsFull.map { aar -> zipTree(zipTree(aar).matching { include("classes.jar") }.singleFile) } })
+    val base = "androidx/compose/material/icons/"
+    // 只掃一次原始碼：provider 每次 get() 都會重算，放在下面的條件裡會變成每個圖示（一萬多個）都重讀全部原始碼
+    val used by lazy { usedIcons.get() }
+    // META-INF 的 kotlin_module 要留著：Kotlin 編譯器靠它找到 Icons.Outlined.Xxx 這種擴充屬性
+    include { it.isDirectory || it.path.startsWith("META-INF/") || it.path.removePrefix(base) in used }
+    includeEmptyDirs = false
+}
+
 // 發行版簽章（選用）：在專案根目錄的 keystore.properties 填 storeFile、storePassword、keyAlias、keyPassword
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -124,17 +150,21 @@ android {
         // 1.9.2 起正式版改用原本測試版的套件名稱：Android 靠它認 App，沿用才能保留手機上已經下載好的模型。
         // 不要改回 tw.jptranslator（1.9.1 以前的正式版），改了就會變成另一個 App，模型全部要重新下載。
         applicationId = "tw.jptranslator.beta"
-        // 桌面、快速設定面板上的名稱（測試版加上「測試版」，才分得出來）
-        manifestPlaceholders["appLabel"] = if (betaApp) "旅日翻譯 測試版" else "@string/app_name"
-        manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/ic_launcher"
+        // App 本身和預設口味（櫻粉梅子）的名稱與圖示；測試版加上「測試版」和 β，才分得出來。
+        // 其他口味的名稱、圖示固定寫在 AndroidManifest.xml 的 activity-alias
+        manifestPlaceholders["appLabel"] = if (betaApp) "翻譯飯糰 測試版" else "@string/app_name"
+        manifestPlaceholders["appIcon"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/bento_plum"
+        manifestPlaceholders["appIconRound"] = if (betaApp) "@mipmap/ic_launcher_beta" else "@mipmap/bento_plum_round"
         manifestPlaceholders["tileScreenLabel"] = if (betaApp) "螢幕翻譯（測試版）" else "@string/tile_screen"
-        manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "影音字幕（測試版）" else "@string/tile_subtitles"
+        manifestPlaceholders["tileSubtitlesLabel"] = if (betaApp) "即時字幕（測試版）" else "@string/tile_subtitles"
         buildConfigField("boolean", "BETA_APP", betaApp.toString())
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 41
-        versionName = "1.9.3-beta1"
+        versionCode = 50
+        versionName = "2.0.0-preview8"
+        // 只有一個檢查：螢幕翻譯的疊圖在真的 Android 上看不看得到原文（scripts/overlay-test.sh）
+        testInstrumentationRunner = "tw.jptranslator.OverlayCheck"
 
         buildConfigField("boolean", "WITH_NPU", withNpu.toString())
 
@@ -199,6 +229,11 @@ android {
     }
 
     packaging {
+        dex {
+            // minSdk 28 以上預設把 dex 原封不動放進 APK（不壓縮）；這個 App 的 dex 超過 100 MB，壓縮後約三分之一。
+            // 只是包裝方式不同：安裝時系統會解出同樣的 dex 再編譯，執行的程式碼完全一樣。
+            useLegacyPackaging = true
+        }
         jniLibs {
             // ggml 會在執行時從 nativeLibraryDir 載入最適合這顆 CPU 的後端 .so，
             // 所以原生函式庫要解壓到檔案系統，不能留在 APK 裡
@@ -235,6 +270,10 @@ android {
                 "/META-INF/INDEX.LIST",
                 // GraalVM 用的反射設定，Android 用不到
                 "/META-INF/native-image/**",
+                // BouncyCastle（pdfbox 帶進來的）裡 Picnic、SIKE 兩種後量子密碼的參數表，共 4 MB。
+                // 只有用這兩種演算法時才會讀，PDF 不會用到（PackagingTest 會檢查）；程式碼都留著
+                "/org/bouncycastle/pqc/crypto/picnic/*.properties",
+                "/org/bouncycastle/pqc/crypto/sike/*.properties",
             )
         }
     }
@@ -286,8 +325,10 @@ tasks.withType<Test>().configureEach {
     }
     if (visualCheck) {
         systemProperty("roborazzi.test.record", "true")
-        // 要畫哪一種介面風格（WAFU、STATION、HUD、MAGAZINE），沒指定就是和風
-        providers.gradleProperty("visualStyle").orNull?.let { systemProperty("visualStyle", it) }
+        // 一百多張整頁截圖在同一個 JVM 裡畫，預設的 512 MB 不夠
+        maxHeapSize = "3g"
+        // 截圖測試彼此獨立，分給三個 JVM 同時跑
+        maxParallelForks = 3
     }
 }
 
@@ -297,7 +338,11 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation("androidx.compose.material:material-icons-core:$iconsVersion")
+    // 完整的圖示庫只給 debug 版；發行版用挑過的（見上面的 trimIcons）
+    debugImplementation("androidx.compose.material:material-icons-extended:$iconsVersion")
+    iconsFull("androidx.compose.material:material-icons-extended-android:$iconsVersion@aar")
+    releaseImplementation(files(trimIcons))
     debugImplementation("androidx.compose.ui:ui-tooling")
     if (visualCheck) {
         testImplementation("org.robolectric:robolectric:4.18.1")
@@ -330,6 +375,10 @@ dependencies {
 
     // 模型下載
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // 文件翻譯：PDF 直接讀裡面的文字（不是把頁面當圖片辨識）；EPUB 的內文是 HTML
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("org.jsoup:jsoup:1.18.3")
 
     // 雲端備援：Claude API
     implementation("com.anthropic:anthropic-java:3.17.0")

@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 /**
  * 雲端語音辨識（選用）：任何相容 OpenAI `/audio/transcriptions` 的服務都可以，
  * 例如 OpenAI、Groq、Mistral，或自架的 faster-whisper-server。
- * 只有在設定裡開啟、而且本地辨識失敗或使用者選擇雲端優先時才會用到。
+ * 只有在設定裡開啟、而且本機辨識失敗或使用者選擇雲端優先時才會用到。
  */
 class CloudAsr {
 
@@ -57,7 +57,7 @@ class CloudAsr {
             if (!resp.isSuccessful) {
                 throw IOException(
                     when (resp.code) {
-                        401, 403 -> "雲端語音辨識的 API Key 無效"
+                        401, 403 -> "雲端語音辨識的 API 金鑰無效"
                         429 -> "雲端語音辨識請求太頻繁，請稍後再試"
                         else -> "雲端語音辨識失敗（HTTP ${resp.code}）"
                     },

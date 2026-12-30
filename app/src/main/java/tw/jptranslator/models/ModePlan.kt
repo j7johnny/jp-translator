@@ -64,7 +64,14 @@ object ModePlan {
      * 文字辨識：PP-OCRv6 漫畫版在漫畫頁、菜單照片、告示、App 畫面上都比官方版準、也比較快，所以相機、螢幕都排第一；
      * 都沒下載就用內建的 ML Kit。
      */
-    fun preference(useCase: UseCase, slot: ModelSlot): List<String> = when (slot) {
+    fun preference(useCase: UseCase, slot: ModelSlot): List<String> {
+        val own = builtInPreference(useCase, slot)
+        // 線上清單排過的照它，沒排到的接在後面
+        val remote = LiveCatalog.remote?.order?.get(key(useCase, slot)) ?: return own
+        return (remote + own).distinct()
+    }
+
+    private fun builtInPreference(useCase: UseCase, slot: ModelSlot): List<String> = when (slot) {
         ModelSlot.LLM -> when (useCase) {
             UseCase.CONVERSATION -> listOf(
                 "hy-mt3-1.8b", "gemma-4-e4b", "plamo-3-translate-2b", "plamo-3-translate-0.8b", "index-translate-2b",
@@ -139,6 +146,7 @@ object ModePlan {
      * 替 [useCase] 的 [slot] 選模型。
      * [all]：所有模型；[installed]：這個模型下載好了沒；[pinnedId]：使用者指定的模型（沒指定是 null）。
      * [accept]：額外的條件，例如翻譯方向（有的模型只會日翻中）、要不要能自動判斷語言。
+     * [preferId]：自動挑的時候排最前面的模型（現在選的組合要用的那一個，見 [Recommended.model]）。
      * 指定的模型不能用（沒下載、不符合條件）時照自動的方式挑。
      */
     fun choose(
@@ -148,11 +156,13 @@ object ModePlan {
         installed: (ModelSpec) -> Boolean,
         pinnedId: String? = null,
         accept: (ModelSpec) -> Boolean = { true },
+        preferId: String? = null,
     ): Choice {
-        val candidates = all.filter { !it.retired && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) && accept(it) }
+        val candidates = all.filter { !it.retired && (!it.delisted || installed(it)) && it.kind == slot.kind && (slot.lang == null || slot.lang in it.languages) && accept(it) }
         candidates.firstOrNull { it.id == pinnedId && installed(it) }?.let { return Choice(it, pinned = true, better = null) }
         val order = preference(useCase, slot)
-        fun rank(spec: ModelSpec): Int = order.indexOf(spec.id).let { if (it >= 0) it else order.size + 1 }
+        fun rank(spec: ModelSpec): Int =
+            if (spec.id == preferId) -1 else order.indexOf(spec.id).let { if (it >= 0) it else order.size + 1 }
         // 偏好相同（都沒排進去）的照備用順位；自己匯入的模型排最後
         val sorted = candidates.sortedWith(compareBy({ rank(it) }, { ModelCatalog.fallbackRank(it.id) }))
         val spec = sorted.firstOrNull(installed)
@@ -166,8 +176,13 @@ object ModePlan {
 
 /** 依目前的設定與已下載的模型，替每種用法挑模型（[ModePlan.choose] 接上實際的資料）。 */
 class ModelChooser(private val models: ModelManager, private val settings: tw.jptranslator.core.SettingsStore) {
-    fun choose(useCase: UseCase, slot: ModelSlot, accept: (ModelSpec) -> Boolean = { true }): ModePlan.Choice =
-        ModePlan.choose(useCase, slot, models.models.value, models::isInstalled, settings.current.pinned(useCase, slot), accept)
+    fun choose(useCase: UseCase, slot: ModelSlot, accept: (ModelSpec) -> Boolean = { true }): ModePlan.Choice {
+        val pack = settings.current.pack
+        val main = Recommended.model(useCase, slot, pack)
+        // 建議的翻譯模型只會另一個方向時，這個方向照建議清單上「反過來用的」那一個
+        val prefer = if (slot == ModelSlot.LLM && models.spec(main)?.let(accept) == false) Recommended.otherWay(useCase, pack) ?: main else main
+        return ModePlan.choose(useCase, slot, models.models.value, models::isInstalled, settings.current.pinned(useCase, slot), accept, preferId = prefer)
+    }
 
     /** [spec] 現在被哪些用法的哪一樣用到（自動挑到的或指定的）。 */
     fun usedBy(spec: ModelSpec): List<kotlin.Pair<UseCase, ModelSlot>> =

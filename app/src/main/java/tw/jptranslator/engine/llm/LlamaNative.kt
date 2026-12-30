@@ -28,7 +28,7 @@ object LlamaNative {
         try {
             System.loadLibrary("llama-jni")
         } catch (t: Throwable) {
-            throw IllegalStateException("無法載入本地翻譯引擎（${t.message}）", t)
+            throw IllegalStateException("無法載入本機翻譯引擎（${t.message}）", t)
         }
         nativeInit(nativeLibDir, abortFile, cacheDir)
         initialized = true

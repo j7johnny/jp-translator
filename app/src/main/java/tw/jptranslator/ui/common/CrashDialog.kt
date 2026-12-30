@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.TextButton
 import tw.jptranslator.core.CrashReporter
 
 /** 顯示當機紀錄，可以複製或分享給開發者。 */
@@ -64,14 +65,14 @@ fun CrashReportDialog(
 
 private fun copy(context: Context, text: String) {
     val cm = context.getSystemService(ClipboardManager::class.java) ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("旅日翻譯當機紀錄", text.take(100_000)))
+    cm.setPrimaryClip(ClipData.newPlainText("當機紀錄", text.take(100_000)))
     Toast.makeText(context, "已複製", Toast.LENGTH_SHORT).show()
 }
 
 private fun share(context: Context, text: String) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "旅日翻譯當機紀錄")
+        putExtra(Intent.EXTRA_SUBJECT, "當機紀錄")
         putExtra(Intent.EXTRA_TEXT, text.take(100_000))
     }
     runCatching { context.startActivity(Intent.createChooser(send, "分享當機紀錄").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

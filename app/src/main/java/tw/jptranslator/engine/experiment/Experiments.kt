@@ -204,11 +204,11 @@ class Experiments(
     private fun List<Long>.avg(): Long = if (isEmpty()) 0 else sum() / size
     private fun List<Double>.mean(): Double = if (isEmpty()) 0.0 else average()
 
-    private fun model(): ModelSpec = translator.localModel(UseCase.SCREEN, Lang.JA) ?: error("還沒有下載本地翻譯模型")
+    private fun model(): ModelSpec = translator.localModel(UseCase.SCREEN, Lang.JA) ?: error("還沒有下載本機翻譯模型")
 
     /** 在 NPU 上翻一次整頁；其實沒在 NPU 上跑時丟例外。 */
     private suspend fun onNpu(): LlmPerf = translator.benchmark(settings.current.llmThreads, 1, LlmDevice.AUTO).also {
-        check(it.device == LlmDevice.NPU) { "NPU 不能用（詳細原因在設定的「本地翻譯的執行位置」）" }
+        check(it.device == LlmDevice.NPU) { "NPU 不能用（詳細原因在「設定 → 翻譯引擎」）" }
     }
 
     // ── 語音辨識速度 ─────────────────────────────────────────────
@@ -628,11 +628,17 @@ class Experiments(
         const val END = "（完成）"
         const val STOPPED = "（中途停止）"
         const val SEPARATOR = "\n\n──────────\n\n"
-        private const val TITLE = "旅日翻譯 "
+        private const val TITLE = "翻譯飯糰 "
 
-        /** 這份結果是哪一版測的（第一行「旅日翻譯 1.9.0-beta7 實驗：…」）；看不出來是 null。 */
-        fun versionOf(result: String): String? =
-            result.lineSequence().first().takeIf { it.startsWith(TITLE) }?.removePrefix(TITLE)?.substringBefore(' ')?.ifEmpty { null }
+        /** 改名之前存下來的結果，第一行是舊的名字（2.0 預覽版、1.x）。 */
+        private val OLD_TITLES = listOf("離線蒟蒻 ", "旅日翻譯 ")
+
+        /** 這份結果是哪一版測的（第一行「翻譯飯糰 2.0.0 實驗：…」）；看不出來是 null。 */
+        fun versionOf(result: String): String? {
+            val first = result.lineSequence().first()
+            val title = (listOf(TITLE) + OLD_TITLES).firstOrNull { first.startsWith(it) } ?: return null
+            return first.removePrefix(title).substringBefore(' ').ifEmpty { null }
+        }
 
         fun currentOnly(results: Collection<String>, version: String): List<String> = results.filter { versionOf(it) == version }
         const val CYCLES = 4

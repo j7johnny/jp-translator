@@ -3,15 +3,15 @@ package tw.jptranslator.core
 /**
  * 台灣用語與中國大陸用語的對照（OpenCC 字典沒有收的常用詞彙）。
  *
- * 實測 HY-MT 等本地模型主要用大陸中文訓練：
- * - 中翻日時看不懂台灣用語（「便利商店」被翻成「便利な店舗」），所以送進本地模型前先換成大陸說法；
+ * 實測 HY-MT 等本機模型主要用大陸中文訓練：
+ * - 中翻日時看不懂台灣用語（「便利商店」被翻成「便利な店舗」），所以送進本機模型前先換成大陸說法；
  * - 日翻中時會輸出大陸用語（便利店、早上好），所以 OpenCC 之後再換成台灣說法。
  *
  * 只收「換了不會改變意思」的詞；像「土豆」這種兩岸意思不同的詞不收。
  */
 object TaiwanTerms {
 
-    /** 台灣 → 大陸（中翻日，送進本地模型前） */
+    /** 台灣 → 大陸（中翻日，送進本機模型前） */
     private val TO_MAINLAND = mapOf(
         "便利商店" to "便利店",
         "超商" to "便利店",
@@ -80,15 +80,24 @@ object TaiwanTerms {
     private val maxMainland = TO_MAINLAND.keys.maxOf { it.length }
     private val maxTaiwan = TO_TAIWAN.keys.maxOf { it.length }
 
-    fun toMainland(text: String): String = replace(text, TO_MAINLAND, maxMainland)
+    /** 每個詞的第一個字：不在裡面的字不可能是詞的開頭，不用查。 */
+    private val headsMainland = TO_MAINLAND.keys.map { it[0] }.distinct().joinToString("")
+    private val headsTaiwan = TO_TAIWAN.keys.map { it[0] }.distinct().joinToString("")
 
-    fun toTaiwan(text: String): String = replace(text, TO_TAIWAN, maxTaiwan)
+    fun toMainland(text: String): String = replace(text, TO_MAINLAND, maxMainland, headsMainland)
+
+    fun toTaiwan(text: String): String = replace(text, TO_TAIWAN, maxTaiwan, headsTaiwan)
 
     /** 正向最長匹配替換。 */
-    private fun replace(text: String, map: Map<String, String>, maxLen: Int): String {
+    private fun replace(text: String, map: Map<String, String>, maxLen: Int, heads: String): String {
         val sb = StringBuilder(text.length + 8)
         var i = 0
         while (i < text.length) {
+            if (heads.indexOf(text[i]) < 0) {
+                sb.append(text[i])
+                i++
+                continue
+            }
             var len = minOf(maxLen, text.length - i)
             var hit: String? = null
             while (len >= 2) {

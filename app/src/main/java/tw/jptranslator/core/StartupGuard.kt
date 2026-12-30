@@ -9,6 +9,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 
@@ -48,7 +49,7 @@ object StartupGuard {
         if (skip.exists()) {
             // 使用者在安全模式按了「正常啟動」：這次不進安全模式
             skip.delete()
-        } else if (m.exists() && lastExitWasCrash(context)) {
+        } else if (m.exists() && !beforeBoot(m) && lastExitWasCrash(context)) {
             safeMode = true
             Log.w(TAG, "上次啟動時閃退，這次用安全模式")
         }
@@ -66,6 +67,15 @@ object StartupGuard {
     fun skipNextSafeMode(context: Context) {
         runCatching { skipFile(context).writeText("1") }
         marker(context).delete()
+    }
+
+    /** 記號是這次開機之前留下的：剛打開 App 就重新開機，是系統關機時把它關掉的，不是閃退。 */
+    private fun beforeBoot(marker: File): Boolean =
+        startedBeforeBoot(runCatching { marker.readText() }.getOrNull(), System.currentTimeMillis(), SystemClock.elapsedRealtime())
+
+    internal fun startedBeforeBoot(marker: String?, now: Long, sinceBoot: Long): Boolean {
+        val started = marker?.trim()?.toLongOrNull() ?: return false
+        return started < now - sinceBoot
     }
 
     private fun lastExitWasCrash(context: Context): Boolean {

@@ -1,6 +1,7 @@
 package tw.jptranslator
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -259,6 +260,65 @@ class PaddleOcrTest {
     }
 
     // ── 版面：一行一行的結果分成段落 ─────────────────────────────────
+
+    // ── 網頁、文章的內文：行距很大的一整段 ──
+
+    /** 實機回報的網頁（千歲 JAL 國際馬拉松的公告）：字高 40、行距 66（1.65 倍），兩段中間空一行。 */
+    private val article = listOf(
+        h("令和9年に開催を予定しておりました「第47回千", 120, 820, 935, 860),
+        h("歳ＪＡＬ国際マラソン」について、第1回千歳Ｊ", 120, 886, 925, 926),
+        h("ＡＬ国際マラソン実行委員会（令和8年12月1日開", 120, 952, 958, 992),
+        h("催）において、マラソンコース付近におけるクマ", 120, 1018, 945, 1058),
+        h("対策を実施していきます。誠に苦渋の決断ではあ", 120, 1084, 950, 1124),
+        h("1年後の再開を目指し標記大会を中止", 120, 1150, 760, 1190),
+        h("することに決定いたしました。", 120, 1216, 630, 1256),
+        h("クマの生息域を走る以上リスクをゼロにすること", 120, 1400, 948, 1440),
+        h("はできませんが、専門家や関係者からのご意見や", 120, 1466, 950, 1506),
+    )
+
+    @Test
+    fun wideLineSpacingParagraphIsOneBlock() {
+        val groups = TextLayout.arrangeLoose(article)
+        assertEquals("兩段各自一塊，不是一行一塊", listOf(7, 2), groups.map { it.lines.size })
+        assertEquals("照原本的順序", article.take(7).map { it.text }, groups[0].lines.map { it.text })
+        // 剛好折在數字、括號前面的也接得上；上面那行自己就是清單的一項的不算
+        assertTrue(TextLayout.sameParagraph(article[4], article[5]))
+        val platforms = listOf(
+            h("1番線 東京・上野・大宮方面行き", 120, 300, 760, 340),
+            h("2番線 横浜・小田原・熱海方面行き", 120, 366, 790, 406),
+        )
+        assertEquals(listOf(1, 1), TextLayout.arrangeLoose(platforms).map { it.lines.size })
+        // 行距這麼大、上面那行又沒排滿的：是分開的兩塊
+        assertFalse(TextLayout.sameParagraph(h("本日の営業は終了しました", 120, 300, 560, 340), h("またのご来店をお待ちしております", 120, 370, 760, 410)))
+    }
+
+    @Test
+    fun quoteFollowedByAParticleContinuesTheSentence() {
+        // 置中的三行標題：第二行在引號結束，第三行從助詞開始，是同一句
+        val title = listOf(
+            h("令和9年6月開催予定", 280, 480, 800, 536),
+            h("「第47回千歳JAL国際マラソン」", 150, 565, 930, 621),
+            h("の中止について", 345, 650, 735, 706),
+        )
+        val groups = TextLayout.arrangeLoose(title)
+        assertEquals(listOf(1, 2), groups.map { it.lines.size })
+        assertEquals(listOf("「第47回千歳JAL国際マラソン」", "の中止について"), groups[1].lines.map { it.text })
+        assertTrue(TextLayout.looksWrapped("「第47回千歳JAL国際マラソン」", "の中止について"))
+        assertFalse("引號後面不是助詞：另一句", TextLayout.looksWrapped("「第47回千歳JAL国際マラソン」", "大会結果はこちら"))
+    }
+
+    @Test
+    fun linesOfOneRecognizedBlockStayTogether() {
+        // 內建的文字辨識自己分好的塊：同一塊的幾行一定在一起（即使看起來不像折行）；另外再把同一段的幾塊合起來
+        val lines = listOf(
+            h("営業時間", 100, 100, 260, 140).copy(id = 0, block = 0),
+            h("10:00〜18:00", 100, 150, 330, 190).copy(id = 1, block = 0),
+            article[0].copy(id = 2, block = 1),
+            article[1].copy(id = 3, block = 2),
+        )
+        val groups = TextLayout.arrangeLoose(lines)
+        assertEquals(listOf(listOf(0, 1), listOf(2, 3)), groups.map { g -> g.lines.map { it.id } })
+    }
 
     private fun v(text: String, l: Int, t: Int, r: Int, b: Int) = LooseLine(text, Box(l, t, r, b), true, r - l)
     private fun h(text: String, l: Int, t: Int, r: Int, b: Int) = LooseLine(text, Box(l, t, r, b), false, b - t)

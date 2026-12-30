@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>翻譯飯糰｜推薦的模型</title>
+<meta name="description" content="翻譯飯糰現在推薦的翻譯、語音辨識、文字辨識模型。每個模型的 Hugging Face 頁面、下載連結、檔案大小、SHA-256，還有推論方式。">
+<style>
+:root{color-scheme:light dark;--bg:#fff8f8;--card:#fbeef0;--fg:#22191b;--soft:#6b5559;--line:#e6d3d7;--pri:#9c4058;--tag:#ffd9df;--ontag:#3f0018}
+@media (prefers-color-scheme:dark){:root{--bg:#191113;--card:#261d1f;--fg:#efdfe1;--soft:#c9b2b6;--line:#4a3a3d;--pri:#ffb1c1;--tag:#7d2941;--ontag:#ffd9df}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 system-ui,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:880px;margin:0 auto;padding:40px 16px 64px}
+h1{font-size:28px;line-height:1.3;margin:0 0 8px}
+h2{font-size:20px;margin:40px 0 12px}
+p{margin:0 0 12px}
+a{color:var(--pri)}
+.soft{color:var(--soft);font-size:14px}
+.cards{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.card{background:var(--card);border-radius:16px;padding:16px}
+.card h3{margin:0;font-size:18px}
+dl{margin:12px 0 0;display:grid;gap:10px}
+dt{color:var(--soft);font-size:13px;line-height:1.4}
+dd{margin:0;overflow-wrap:anywhere}
+.models{display:grid;gap:12px}
+.model{scroll-margin-top:16px;min-width:0}
+.model:target{outline:2px solid var(--pri)}
+.model h3{overflow-wrap:anywhere;line-height:1.5}
+.model p{margin:4px 0 0}
+.src{margin-top:12px;overflow-wrap:anywhere}
+.src a{display:inline-block;padding:4px 0}
+details dl{margin:4px 0 12px}
+details h4{margin:16px 0 4px;font-size:14px}
+pre{margin:4px 0 8px;padding:12px;background:var(--bg);border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}
+details+details{margin-top:4px}
+details{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
+summary{cursor:pointer;padding:8px 0;color:var(--pri)}
+.file{padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.file a{font-weight:600}
+code{font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;color:var(--soft);overflow-wrap:anywhere}
+button{font:inherit;font-size:14px;color:var(--pri);background:none;border:1px solid var(--line);border-radius:20px;padding:6px 16px;margin:4px 8px 8px 0;min-height:40px;cursor:pointer}
+.tag{background:var(--tag);color:var(--ontag);border-radius:8px;padding:1px 8px;font-size:12px;margin-left:6px;white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+<h1>翻譯飯糰推薦的模型</h1>
+<p>App 下載模型時讀的就是這一份清單。推薦換了，不用更新 App 也拿得到。想自己下載，每個模型下面都有來源頁面、每個檔案的下載連結，和 App 是怎麼跑它的（引擎、硬體、參數、提示格式）。</p>
+<p class="soft" id="when">讀取中…</p>
+<p><a href="https://github.com/j7johnny/rice-ball-translator/releases/latest">下載 App</a>　<a href="models.json">App 讀的原始清單（models.json）</a></p>
+<div id="content"></div>
+<noscript><p>這一頁要開啟 JavaScript 才看得到，或直接看 <a href="models.json">models.json</a>。</p></noscript>
+</main>
+<script>
+const PACKS = {LIGHT: "輕量", STANDARD: "標準", MANGA: "漫畫・動漫"};
+const USES = {CONVERSATION: ["翻譯", ["LLM", "ASR_JA", "ASR_ZH"]], CAMERA: ["相機", ["LLM", "OCR"]], SCREEN: ["螢幕", ["LLM", "OCR"]],
+  LIVE_SUBTITLE: ["即時字幕", ["LLM", "ASR_JA", "ASR_ZH"]], VIDEO_SUBTITLE: ["影片轉字幕", ["LLM", "ASR_JA", "ASR_ZH"]]};
+const SLOTS = {LLM: "翻譯", ASR_JA: "日文語音辨識", ASR_ZH: "中文語音辨識", OCR: "文字辨識"};
+const KINDS = {LLM: "翻譯模型", ASR: "語音辨識模型", OCR: "文字辨識模型"};
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const size = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : Math.round(n / 1e6) + " MB";
+const exact = n => n >= 1e6 ? size(n) : n >= 1e3 ? Math.round(n / 1e3) + " KB" : n + " B";
+const link = (text, href) => { const a = el("a", text); a.href = href; return a; };
+const copy = (label, text) => {
+  const b = el("button", label);
+  b.type = "button";
+  b.onclick = () => navigator.clipboard.writeText(text).then(() => "已複製", () => "這個瀏覽器不能複製")
+    .then(t => { b.textContent = t; setTimeout(() => { b.textContent = label; }, 1500); });
+  return b;
+};
+/** 一個下載網址是從哪裡來的：Hugging Face 或 GitHub 上的專案頁面，和固定的版本。 */
+const source = url => {
+  const [, , host, owner, repo, kind, ...rest] = url.split("/"), name = `${owner}/${repo}`;
+  if (host === "huggingface.co") return {site: "Hugging Face", name, page: `https://${host}/${name}`, version: rest[0], tree: `https://${host}/${name}/tree/${rest[0]}`};
+  if (host === "github.com" && kind === "releases") return {site: "GitHub", name, page: `https://${host}/${name}`, version: rest[1], tree: `https://${host}/${name}/releases/tag/${rest[1]}`};
+  return {site: host, name: host, page: `https://${host}/`};
+};
+const total = m => m.files.reduce((a, f) => a + f.size, 0);
+
+/** App 怎麼跑一個模型：[名稱, 內容] 一列一列，和提示詞。內容來自 inference.json（由 App 的程式碼產生）。 */
+const LANGS = {"ja-zh": "日文 → 中文", "zh-ja": "中文 → 日文"};
+const ENGINES = {"llama.cpp": "https://github.com/ggml-org/llama.cpp", "sherpa-onnx": "https://github.com/k2-fsa/sherpa-onnx", "ONNX Runtime": "https://onnxruntime.ai/"};
+const how = (m, inf) => {
+  const rows = [], prompts = [], phone = m.phone || {}, unit = {LLM: "一句", ASR: "10 秒的語音", OCR: "一張畫面"}[m.kind];
+  const speech = m.kind === "ASR" ? inf.asr[m.asr] : null, prompt = m.kind === "LLM" ? inf.prompts[m.prompt] : null;
+  const engine = m.kind === "LLM" ? "llama.cpp" : m.kind === "OCR" ? "ONNX Runtime" : speech ? speech.engine : "";
+  const file = m.files[0].url.split("/").pop();
+  const quant = m.kind === "LLM" ? ((file.match(/I?Q\d_?[A-Z0-9_]+/i) || [""])[0]).toUpperCase().replace(/^(I?Q\d)_?/, "$1_").replace("KM", "K_M") : "";
+  let hardware = "CPU";
+  if (phone.NPU) hardware = "CPU、Snapdragon NPU";
+  else if (/^IQ(?!4_NL)/.test(quant)) hardware = "CPU（這個壓縮格式 NPU 不支援）";
+  else if (m.kind === "LLM") hardware = "CPU（NPU 還沒實測過）";
+  rows.push(["引擎", engine], ["在哪裡算", hardware]);
+  const measured = Object.entries(phone).filter(([k]) => k !== "SERVICE").map(([k, v]) => `${k} 約 ${v} 秒`);
+  if (measured.length) rows.push([`手機實測，${unit}（ROG Phone 9）`, measured.join("、")]);
+  if (quant) rows.push(["壓縮格式", quant]);
+  if (m.kind === "LLM") {
+    const s = {...inf.defaults.sampling, ...m.sampling};
+    rows.push(["產生文字的參數", `temperature ${s.temperature}${s.temperature === 0 ? "（每次都選機率最高的字）" : ""}、top_k ${s.topK}、top_p ${s.topP}、min_p ${s.minP}、repeat_penalty ${s.repeatPenalty}`]);
+    if (prompt) {
+      rows.push(["提示格式", prompt.label], ["帶前幾句當上下文", prompt.context ? "會" : "不會"],
+        ["名詞表", prompt.glossary ? "寫在提示詞裡" : "先把原文裡的詞換成譯文再翻"]);
+      for (const [k, label] of Object.entries(LANGS)) if (prompt[k]) prompts.push([label, prompt[k]]);
+    }
+  }
+  if (speech) {
+    rows.push(["做法", speech.how]);
+    if (speech.config) rows.push(["sherpa-onnx 的設定", speech.config]);
+    if (speech.options) rows.push(["參數", speech.options]);
+    rows.push(["語言", (m.languages || ["JA", "ZH"]).map(l => ({JA: "日文", ZH: "中文"})[l]).join("、") + (m.autoDetect === false ? "（不會自動判斷，要指定）" : "")]);
+    rows.push(["說話時即時預覽", m.livePreview === false ? "不顯示（太慢）" : "會顯示"]);
+  }
+  if (m.kind === "OCR") {
+    const o = inf.ocr[m.ocr] || inf.ocr.default;
+    rows.push(["做法", "det.onnx 找出每一行（直排是每一欄）→ 裁下來，直的轉 90 度，縮成 48 像素高 → rec.onnx 讀字 → 對照字表"],
+      ["參數", `找字時長邊 ${o.maxSide} 像素、thresh ${o.thresh}、box_thresh ${o.boxThresh}、unclip_ratio ${o.unclip}`]);
+  }
+  return {engine, hardware, rows, prompts};
+};
+const table = rows => {
+  const dl = el("dl");
+  for (const [k, v] of rows) {
+    const row = el("div"), dd = el("dd");
+    if (ENGINES[v]) dd.append(link(v, ENGINES[v])); else dd.textContent = v;
+    dd.style.whiteSpace = "pre-line";
+    row.append(el("dt", k), dd);
+    dl.append(row);
+  }
+  return dl;
+};
+
+const read = name => fetch(name, {cache: "no-cache"}).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+Promise.all([read("models.json"), read("inference.json").catch(() => null)]).then(([d, inf]) => {
+  const byId = Object.fromEntries(d.models.map(m => [m.id, m]));
+  const out = document.getElementById("content");
+  document.getElementById("when").textContent = `${d.updated} 更新` + (d.note ? `：${d.note}` : "");
+
+  const inPacks = {};
+  out.append(el("h2", "三種組合"));
+  const cards = el("div", "", "cards");
+  for (const [p, label] of Object.entries(PACKS)) {
+    const by = d.packs[p] || {}, used = new Set(), rows = new Map();
+    for (const [u, [use, slots]] of Object.entries(USES)) {
+      const at = s => (by[u] || {})[s] || (by.default || {})[s];
+      for (const s of slots) {
+        const id = at(s), key = s + " " + id;
+        if (!byId[id]) continue;
+        used.add(id);
+        if (!rows.has(key)) rows.set(key, {slot: s, id, uses: []});
+        rows.get(key).uses.push(use);
+      }
+      const back = at("LLM_REVERSE");
+      if (byId[back] && ["GALTRANSL", "SAKURA"].includes((byId[at("LLM")] || {}).prompt)) used.add(back);
+    }
+    for (const id of used) (inPacks[id] = inPacks[id] || []).push(label);
+    const card = el("div", "", "card");
+    card.append(el("h3", label), el("div", "全部下載約 " + size([...used].reduce((a, i) => a + total(byId[i]), 0)), "soft"));
+    const dl = el("dl");
+    const order = Object.keys(SLOTS);
+    for (const r of [...rows.values()].sort((a, b) => order.indexOf(a.slot) - order.indexOf(b.slot))) {
+      const row = el("div");
+      const name = el("dd");
+      name.append(link(byId[r.id].name.split("（")[0], "#" + r.id));
+      row.append(el("dt", `${SLOTS[r.slot]}（${r.uses.join("、")}）`), name);
+      dl.append(row);
+    }
+    card.append(dl);
+    cards.append(card);
+  }
+  out.append(cards);
+
+  for (const [k, label] of Object.entries(KINDS)) {
+    out.append(el("h2", label));
+    const box = el("div", "", "models");
+    for (const m of d.models.filter(m => m.kind === k && !m.retired)) {
+      const card = el("article", "", "card model"), h = el("h3", m.name);
+      card.id = m.id;
+      if (m.recommended) h.append(el("span", "推薦", "tag"));
+      card.append(h, el("p", [size(total(m)), m.tagline].filter(Boolean).join("・"), "soft"));
+      card.append(el("p", m.description), el("p", [m.publisher, m.released, m.speed && m.speed + (m.speed.includes("實機") ? "" : "（電腦上實測）")].filter(Boolean).join("・"), "soft"));
+      const run = inf && how(m, inf);
+      if (run) card.append(el("p", `用 ${run.engine} 跑・${run.hardware}`, "soft"));
+      if (inPacks[m.id]) card.append(el("p", "用在組合：" + inPacks[m.id].join("、"), "soft"));
+
+      const from = new Map(m.files.map(f => source(f.url)).map(x => [x.page + x.version, x]));
+      const src = el("div", "", "src");
+      for (const x of from.values()) {
+        const line = el("div");
+        line.append(link(`${x.site}：${x.name}`, x.page));
+        if (x.version) line.append(el("span", "　版本 ", "soft"), link(/^[0-9a-f]{40}$/.test(x.version) ? x.version.slice(0, 7) : x.version, x.tree));
+        src.append(line);
+      }
+      card.append(src);
+
+      const more = el("details");
+      more.append(el("summary", `下載檔案（${m.files.length} 個，共 ${size(total(m))}）`));
+      more.append(copy("複製全部下載連結", m.files.map(f => f.url).join("\n")));
+      more.append(copy("複製 SHA-256 清單", m.files.map(f => `${f.sha256}  ${f.path}`).join("\n") + "\n"));
+      for (const f of m.files) {
+        const row = el("div", "", "file"), original = decodeURIComponent(f.url.split("/").pop());
+        row.append(link(original, f.url), el("span", "　" + exact(f.size), "soft"));
+        if (original !== f.path) row.append(el("div", "App 裡的檔名：" + f.path, "soft"));
+        row.append(el("div", f.size.toLocaleString("en-US") + " 位元組", "soft"), el("code", "SHA-256 " + f.sha256));
+        more.append(row);
+      }
+      card.append(more);
+
+      if (run) {
+        const way = el("details");
+        way.append(el("summary", "推論方式"), table(run.rows));
+        for (const [label, p] of run.prompts) {
+          way.append(el("h4", "提示詞：" + label));
+          if (!p.raw) way.append(el("div", "套用 GGUF 檔案內建的 chat template，不開思考", "soft"));
+          for (const [k, note] of [["system", "system"], ["user", "user"], ["raw", ""]]) {
+            if (!p[k]) continue;
+            if (note) way.append(el("div", note, "soft"));
+            way.append(el("pre", p[k]));
+          }
+          way.append(copy("複製提示詞", p.raw || [p.system, p.user].filter(Boolean).join("\n\n")));
+        }
+        card.append(way);
+      }
+      box.append(card);
+    }
+    out.append(box);
+  }
+
+  if (inf) {
+    const n = inf.defaults;
+    out.append(el("h2", "推論的共同設定"));
+    const card = el("div", "", "card");
+    card.append(el("p", "上面每個模型的「推論方式」都是 App 的預設做法，手機上可以在設定裡改。"), table([
+      ["翻譯", `上下文 ${n.context} 個 token、${n.threads} 條執行緒、最多同時翻 ${n.parallel} 句。提示詞以面對面對話、沒有上下文和名詞表的時候為例，{原文} 換成要翻的文字；開頭的 BOS 由 llama.cpp 依模型自動補。中文譯文最後用 OpenCC 轉成台灣用語。`],
+      ["翻譯放到 NPU", "Qualcomm GenieX（llama.cpp 加上 Hexagon 後端），要支援的 Snapdragon 手機，在 App 裡檢測過才能打開；失敗時自動改用 CPU。"],
+      ["語音辨識", `16 kHz 單聲道，先用 VAD 切成一句一句再辨識，${n.asrThreads} 條執行緒，解碼用 greedy search。`],
+      ["文字辨識", "ONNX Runtime。NPU 上的是同一個模型固定輸入大小之後編譯的，還在準備或失敗時用 CPU。"],
+    ]));
+    out.append(card);
+  }
+  // 內容是後來才畫的，網址帶 #模型 時要自己捲過去
+  if (location.hash) location.replace(location.hash);
+}).catch(() => { document.getElementById("when").textContent = "現在讀不到清單，請晚一點再試。"; });
+</script>
+</body>
+</html>

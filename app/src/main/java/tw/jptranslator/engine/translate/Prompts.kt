@@ -58,7 +58,7 @@ object Prompts {
         return sb.toString()
     }
 
-    // ── 本地一般聊天模型（Qwen 等）────────────────────────────────
+    // ── 本機一般聊天模型（Qwen 等）────────────────────────────────
     // 實測（Qwen3.5 2B）：中文指示時小模型常把日文原文照抄回來；英文指示 + 使用者訊息只放原文，翻譯最穩定。
     // 上下文與用途說明放在系統提示裡，使用者訊息只有要翻的文字。
     fun localChatSystem(from: Lang, to: Lang, context: List<ContextLine>, purpose: Purpose, terms: List<Term> = emptyList()): String {

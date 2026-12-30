@@ -60,9 +60,9 @@ class CloudService(
 
     private fun check(cfg: CloudConfig, needModel: Boolean = true) {
         if (cfg.apiKey.isBlank() && !cfg.provider.keyOptional) {
-            throw CloudException(CloudException.Kind.NO_KEY, "請先到「設定」輸入 ${cfg.provider.shortName} 的 API Key")
+            throw CloudException(CloudException.Kind.NO_KEY, "請先到「設定 → 翻譯引擎」輸入 ${cfg.provider.shortName} 的 API 金鑰")
         }
-        if (cfg.baseUrl.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "請先到「設定」填寫 API 網址")
-        if (needModel && cfg.model.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "請先到「設定」選擇雲端模型")
+        if (cfg.baseUrl.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "請先到「設定 → 翻譯引擎」填寫 API 網址")
+        if (needModel && cfg.model.isBlank()) throw CloudException(CloudException.Kind.NO_KEY, "請先到「設定 → 翻譯引擎」選擇雲端模型")
     }
 }
