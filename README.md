@@ -353,6 +353,8 @@ App 列出的是建議模型；服務商推出新模型時，可以按「載入�
 APK 在 `app/build/outputs/apk/release/`。沒有 `keystore.properties` 時會用 debug 金鑰簽章（可以直接安裝，但不能覆蓋 Releases 上的版本）。
 
 > 發行版預設不啟用 R8 縮減，因為 Anthropic SDK 依賴 Jackson 與 Kotlin 反射，縮減後只有在實機上才會發現問題。想試縮減可以加 `-PenableR8=true`（規則在 `app/proguard-rules.pro`）。
+>
+> 不用 R8 的縮小方式（壓縮 dex、只打包用到的圖示等）和驗證方法見 [`docs/APK瘦身研究.md`](docs/APK瘦身研究.md)。改了打包設定之後，可以用 `scripts/compare-apk.py <舊.apk> <新.apk>` 確認沒有動到別的東西。
 
 ### 換推薦的模型（維護者，不用發新版）
 
