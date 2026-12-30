@@ -80,15 +80,24 @@ object TaiwanTerms {
     private val maxMainland = TO_MAINLAND.keys.maxOf { it.length }
     private val maxTaiwan = TO_TAIWAN.keys.maxOf { it.length }
 
-    fun toMainland(text: String): String = replace(text, TO_MAINLAND, maxMainland)
+    /** 每個詞的第一個字：不在裡面的字不可能是詞的開頭，不用查。 */
+    private val headsMainland = TO_MAINLAND.keys.map { it[0] }.distinct().joinToString("")
+    private val headsTaiwan = TO_TAIWAN.keys.map { it[0] }.distinct().joinToString("")
 
-    fun toTaiwan(text: String): String = replace(text, TO_TAIWAN, maxTaiwan)
+    fun toMainland(text: String): String = replace(text, TO_MAINLAND, maxMainland, headsMainland)
+
+    fun toTaiwan(text: String): String = replace(text, TO_TAIWAN, maxTaiwan, headsTaiwan)
 
     /** 正向最長匹配替換。 */
-    private fun replace(text: String, map: Map<String, String>, maxLen: Int): String {
+    private fun replace(text: String, map: Map<String, String>, maxLen: Int, heads: String): String {
         val sb = StringBuilder(text.length + 8)
         var i = 0
         while (i < text.length) {
+            if (heads.indexOf(text[i]) < 0) {
+                sb.append(text[i])
+                i++
+                continue
+            }
             var len = minOf(maxLen, text.length - i)
             var hit: String? = null
             while (len >= 2) {

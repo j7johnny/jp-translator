@@ -1,7 +1,6 @@
 package tw.jptranslator.engine.ocr.paddle
 
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -201,15 +200,63 @@ object ImageOps {
         // 縮小很多時，一個點取附近幾個點的平均，不然細的筆畫會斷掉
         val kx = samples(sx)
         val ky = samples(sy)
-        val rgb = FloatArray(3)
-        val tmp = FloatArray(3)
+        // 每一欄、每一列要看原圖的哪兩個像素、各佔多少，整張圖都一樣：先算好，不用每個點重算
+        val cols = Axis(w, kx, sx, src.width)
+        val rows = Axis(h, ky, sy, src.height)
+        val argb = src.argb
+        val n = (kx * ky).toFloat()
+        val (m0, m1, m2) = mean
+        val (s0, s1, s2) = std
         for (y in 0 until h) {
             for (x in 0 until w) {
-                average(src, x * sx, y * sy, sx, sy, kx, ky, rgb, tmp)
+                var r = 0f
+                var g = 0f
+                var b = 0f
+                for (j in y * ky until (y + 1) * ky) {
+                    val up = rows.near[j] * src.width
+                    val down = rows.far[j] * src.width
+                    val ty = rows.part[j]
+                    for (i in x * kx until (x + 1) * kx) {
+                        val x0 = cols.near[i]
+                        val x1 = cols.far[i]
+                        val tx = cols.part[i]
+                        val p00 = argb[up + x0]
+                        val p10 = argb[up + x1]
+                        val p01 = argb[down + x0]
+                        val p11 = argb[down + x1]
+                        val w00 = (1 - tx) * (1 - ty)
+                        val w10 = tx * (1 - ty)
+                        val w01 = (1 - tx) * ty
+                        val w11 = tx * ty
+                        r += ((p00 shr 16) and 0xFF) * w00 + ((p10 shr 16) and 0xFF) * w10 + ((p01 shr 16) and 0xFF) * w01 + ((p11 shr 16) and 0xFF) * w11
+                        g += ((p00 shr 8) and 0xFF) * w00 + ((p10 shr 8) and 0xFF) * w10 + ((p01 shr 8) and 0xFF) * w01 + ((p11 shr 8) and 0xFF) * w11
+                        b += (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 + (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
+                    }
+                }
                 val i = y * w + x
-                out[i] = (rgb[2] / 255f - mean[0]) / std[0]
-                out[plane + i] = (rgb[1] / 255f - mean[1]) / std[1]
-                out[2 * plane + i] = (rgb[0] / 255f - mean[2]) / std[2]
+                out[i] = (b / n / 255f - m0) / s0
+                out[plane + i] = (g / n / 255f - m1) / s1
+                out[2 * plane + i] = (r / n / 255f - m2) / s2
+            }
+        }
+    }
+
+    /**
+     * 縮放時一個方向的取樣位置：輸出 [size] 格、每格取 [k] 個點，原圖這個方向有 [limit] 個像素。
+     * 第 (格 × k ＋ 第幾個) 個點落在原圖的 [near]、[far] 兩個像素之間，[part] 是靠近 [far] 的比例。超出邊界用最邊緣的。
+     */
+    private class Axis(size: Int, k: Int, step: Float, limit: Int) {
+        val near = IntArray(size * k)
+        val far = IntArray(size * k)
+        val part = FloatArray(size * k)
+
+        init {
+            for (p in 0 until size) for (i in 0 until k) {
+                val at = (p * step + step * (i + 0.5f) / k - 0.5f).coerceIn(0f, (limit - 1).toFloat())
+                val q = p * k + i
+                near[q] = at.toInt()
+                far[q] = min(limit - 1, near[q] + 1)
+                part[q] = at - near[q]
             }
         }
     }
@@ -235,29 +282,63 @@ object ImageOps {
         val stepAcross = (if (vertical) cropW else cropH) / h
         val kAlong = samples(stepAlong)
         val kAcross = samples(stepAcross)
-        val rgb = FloatArray(3)
-        val acc = FloatArray(3)
+        // 框裡的位置（0～1）換算到原圖：u 沿上邊、v 沿左邊。
+        // 橫排：u 看第幾欄、v 看第幾列。直排（逆時針轉 90 度）：新的橫向是原本的由上到下，新的縱向是原本的由右到左。
+        // 只看欄的部分先算好，不用每個點重算
+        val colX = FloatArray(w * kAlong)
+        val colY = FloatArray(w * kAlong)
+        for (x in 0 until w) for (i in 0 until kAlong) {
+            val along = (x + (i + 0.5f) / kAlong) / w
+            val q = x * kAlong + i
+            colX[q] = if (vertical) along * bx else ox + along * ax
+            colY[q] = if (vertical) along * by else oy + along * ay
+        }
+        val argb = src.argb
+        val sw = src.width
+        val lastX = src.width - 1
+        val lastY = src.height - 1
+        val n = (kAlong * kAcross) * 255f
+        val rowX = FloatArray(kAcross)
+        val rowY = FloatArray(kAcross)
         for (y in 0 until h) {
+            for (j in 0 until kAcross) {
+                val across = (y + (j + 0.5f) / kAcross) / h
+                rowX[j] = if (vertical) ox + (1f - across) * ax else across * bx
+                rowY[j] = if (vertical) oy + (1f - across) * ay else across * by
+            }
             for (x in 0 until w) {
-                acc[0] = 0f; acc[1] = 0f; acc[2] = 0f
+                var r = 0f
+                var g = 0f
+                var b = 0f
                 for (j in 0 until kAcross) {
-                    for (i in 0 until kAlong) {
-                        // 在「轉正之後」的影像上的位置（0～1）
-                        val along = (x + (i + 0.5f) / kAlong) / w
-                        val across = (y + (j + 0.5f) / kAcross) / h
-                        // 橫排：沿上邊是 along、沿左邊是 across。
-                        // 直排（逆時針轉 90 度）：新的橫向是原本的由上到下，新的縱向是原本的由右到左
-                        val u = if (vertical) 1f - across else along
-                        val v = if (vertical) along else across
-                        bilinear(src, ox + u * ax + v * bx - 0.5f, oy + u * ay + v * by - 0.5f, rgb)
-                        acc[0] += rgb[0]; acc[1] += rgb[1]; acc[2] += rgb[2]
+                    val px = rowX[j]
+                    val py = rowY[j]
+                    for (i in x * kAlong until (x + 1) * kAlong) {
+                        val fx = (colX[i] + px - 0.5f).coerceIn(0f, lastX.toFloat())
+                        val fy = (colY[i] + py - 0.5f).coerceIn(0f, lastY.toFloat())
+                        val x0 = fx.toInt()
+                        val y0 = fy.toInt()
+                        val x1 = min(lastX, x0 + 1)
+                        val y1 = min(lastY, y0 + 1)
+                        val tx = fx - x0
+                        val ty = fy - y0
+                        val p00 = argb[y0 * sw + x0]
+                        val p10 = argb[y0 * sw + x1]
+                        val p01 = argb[y1 * sw + x0]
+                        val p11 = argb[y1 * sw + x1]
+                        val w00 = (1 - tx) * (1 - ty)
+                        val w10 = tx * (1 - ty)
+                        val w01 = (1 - tx) * ty
+                        val w11 = tx * ty
+                        r += ((p00 shr 16) and 0xFF) * w00 + ((p10 shr 16) and 0xFF) * w10 + ((p01 shr 16) and 0xFF) * w01 + ((p11 shr 16) and 0xFF) * w11
+                        g += ((p00 shr 8) and 0xFF) * w00 + ((p10 shr 8) and 0xFF) * w10 + ((p01 shr 8) and 0xFF) * w01 + ((p11 shr 8) and 0xFF) * w11
+                        b += (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 + (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
                     }
                 }
-                val n = (kAlong * kAcross) * 255f
                 val p = offset + y * fullWidth + x
-                out[p] = (acc[2] / n - 0.5f) / 0.5f
-                out[plane + p] = (acc[1] / n - 0.5f) / 0.5f
-                out[2 * plane + p] = (acc[0] / n - 0.5f) / 0.5f
+                out[p] = (b / n - 0.5f) / 0.5f
+                out[plane + p] = (g / n - 0.5f) / 0.5f
+                out[2 * plane + p] = (r / n - 0.5f) / 0.5f
             }
         }
     }
@@ -265,49 +346,6 @@ object ImageOps {
     /** 縮小 [step] 倍時一個方向取幾個點平均（最多 4）。 */
     private fun samples(step: Float): Int = ceil(step - 0.25f).toInt().coerceIn(1, 4)
 
-    /** 以 (x, y) 為左上角、大小 sx×sy 的範圍裡取 kx×ky 個點的平均。[tmp] 是借用的暫存空間（每個點都配置一個太浪費）。 */
-    private fun average(src: Pixels, x: Float, y: Float, sx: Float, sy: Float, kx: Int, ky: Int, out: FloatArray, tmp: FloatArray) {
-        if (kx == 1 && ky == 1) {
-            bilinear(src, x + sx / 2 - 0.5f, y + sy / 2 - 0.5f, out)
-            return
-        }
-        var r = 0f
-        var g = 0f
-        var b = 0f
-        for (j in 0 until ky) {
-            for (i in 0 until kx) {
-                bilinear(src, x + sx * (i + 0.5f) / kx - 0.5f, y + sy * (j + 0.5f) / ky - 0.5f, tmp)
-                r += tmp[0]; g += tmp[1]; b += tmp[2]
-            }
-        }
-        val n = (kx * ky).toFloat()
-        out[0] = r / n; out[1] = g / n; out[2] = b / n
-    }
-
-    /** 影像上 (x, y)（像素座標，可以有小數）的顏色，[out] = R、G、B（0～255）。超出邊界用最邊緣的顏色。 */
-    private fun bilinear(src: Pixels, x: Float, y: Float, out: FloatArray) {
-        val w = src.width
-        val h = src.height
-        val fx = x.coerceIn(0f, (w - 1).toFloat())
-        val fy = y.coerceIn(0f, (h - 1).toFloat())
-        val x0 = floor(fx).toInt()
-        val y0 = floor(fy).toInt()
-        val x1 = min(w - 1, x0 + 1)
-        val y1 = min(h - 1, y0 + 1)
-        val tx = fx - x0
-        val ty = fy - y0
-        val p00 = src.argb[y0 * w + x0]
-        val p10 = src.argb[y0 * w + x1]
-        val p01 = src.argb[y1 * w + x0]
-        val p11 = src.argb[y1 * w + x1]
-        val w00 = (1 - tx) * (1 - ty)
-        val w10 = tx * (1 - ty)
-        val w01 = (1 - tx) * ty
-        val w11 = tx * ty
-        out[0] = ((p00 shr 16) and 0xFF) * w00 + ((p10 shr 16) and 0xFF) * w10 + ((p01 shr 16) and 0xFF) * w01 + ((p11 shr 16) and 0xFF) * w11
-        out[1] = ((p00 shr 8) and 0xFF) * w00 + ((p10 shr 8) and 0xFF) * w10 + ((p01 shr 8) and 0xFF) * w01 + ((p11 shr 8) and 0xFF) * w11
-        out[2] = (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 + (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
-    }
 }
 
 /** 辨識模型的字表：寫在模型附的 inference.yml 裡（PostProcess → character_dict），或是一行一個字的 .txt。 */
