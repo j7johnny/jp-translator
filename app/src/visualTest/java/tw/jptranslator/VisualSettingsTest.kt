@@ -111,7 +111,7 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
     // ── 各個主題 ─────────────────────────────────────────────────
 
     /** 例外：雲端服務的名字（通義千問 Qwen）裡有模型的名字。這是人自己要選的服務，簡易模式也要看得到。 */
-    private val cloudNames = CloudProvider.entries.map { it.label }
+    private val cloudNames = CloudProvider.entries.flatMap { listOf(it.label, it.label.substringBefore("（")) }
 
     @Test
     fun engine() {
