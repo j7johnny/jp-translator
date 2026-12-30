@@ -303,6 +303,16 @@ class DownloadsPageTest {
         assertEquals(PackPlan.bytes(Feature.entries, ModelPack.LIGHT, all), ui.packBytes[ModelPack.LIGHT])
     }
 
+    /** 換了組合、新的還沒下載：現在頂替的那幾個還在用，不能說可以刪。 */
+    @Test
+    fun modelsStillStandingInAreNotRemovable() {
+        assertEquals(emptyList<String>(), PackPlan.removable(ModelPack.LIGHT, all, setOf(hy, sense, ocr)).map { it.id })
+        assertEquals(listOf(hy), PackPlan.removable(ModelPack.LIGHT, all, setOf(hy, plamo, sense, ocr)).map { it.id })
+        // 只有 Whisper 會自己判斷兩種語言：SenseVoice 下載好之前還要用它
+        assertFalse(whisper in PackPlan.removable(ModelPack.MANGA, all, setOf(hy, gal, haas, whisper, ocr)).map { it.id })
+        assertTrue(whisper in PackPlan.removable(ModelPack.MANGA, all, setOf(hy, gal, haas, whisper, sense, ocr)).map { it.id })
+    }
+
     @Test
     fun downloadsUiKeepsPinnedModelsAndSaysSo() {
         val pinned = mapOf(ModePlan.key(UseCase.CAMERA, ModelSlot.LLM) to gal)

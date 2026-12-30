@@ -298,9 +298,17 @@ class SubtitleService : LifecycleService() {
 
         // 翻譯跟不上時，把排隊中的幾句合併成一次翻譯，字幕才不會越來越落後
         val translatorJob = lifecycleScope.launch {
-            for (first in queue) {
+            // 合併時遇到另一種語言的那一句，留給下一輪
+            var held: Heard? = null
+            while (true) {
+                val first = held ?: queue.receiveCatching().getOrNull() ?: break
+                held = null
                 val batch = mutableListOf(first)
-                while (true) batch += queue.tryReceive().getOrNull() ?: break
+                while (held == null) {
+                    val next = queue.tryReceive().getOrNull() ?: break
+                    // 中文和日文混在一起的話，整批會被當成同一種語言（日文沒翻，或中文被拿去翻）
+                    if (next.ev.result.lang == first.ev.result.lang) batch += next else held = next
+                }
                 val from = batch.first().ev.result.lang
                 val text = batch.joinToString(if (from == Lang.JA || from == Lang.ZH) "" else " ") { it.ev.result.text }
                 val id = nextId++

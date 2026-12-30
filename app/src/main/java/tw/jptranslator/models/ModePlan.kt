@@ -176,11 +176,13 @@ object ModePlan {
 
 /** 依目前的設定與已下載的模型，替每種用法挑模型（[ModePlan.choose] 接上實際的資料）。 */
 class ModelChooser(private val models: ModelManager, private val settings: tw.jptranslator.core.SettingsStore) {
-    fun choose(useCase: UseCase, slot: ModelSlot, accept: (ModelSpec) -> Boolean = { true }): ModePlan.Choice =
-        ModePlan.choose(
-            useCase, slot, models.models.value, models::isInstalled, settings.current.pinned(useCase, slot), accept,
-            preferId = Recommended.model(useCase, slot, settings.current.pack),
-        )
+    fun choose(useCase: UseCase, slot: ModelSlot, accept: (ModelSpec) -> Boolean = { true }): ModePlan.Choice {
+        val pack = settings.current.pack
+        val main = Recommended.model(useCase, slot, pack)
+        // 建議的翻譯模型只會另一個方向時，這個方向照建議清單上「反過來用的」那一個
+        val prefer = if (slot == ModelSlot.LLM && models.spec(main)?.let(accept) == false) Recommended.otherWay(useCase, pack) ?: main else main
+        return ModePlan.choose(useCase, slot, models.models.value, models::isInstalled, settings.current.pinned(useCase, slot), accept, preferId = prefer)
+    }
 
     /** [spec] 現在被哪些用法的哪一樣用到（自動挑到的或指定的）。 */
     fun usedBy(spec: ModelSpec): List<kotlin.Pair<UseCase, ModelSlot>> =

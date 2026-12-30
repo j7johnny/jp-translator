@@ -60,6 +60,7 @@ import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.core.ASR_PRESETS
 import tw.jptranslator.core.CloudProvider
+import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.ui.components.Banner
@@ -331,6 +332,7 @@ internal fun cloudAsrStatus(s: Settings): String {
 @Composable
 internal fun CloudAsrSection(s: Settings, open: String?, onToggle: (String) -> Unit) {
     val g = App.graph
+    val messenger = LocalMessenger.current
     SettingsGroup(
         "雲端語音辨識",
         footer = "選用。本機的語音辨識無法使用、或選「雲端優先」時，改用相容 OpenAI 的語音辨識 API。",
@@ -344,6 +346,9 @@ internal fun CloudAsrSection(s: Settings, open: String?, onToggle: (String) -> U
             highlight = s.cloudAsrEnabled,
         ) {
             SwitchItem("使用雲端語音辨識", s.cloudAsrEnabled, { v -> g.settings.update { it.copy(cloudAsrEnabled = v) } })
+            if (s.cloudAsrEnabled && s.engineMode == EngineMode.LOCAL_ONLY) {
+                HelpText("現在是「只用本機」，聲音不會送到雲端；改成別的才會用到這裡的服務。", Modifier.then(GroupContent))
+            }
             AnimatedVisibility(s.cloudAsrEnabled) {
                 Column {
                     val url = s.cloudAsrBaseUrl.trimEnd('/')
@@ -354,8 +359,23 @@ internal fun CloudAsrSection(s: Settings, open: String?, onToggle: (String) -> U
                             ASR_PRESETS.map { it.baseUrl to it.label },
                             url,
                             { chosen ->
-                                ASR_PRESETS.firstOrNull { it.baseUrl == chosen }?.let { preset ->
-                                    g.settings.update { it.copy(cloudAsrBaseUrl = preset.baseUrl, cloudAsrModel = preset.model) }
+                                ASR_PRESETS.firstOrNull { it.baseUrl == chosen && chosen != url }?.let { preset ->
+                                    // 這裡填的金鑰是給原本那一家的，不能跟著送到新的那一家
+                                    val before = g.settings.current
+                                    g.settings.update { it.copy(cloudAsrBaseUrl = preset.baseUrl, cloudAsrModel = preset.model, cloudAsrApiKey = "") }
+                                    if (before.cloudAsrApiKey.isNotBlank()) {
+                                        messenger.show("換成 ${preset.label}，原本的金鑰已清掉", "復原") {
+                                            g.settings.update {
+                                                // 換了之後又改過（例如填了新的金鑰）就不動
+                                                val untouched = it.cloudAsrBaseUrl == preset.baseUrl && it.cloudAsrModel == preset.model && it.cloudAsrApiKey.isBlank()
+                                                if (!untouched) it else it.copy(
+                                                    cloudAsrBaseUrl = before.cloudAsrBaseUrl,
+                                                    cloudAsrModel = before.cloudAsrModel,
+                                                    cloudAsrApiKey = before.cloudAsrApiKey,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             },
                         )

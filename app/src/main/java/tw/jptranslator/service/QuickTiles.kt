@@ -68,7 +68,12 @@ abstract class StartTileService : TileService() {
     }
 
     private fun open() {
-        val intent = startIntent(this, HomeActivity.EXTRA_START, tabKey)
+        // 安全模式（上次一打開就閃退）沒有任何元件：只把 App 打開，讓它顯示原因
+        val intent = if (App.ready) {
+            startIntent(this, HomeActivity.EXTRA_START, tabKey)
+        } else {
+            Intent(this, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= 34) {
                 startActivityAndCollapse(

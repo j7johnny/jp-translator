@@ -403,7 +403,7 @@ class VideoSubtitleRunner(
     }
 
     /** 沒有本機語音模型、改用雲端辨識時的名稱；沒開雲端語音辨識是 null。 */
-    private fun cloudAsrName(): String? = graph.settings.current.takeIf { it.cloudAsrEnabled }?.cloudAsrModel?.ifBlank { null }
+    private fun cloudAsrName(): String? = graph.settings.current.takeIf { it.cloudAsrUsable }?.cloudAsrModel?.ifBlank { null }
 
     // ── 第一階段：辨識 ───────────────────────────────────────────
 

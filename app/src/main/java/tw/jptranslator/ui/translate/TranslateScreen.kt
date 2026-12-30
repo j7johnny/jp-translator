@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,6 +62,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import tw.jptranslator.App
 import tw.jptranslator.core.Lang
@@ -73,6 +77,7 @@ import tw.jptranslator.ui.components.EmptyState
 import tw.jptranslator.ui.components.FeaturePage
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PagePadding
+import tw.jptranslator.ui.components.findActivity
 import tw.jptranslator.ui.components.isProMode
 import tw.jptranslator.ui.components.rememberResumeTick
 import tw.jptranslator.ui.engine.EngineChip
@@ -205,6 +210,20 @@ fun TranslateScreen(incomingText: String?, onIncomingConsumed: () -> Unit) {
         }
     }
 
+    // 離開這一頁（換分頁、開別的頁、App 退到背景）就停止收音：看不到收音列時不能還在聽。只是旋轉螢幕的話繼續
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(vm, lifecycle) {
+        fun leave() {
+            if (context.findActivity()?.isChangingConfigurations != true) vm.leave()
+        }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) leave() }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            leave()
+        }
+    }
+
     // 從系統設定開了權限再回來：面板收掉，直接開始聽
     val tick = rememberResumeTick()
     LaunchedEffect(tick) {
@@ -304,14 +323,14 @@ fun TranslateScreen(incomingText: String?, onIncomingConsumed: () -> Unit) {
             when (which) {
                 SpeechSheet.INTRO -> SpeechIntroContent(
                     micGranted = hasMic(),
-                    cloudSpeech = settings.cloudAsrEnabled,
+                    cloudSpeech = settings.cloudAsrUsable,
                     onLater = later,
                     onStart = {
                         g.settings.update { it.copy(speechBetaSeen = true) }
                         if (hasMic()) wanted?.let(::begin) ?: later() else askMic()
                     },
                 )
-                SpeechSheet.PERMISSION -> MicPermissionContent(cloudSpeech = settings.cloudAsrEnabled, onGrant = ::askMic, onLater = later)
+                SpeechSheet.PERMISSION -> MicPermissionContent(cloudSpeech = settings.cloudAsrUsable, onGrant = ::askMic, onLater = later)
                 SpeechSheet.MODEL -> SpeechModelContent(
                     onDownloads = {
                         later()

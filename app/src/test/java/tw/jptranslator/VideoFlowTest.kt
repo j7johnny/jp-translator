@@ -740,6 +740,36 @@ class VideoFlowTest {
         assertEquals(HeatLevel.HOT, g.state.level)
     }
 
+    /** 等降溫的時候調的是即時翻譯的溫度：和背景工作無關，要照樣等到降溫。 */
+    @Test
+    fun changingUnrelatedLimitsKeepsCooling() = runBlocking {
+        var t = 0L
+        var limits = HeatLimits.STANDARD
+        var temp = 42f
+        val g = HeatGovernor(
+            { HeatReading(temp) }, { t },
+            {
+                t += it
+                if (t > 40_000) temp = 40.5f // 低於停的溫度、還沒降到可以繼續的
+                if (t > 60_000) limits = limits.copy(liveSlow = 39f)
+                if (t > 200_000) temp = 38.9f
+            },
+            limits = { limits },
+        )
+        val rested = g.pace(HeatGovernor.Lane(), 1000)
+        assertTrue("$rested", rested >= 200_000)
+    }
+
+    /** 電池到 45 度：不管怎麼設定都要停，降 1.5 度才解除。 */
+    @Test
+    fun theTopTemperatureAlwaysStops() {
+        assertFalse(Heat.overMax(null, true))
+        assertFalse(Heat.overMax(44.9f, false))
+        assertTrue(Heat.overMax(45f, false))
+        assertTrue(Heat.overMax(43.6f, true))
+        assertFalse(Heat.overMax(43.5f, true))
+    }
+
     @Test
     fun liveTranslationFollowsTheLimits() {
         val h = HeatLimits.RELAXED

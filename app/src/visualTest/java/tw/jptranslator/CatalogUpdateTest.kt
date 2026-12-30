@@ -206,10 +206,15 @@ class CatalogUpdateTest {
         u.refresh(CatalogUpdater.BEFORE_DOWNLOAD_MS)
         assertEquals(4, server.requestCount)
         // 比較舊的清單（網站的快取）不能蓋掉新的
-        server.enqueue(MockResponse().setBody(real().text()))
+        repeat(2) { server.enqueue(MockResponse().setBody(real().text())) }
         u.refresh(0)
         assertEquals(rev + 5, u.remote!!.revision)
         assertNull(u.state.value.error)
+        // 第一個網址還是舊的、第二個已經更新了：用第二個
+        server.enqueue(MockResponse().setBody(real().text()))
+        server.enqueue(MockResponse().setBody(recommending("new-llm", rev + 6, llm()).text()))
+        u.refresh(0)
+        assertEquals(rev + 6, u.remote!!.revision)
     }
 
     @Test
@@ -308,6 +313,45 @@ class CatalogUpdateTest {
         val later = manager()
         assertTrue(later.isInstalled("new-llm"))
         assertTrue(later.spec("new-llm")!!.delisted)
+    }
+
+    /** 傳到一半按取消：馬上停（連線一起切斷），狀態不會再變；馬上重新下載也能完成。 */
+    @Test
+    fun cancellingHalfwayStopsAndCanStartAgain() = runBlocking {
+        val m = manager()
+        val body = "G".repeat(200_000)
+        val good = java.security.MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).joinToString("") { "%02x".format(it) }
+        val spec = Catalogs.toSpec(llm())!!.copy(files = listOf(tw.jptranslator.models.ModelFile("m.gguf", server.url("/m").toString(), body.length.toLong(), good)))
+        // 每秒只給一點點：不切斷的話要傳一百多秒
+        server.enqueue(MockResponse().setBody(body).throttleBody(1_000, 1, java.util.concurrent.TimeUnit.SECONDS))
+        val part = File(m.fileOf(spec, spec.files[0]).path + ".part")
+        m.download(spec)
+        withTimeout(20_000) { while (part.length() == 0L) delay(20) }
+        m.cancel(spec.id)
+        assertEquals(InstallState.NotInstalled, m.states.value[spec.id])
+        // 馬上又按下載：接著傳（伺服器不支援的話從頭來），不會和前一次的混在一起
+        server.enqueue(MockResponse().setBody(body))
+        m.download(spec)
+        withTimeout(20_000) { while (m.states.value[spec.id] is InstallState.Downloading) delay(20) }
+        assertEquals(InstallState.Installed, m.states.value[spec.id])
+        assertEquals(body, m.fileOf(spec, spec.files[0]).readText())
+        assertFalse(m.hasActiveDownloads)
+    }
+
+    /** 建議的翻譯模型只會日翻中時，中翻日用清單上指定的那一個（下載了的話），不是固定的順序。 */
+    @Test
+    fun theOtherDirectionFollowsTheList() {
+        val d = real()
+        val manga = d.packs.getValue("MANGA")
+        val m = manager()
+        LiveCatalog.remote = Catalogs.parse(d.copy(packs = d.packs + ("MANGA" to manga + ("default" to manga["default"].orEmpty() + (Catalogs.REVERSE to "gemma-4-e4b")))).text(), 999)
+        val settings = tw.jptranslator.core.SettingsStore(RuntimeEnvironment.getApplication())
+        settings.update { it.copy(pack = ModelPack.MANGA) }
+        for (id in listOf(Recommended.GALTRANSL, Recommended.HY_MT3, "gemma-4-e4b")) install(m, m.spec(id)!!)
+        val chooser = tw.jptranslator.models.ModelChooser(m, settings)
+        assertEquals("gemma-4-e4b", Recommended.otherWay(UseCase.CAMERA, ModelPack.MANGA))
+        assertEquals(Recommended.GALTRANSL, chooser.choose(UseCase.CAMERA, ModelSlot.LLM).spec?.id)
+        assertEquals("gemma-4-e4b", chooser.choose(UseCase.CAMERA, ModelSlot.LLM) { it.promptStyle.onlyFrom == null }.spec?.id)
     }
 
     @Test

@@ -345,6 +345,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
         liveBusy = true
         viewModelScope.launch(Dispatchers.Default) {
+            var cancelled = false
             try {
                 val found = g.ocr.recognize(frame, _ui.value.source, UseCase.CAMERA, g.settings.current.mergeVertical)
                 val timing = g.ocr.lastTiming.value
@@ -364,6 +365,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 _debug.update { it.copy(ocr = timing) }
                 lastLiveError = null
             } catch (e: CancellationException) {
+                cancelled = true
                 throw e
             } catch (e: Throwable) {
                 // 下一格會再試；同樣的錯只記一次
@@ -373,7 +375,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     AppLog.e("相機", "即時辨識失敗：$why", e, where = "階段：辨識（即時）\n畫面：${frame.width}×${frame.height}")
                 }
             } finally {
-                frame.recycle()
+                // 取消時辨識可能還在別的執行緒讀這張圖：不能收掉，留給系統回收
+                if (!cancelled) frame.recycle()
                 liveBusy = false
             }
         }
@@ -381,6 +384,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 拍下目前畫面（或從相簿選的照片），完整辨識並翻譯所有文字。 */
     fun freeze(bitmap: Bitmap) {
+        // 還在讀的相簿照片不要了：讀好時會蓋掉這一張
+        loadJob?.cancel()
         // 舊照片不手動 recycle：辨識或雲端精翻可能還在用它，交給 GC 回收
         cloudJob?.cancel()
         _ui.update {
@@ -392,6 +397,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** 「按住翻譯」：按下按鈕，暫停在目前的畫面並開始翻譯。 */
     fun holdStart(bitmap: Bitmap?) {
         if (bitmap == null || _ui.value.frozen != null) return
+        loadJob?.cancel()
         cloudJob?.cancel()
         _ui.update {
             it.copy(frozen = bitmap, holding = true, frozenBlocks = emptyList(), frozenInks = emptyList(), liveItems = emptyList(), liveInks = emptyList(), cloud = null)
@@ -430,7 +436,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (_ui.value.frozen === bitmap) blocks.want(sorted.filter { it.translatable }.map { it.text })
             } catch (e: CancellationException) {
-                _ui.update { it.copy(analyzing = false) }
+                // 換成別張照片了：那一張自己會更新
+                _ui.update { if (it.frozen === bitmap) it.copy(analyzing = false) else it }
                 throw e
             } catch (e: Throwable) {
                 val msg = "文字辨識失敗：${e.message ?: "原因不明"}。可以再拍一次試試"
@@ -440,8 +447,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var loadJob: Job? = null
+
     fun loadImage(uri: Uri) {
-        viewModelScope.launch {
+        // 又選了一張：前一張不要了，不然比較慢讀好的舊照片會蓋掉新的
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             val bmp = withContext(Dispatchers.IO) {
                 runCatching {
                     val src = ImageDecoder.createSource(getApplication<Application>().contentResolver, uri)
@@ -457,6 +468,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             if (bmp == null) {
                 _ui.update { it.copy(message = "無法開啟這張照片") }
             } else {
+                loadJob = null // 讀好了：freeze() 只取消別的
                 freeze(bmp)
             }
         }

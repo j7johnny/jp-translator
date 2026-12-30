@@ -318,6 +318,10 @@ data class Settings(
     fun cloudReady(p: CloudProvider): Boolean =
         (cloudKey(p).isNotBlank() || p.keyOptional) && cloudBaseUrl(p).isNotBlank() && cloudModelId(p).isNotBlank()
 
+    /** 現在可以把聲音送給雲端辨識：開關開著、有網址，而且不是「只用本機」（那時什麼都不能送出去）。 */
+    val cloudAsrUsable: Boolean
+        get() = cloudAsrEnabled && cloudAsrBaseUrl.isNotBlank() && engineMode != EngineMode.LOCAL_ONLY
+
     /** 雲端語音辨識的金鑰：沒有另外填時，網址和某家翻譯服務相同就共用那把（例如 OpenAI、Groq） */
     val cloudAsrKey: String
         get() = cloudAsrApiKey.trim().ifBlank {

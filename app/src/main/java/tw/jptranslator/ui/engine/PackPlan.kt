@@ -153,10 +153,34 @@ object PackPlan {
     /**
      * 已經下載、但 [pack] 用不到的模型：可以刪掉釋放空間。
      * 自己匯入的、專業模式裡指定給某個功能的（[pinned]）不算，那是使用者自己要留的。
+     * 建議的還沒下載好時，現在頂替它的那一個也不算：刪了的話，新的下載完之前這個功能就不能用了。
      */
     fun removable(pack: ModelPack, catalog: List<ModelSpec>, installed: Set<String>, pinned: Collection<String> = emptyList()): List<ModelSpec> {
         val wanted = Recommended.allIds(pack).toSet()
-        return catalog.filter { downloadable(it) && it.id in installed && it.id !in wanted && it.id !in pinned }
+        val inUse = standIns(pack, catalog, installed)
+        return catalog.filter { downloadable(it) && it.id in installed && it.id !in wanted && it.id !in pinned && it.id !in inUse }
+    }
+
+    /** [pack] 建議的還沒下載時，實際上由哪些已經下載的頂替（和 [ModePlan.choose] 挑的一樣）。 */
+    private fun standIns(pack: ModelPack, catalog: List<ModelSpec>, installed: Set<String>): Set<String> {
+        val out = HashSet<String>()
+        fun fill(u: UseCase, slot: ModelSlot, wanted: String?, accept: (ModelSpec) -> Boolean = { true }) {
+            if (wanted == null || wanted in installed) return
+            ModePlan.choose(u, slot, catalog, { it.id in installed }, accept = accept, preferId = wanted).spec?.let { out += it.id }
+        }
+        for (u in UseCase.entries) {
+            for (slot in ModePlan.slots(u)) fill(u, slot, Recommended.model(u, slot, pack))
+            fill(u, ModelSlot.LLM, Recommended.otherWay(u, pack)) { it.promptStyle.onlyFrom == null }
+        }
+        // 「自己判斷語言」要同時會兩種語言的（和 AsrEngine.modelFor(null) 一樣）：建議的那個還沒下載時，留著現在頂替的
+        val both = { s: ModelSpec -> s.languages.size > 1 && s.autoDetect }
+        val auto = Recommended.allIds(pack).filter { id -> catalog.any { it.id == id && it.kind == ModelKind.ASR && both(it) } }
+        if (auto.none { it in installed }) {
+            for (u in UseCase.entries) for (slot in ModePlan.slots(u).filter { it.kind == ModelKind.ASR }) {
+                ModePlan.choose(u, slot, catalog, { it.id in installed }, accept = both).spec?.let { out += it.id }
+            }
+        }
+        return out
     }
 
     /**
@@ -166,10 +190,12 @@ object PackPlan {
      */
     fun change(from: ModelPack, to: ModelPack, catalog: List<ModelSpec>, installed: Set<String>, hasPins: Boolean): PackChange {
         val kept = Feature.entries.filter { ready(it, from, catalog, installed) }
+        val download = missing(Feature.ids(kept, to), catalog, installed)
         return PackChange(
             from, to, kept,
-            download = missing(Feature.ids(kept, to), catalog, installed),
-            removable = removable(to, catalog, installed),
+            download = download,
+            // 說的是下載完之後可以刪的
+            removable = removable(to, catalog, installed + download.map { it.id }).filter { it.id in installed },
             resetsPins = hasPins,
         )
     }

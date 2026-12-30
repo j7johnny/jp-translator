@@ -39,6 +39,10 @@ enum class Heat {
             celsius >= limits.liveSlow || (previous != NORMAL && celsius > limits.liveSlow - 1f) -> WARM
             else -> NORMAL
         }
+
+        /** 電池太燙、一定要停：到 [HeatLimits.MAX_C] 開始，低 1.5 度才解除（[previous] 是上次的）。 */
+        fun overMax(celsius: Float?, previous: Boolean): Boolean =
+            celsius != null && (celsius >= HeatLimits.MAX_C || (previous && celsius > HeatLimits.MAX_C - 1.5f))
     }
 }
 
@@ -54,6 +58,13 @@ class ThermalWatch(context: Context, private val limits: () -> HeatLimits = { He
     private var celsius: Float? = null
     private val _heat = MutableStateFlow(system)
     val heat: StateFlow<Heat> = _heat.asStateFlow()
+
+    /** 電池到了 [HeatLimits.MAX_C]：不管怎麼設定、有沒有按「繼續」都要停，降下來之後才能再開始。 */
+    private val _over = MutableStateFlow(false)
+    val over: StateFlow<Boolean> = _over.asStateFlow()
+
+    /** 上次用的界線：只有即時翻譯的界線改了才重新判斷。 */
+    private var used = limits()
 
     init {
         runCatching {
@@ -85,11 +96,18 @@ class ThermalWatch(context: Context, private val limits: () -> HeatLimits = { He
 
     /** 溫度的設定改了：照新的界線重新看一次，不用等電池溫度變。要在主執行緒上呼叫。 */
     fun limitsChanged() {
-        battery = Heat.ofBattery(celsius ?: return, Heat.NORMAL, limits())
+        val lines = limits()
+        // 改的是背景工作的溫度：正在等降溫的即時翻譯不能因此提早繼續
+        val same = lines.liveSlow == used.liveSlow && lines.livePause == used.livePause
+        used = lines
+        if (same) return
+        battery = Heat.ofBattery(celsius ?: return, Heat.NORMAL, lines)
         publish()
     }
 
     private fun publish() {
-        _heat.value = maxOf(system, battery)
+        _over.value = Heat.overMax(celsius, _over.value)
+        // 到了上限、還沒降下來：就算剛把界線調高也算很熱
+        _heat.value = if (_over.value) Heat.HOT else maxOf(system, battery)
     }
 }

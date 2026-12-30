@@ -212,9 +212,11 @@ internal fun rememberVideoReadiness(options: VideoOptionsState, kind: JobKind = 
     val useFast = pro && options.fast && lang == Lang.JA && quick != null && !kind.imported
     val quickState = states[FAST_ASR]
     val hasAsr = remember(states, settings, lang, kind) {
-        kind.imported || g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrEnabled
+        kind.imported || g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrUsable
     }
-    val canTranslate = remember(states, settings, from) { g.translator.localModel(UseCase.VIDEO_SUBTITLE, from) != null || settings.cloudReady }
+    val canTranslate = remember(states, settings, from) { 
+        g.translator.localModel(UseCase.VIDEO_SUBTITLE, from) != null || (settings.cloudReady && settings.engineMode != EngineMode.LOCAL_ONLY)
+    }
     val anyLocal = remember(states, settings) { g.translator.localModel(UseCase.VIDEO_SUBTITLE) != null }
     val normal = remember(states, settings, lang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE) }
     return VideoReadiness(

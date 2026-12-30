@@ -12,6 +12,7 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,16 +51,18 @@ class SystemAsr(private val context: Context) {
     suspend fun transcribe(samples: FloatArray, lang: Lang): String = mutex.withLock {
         if (!available()) throw AsrException("這支手機沒有內建的離線語音辨識（Android System Intelligence 可能被停用了）")
         val tag = tagOf(lang)
-        val rec = withContext(Dispatchers.Main) {
-            runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrElse {
-                throw AsrException("無法啟動內建語音辨識：${it.message}")
-            }
-        }
+        // 一建立就記下來：剛建立好就被取消的話，下面也收得到，系統的辨識服務才不會一直留著
+        var made: SpeechRecognizer? = null
         try {
+            val rec = withContext(Dispatchers.Main) {
+                runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrElse {
+                    throw AsrException("無法啟動內建語音辨識：${it.message}")
+                }.also { made = it }
+            }
             ensureLanguage(rec, tag, lang)
             recognize(rec, samples, tag)
         } finally {
-            withContext(Dispatchers.Main) { runCatching { rec.destroy() } }
+            withContext(NonCancellable + Dispatchers.Main) { runCatching { made?.destroy() } }
         }
     }
 
@@ -111,6 +114,23 @@ class SystemAsr(private val context: Context) {
 
     private suspend fun recognize(rec: SpeechRecognizer, samples: FloatArray, tag: String): String {
         val pipe = ParcelFileDescriptor.createPipe()
+        var feeding = false
+        try {
+            return recognize(rec, samples, tag, pipe) { feeding = true }
+        } finally {
+            runCatching { pipe[0].close() }
+            // 開始寫之後由寫的那一邊自己關
+            if (!feeding) runCatching { pipe[1].close() }
+        }
+    }
+
+    private suspend fun recognize(
+        rec: SpeechRecognizer,
+        samples: FloatArray,
+        tag: String,
+        pipe: Array<ParcelFileDescriptor>,
+        onFeed: () -> Unit,
+    ): String {
         val intent = baseIntent(tag)
             .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
             .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
@@ -153,6 +173,7 @@ class SystemAsr(private val context: Context) {
         }
         // 把錄音寫進 pipe：比即時快（每 0.1 秒的聲音停 10 毫秒），最後補 1.5 秒靜音讓它判斷說完了
         val pcm = toPcm16(samples)
+        onFeed()
         thread(name = "system-asr-feed") {
             runCatching {
                 ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { os ->
@@ -169,7 +190,6 @@ class SystemAsr(private val context: Context) {
         }
         val audioMs = samples.size * 1000L / AudioFormat.SAMPLE_RATE
         val text = withTimeoutOrNull(audioMs + 15_000) { done.await() }
-        runCatching { pipe[0].close() }
         return text ?: partial.get().ifBlank { throw AsrException("內建語音辨識沒有回應") }
     }
 

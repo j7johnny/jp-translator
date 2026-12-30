@@ -131,6 +131,9 @@ class App : Application() {
     companion object {
         lateinit var graph: AppGraph
             private set
+
+        /** 元件建好了。上次一打開就閃退、這次在安全模式時沒有 [graph]。 */
+        val ready: Boolean get() = ::graph.isInitialized
     }
 }
 

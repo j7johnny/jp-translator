@@ -117,9 +117,10 @@ class CatalogUpdater(
         triedAt = now
         _state.update { it.copy(checking = true, error = null) }
         try {
-            val (text, next) = withContext(Dispatchers.IO) { fetch() }
+            val newest = maxOf(remote?.revision ?: 0, Catalogs.BUILT_IN_REVISION)
+            val (text, next) = withContext(Dispatchers.IO) { fetch(newest) }
             saved = saved.copy(checkedAt = now)
-            if (next.revision >= maxOf(remote?.revision ?: 0, Catalogs.BUILT_IN_REVISION)) {
+            if (next.revision >= newest) {
                 if (next.revision != remote?.revision) AppLog.i("模型清單", "更新到 ${next.revision}・${next.models.size} 個模型")
                 next.problems.forEach { AppLog.w("模型清單", "略過：$it") }
                 withContext(Dispatchers.IO) { writeSafely(file, text) }
@@ -208,9 +209,10 @@ class CatalogUpdater(
         }
     }
 
-    /** 照順序試每一個網址，第一個讀得懂的就用。 */
-    private fun fetch(): Pair<String, RemoteCatalog> {
+    /** 照順序試每一個網址，第一個讀得懂的就用；比手上的（[newest]）舊的話（網頁剛更新、還沒散佈完）再試下一個。 */
+    private fun fetch(newest: Long): Pair<String, RemoteCatalog> {
         var last: Exception? = null
+        var old: Pair<String, RemoteCatalog>? = null
         for (url in urls) {
             try {
                 val request = Request.Builder().url(url).header("User-Agent", "JpTranslator-Android").build()
@@ -220,14 +222,16 @@ class CatalogUpdater(
                     if (source.request(MAX_BYTES + 1)) throw IOException("清單太大")
                     source.readUtf8()
                 }
-                return text to Catalogs.parse(text, appVersion)
+                val found = text to Catalogs.parse(text, appVersion)
+                if (found.second.revision >= newest) return found
+                if (old == null) old = found
             } catch (e: CatalogException) {
                 last = e
             } catch (e: IOException) {
                 if (last !is CatalogException) last = e
             }
         }
-        throw last ?: IOException("沒有網址")
+        return old ?: throw last ?: IOException("沒有網址")
     }
 
     private fun save() {

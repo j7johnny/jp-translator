@@ -130,10 +130,7 @@ class AsrEngine(
 
     fun hasLocalModel(lang: Lang?, useCase: UseCase = UseCase.CONVERSATION): Boolean = modelFor(lang, useCase) != null
 
-    private fun cloudEnabled(): Boolean {
-        val s = settings.current
-        return s.cloudAsrEnabled && s.cloudAsrBaseUrl.isNotBlank()
-    }
+    private fun cloudEnabled(): Boolean = settings.current.cloudAsrUsable
 
     /** 預先載入常用的辨識模型，第一次說話時就不用等。 */
     suspend fun warmUp(lang: Lang?, useCase: UseCase = UseCase.CONVERSATION) {
@@ -184,7 +181,7 @@ class AsrEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!partial && cloudEnabled() && s.engineMode != EngineMode.LOCAL_ONLY) {
+            if (!partial && cloudEnabled()) {
                 transcribeCloud(samples, lang)
             } else {
                 throw AsrException(e.message ?: "語音辨識失敗")
@@ -237,6 +234,8 @@ class AsrEngine(
 
     private suspend fun transcribeCloud(samples: FloatArray, lang: Lang?): AsrResult {
         val s = settings.current
+        // 剛剛決定用雲端、還沒送出去時切成「只用本機」：不送了
+        if (!s.cloudAsrUsable) throw AsrException("現在是「只用本機」，不會把聲音送到雲端")
         val t0 = System.currentTimeMillis()
         val raw = cloudAsr.transcribe(s.cloudAsrBaseUrl, s.cloudAsrKey, s.cloudAsrModel, samples, lang)
         val detected = lang ?: Lang.detect(raw)

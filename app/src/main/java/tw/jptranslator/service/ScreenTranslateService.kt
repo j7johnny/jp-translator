@@ -58,6 +58,7 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.App
 import tw.jptranslator.R
 import tw.jptranslator.core.Heat
+import tw.jptranslator.core.HeatLimits
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.engine.ocr.OcrBlock
@@ -366,6 +367,8 @@ class ScreenTranslateService : LifecycleService() {
         }
         // 手機變熱：即時翻譯放慢、很熱就先暫停，並提醒可以結束
         lifecycleScope.launch { g.thermal.heat.collect { onHeat(it) } }
+        // 很熱時自己按了繼續、結果燙到上限：一定要停
+        lifecycleScope.launch { g.thermal.over.collect { if (it) onHeat(Heat.HOT) } }
         // 名詞表改了：螢幕上的譯文都用新的名詞表重翻
         lifecycleScope.launch {
             g.glossary.version.drop(1).collect {
@@ -571,6 +574,13 @@ class ScreenTranslateService : LifecycleService() {
 
     private fun togglePause() {
         if (mode != ScreenMode.LIVE) return
+        if (paused && g.thermal.over.value) {
+            // 電池已經到上限：不能硬要繼續，降溫後會自動開始
+            pausedByHeat = true
+            updateStatus()
+            bubble?.showNotice("手機太燙了", "電池超過 ${HeatLimits.MAX_C.toInt()}°C 時不能繼續即時翻譯，降溫後會自動開始。", "結束螢幕翻譯") { stopSelf() }
+            return
+        }
         // 自己按了：不管是不是因為太熱暫停的，都照使用者的意思
         pausedByHeat = false
         paused = !paused

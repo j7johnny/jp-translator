@@ -136,7 +136,9 @@ class HeatGovernor(
         readAt = t
         val r = read()
         val lines = limits()
-        val previous = if (lines == used) state.level else HeatLevel.COOL
+        // 只看背景工作的界線：調即時翻譯的溫度時，正在降溫的工作不能因此提早繼續
+        val same = lines.slow == used.slow && lines.half == used.half && lines.stop == used.stop && lines.resume == used.resume
+        val previous = if (same) state.level else HeatLevel.COOL
         used = lines
         return publish(HeatState(HeatRule.level(r, previous, lines), r.batteryC))
     }

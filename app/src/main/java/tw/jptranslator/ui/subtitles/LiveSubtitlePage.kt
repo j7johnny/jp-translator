@@ -211,7 +211,7 @@ internal fun rememberLiveSubtitleState(autoStart: Boolean, onAutoStartConsumed: 
     val grantNotify = rememberAsk(Manifest.permission.POST_NOTIFICATIONS) { answered++ }
 
     // ── 模型：語音辨識和翻譯都要有 ──
-    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang, UseCase.LIVE_SUBTITLE) || settings.cloudAsrEnabled }
+    val hasAsr = remember(states, settings, autoLang) { g.asr.hasLocalModel(lang, UseCase.LIVE_SUBTITLE) || settings.cloudAsrUsable }
     val canTranslate = remember(states, settings) {
         val local = g.translator.localModel(UseCase.LIVE_SUBTITLE) != null
         when (settings.engineMode) {
@@ -457,7 +457,7 @@ internal fun LiveSetup(modifier: Modifier = Modifier) {
     val settings by g.settings.state.collectAsState()
     val states by g.models.states.collectAsState()
     val hasAsr = remember(states, settings) {
-        g.asr.hasLocalModel(if (settings.subtitleAutoLang) null else FIXED_LANG, UseCase.LIVE_SUBTITLE) || settings.cloudAsrEnabled
+        g.asr.hasLocalModel(if (settings.subtitleAutoLang) null else FIXED_LANG, UseCase.LIVE_SUBTITLE) || settings.cloudAsrUsable
     }
     if (!hasAsr) AsrMissingBanner(UseCase.LIVE_SUBTITLE, modifier)
 }

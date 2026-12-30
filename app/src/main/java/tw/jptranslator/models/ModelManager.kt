@@ -16,9 +16,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import tw.jptranslator.core.AppLog
@@ -79,6 +82,12 @@ class ModelManager(
     private var custom: List<CustomModel> = loadCustom()
 
     private val jobs = ConcurrentHashMap<String, Job>()
+
+    /** 同一個模型一次只有一個工作在寫檔案：取消後馬上又按下載時，新的要等舊的真的停下來，才不會兩個一起接著寫同一個暫存檔。 */
+    private val writing = ConcurrentHashMap<String, Mutex>()
+
+    /** 正在傳的連線：按取消時一起切斷，不用等它收到下一批資料（網路很慢時可能要一分鐘）。 */
+    private val calls = ConcurrentHashMap<String, Call>()
 
     /** 正在傳檔案的模型：清單這時候換了也不能動它。 */
     private val transferring = ConcurrentHashMap<String, ModelSpec>()
@@ -226,17 +235,21 @@ class ModelManager(
                 ?: File(fileOf(spec, f).path + ".part").takeIf { it.exists() }?.length() ?: 0L
             (f.size - done).coerceAtLeast(0)
         }
-        if (needed + 200L * 1024 * 1024 > freeBytes()) {
+        // 同時在下載的也還要用掉空間：不先扣掉的話，「全部下載」時每一個都以為放得下，最後一起把手機塞滿
+        val reserved = _states.value.entries.sumOf { (id, s) ->
+            if (id != spec.id && s is InstallState.Downloading && jobs.containsKey(id)) (s.total - s.downloaded).coerceAtLeast(0) else 0L
+        }
+        if (needed + reserved + 200L * 1024 * 1024 > freeBytes()) {
             val message = "儲存空間不足：還需要 ${formatBytes(needed)}"
             AppLog.e(
                 "下載", "${spec.shortName} 沒有開始下載：$message", user = downloadFailureKey(spec, message),
-                where = "階段：下載前檢查空間\n模型：${spec.shortName}（${spec.id}）\n還要下載：${formatBytes(needed)}（另外保留 200 MB）\n手機可用：${formatBytes(freeBytes())}",
+                where = "階段：下載前檢查空間\n模型：${spec.shortName}（${spec.id}）\n還要下載：${formatBytes(needed)}（另外保留 200 MB）\n其他正在下載的還要：${formatBytes(reserved)}\n手機可用：${formatBytes(freeBytes())}",
             )
             setPending(spec.id, false)
             setState(spec.id, InstallState.Failed(message))
             return
         }
-        setState(spec.id, InstallState.Downloading(0, spec.totalBytes))
+        setState(spec.id, InstallState.Downloading((spec.totalBytes - needed).coerceAtLeast(0), spec.totalBytes))
         setPending(spec.id, true)
         AppLog.i("下載", "開始：${spec.shortName}・${formatBytes(spec.totalBytes)}・還要下載 ${formatBytes(needed)}")
         // 下載到哪裡（哪個檔案、伺服器回什麼、收到多少）：失敗時寫進紀錄檔，專業模式的「詳細」看得到
@@ -244,35 +257,45 @@ class ModelManager(
         // 先登記再啟動（LAZY），結束時只移除自己這一筆，而且在更新狀態之前移除：
         // 下載服務看到狀態改變時，才不會以為還有下載在進行而一直不結束
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val self = coroutineContext[Job]
+            val self = coroutineContext[Job]!!
+            // 只有還登記著的那一個可以更新狀態：取消之後又重新下載的話，舊的結果不能蓋到新的上面
+            fun over() = jobs.remove(spec.id, self)
             try {
                 runCatching { beforeDownload?.invoke() }.onFailure { if (it is CancellationException) throw it }
-                // 清單可能剛換過：照最新的下載點
-                val now = spec(spec.id)?.takeIf { !it.custom } ?: spec
-                transferring[spec.id] = now
-                var base = 0L
-                for ((i, f) in now.files.withIndex()) {
-                    downloadWithRetry(now, f, base, i, trace)
-                    base += f.size
+                writing.getOrPut(spec.id) { Mutex() }.withLock {
+                    try {
+                        // 清單可能剛換過：照最新的下載點
+                        val now = spec(spec.id)?.takeIf { !it.custom } ?: spec
+                        transferring[spec.id] = now
+                        var base = 0L
+                        for ((i, f) in now.files.withIndex()) {
+                            downloadWithRetry(now, f, base, i, trace)
+                            base += f.size
+                        }
+                        record(now)
+                    } finally {
+                        transferring.remove(spec.id)
+                    }
                 }
-                record(now)
-                jobs.remove(spec.id, self)
-                setPending(spec.id, false)
-                setState(spec.id, InstallState.Installed)
-                AppLog.i("下載", "完成：${spec.shortName}")
+                if (over()) {
+                    setPending(spec.id, false)
+                    setState(spec.id, InstallState.Installed)
+                    AppLog.i("下載", "完成：${spec.shortName}")
+                } else {
+                    // 按取消時剛好全部傳完了：檔案是齊的，照實顯示
+                    refreshStates()
+                }
             } catch (e: CancellationException) {
                 // cancel() 已經更新過狀態；這裡只處理其他原因的取消
-                if (jobs.remove(spec.id, self)) setState(spec.id, InstallState.NotInstalled)
+                if (over()) setState(spec.id, InstallState.NotInstalled)
                 throw e
             } catch (e: Throwable) {
-                jobs.remove(spec.id, self)
+                if (!over()) return@launch
                 // 畫面上只有一句話（不帶檔名：檔名裡有模型名稱）；完整的經過和原始錯誤在紀錄檔
                 val message = downloadFailureMessage(e)
                 AppLog.e("下載", "${spec.shortName} 下載失敗：$message", e, user = downloadFailureKey(spec, message), where = trace.describe())
                 setPending(spec.id, false)
                 setState(spec.id, InstallState.Failed(message))
-            } finally {
-                transferring.remove(spec.id)
             }
         }
         jobs[spec.id] = job
@@ -283,6 +306,7 @@ class ModelManager(
     fun cancel(id: String) {
         setPending(id, false)
         jobs.remove(id)?.cancel()
+        calls.remove(id)?.cancel()
         setState(id, InstallState.NotInstalled)
     }
 
@@ -301,6 +325,8 @@ class ModelManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
+                // 按了取消、連線被切斷：不是網路的問題，不要重試
+                coroutineContext.ensureActive()
                 val have = if (part.exists()) part.length() else 0L
                 if (have > before) stalled = 0
                 if (!DownloadRetry.retryable(e) || stalled >= DownloadRetry.MAX_STALLED) throw e
@@ -311,7 +337,7 @@ class ModelManager(
                     "${spec.shortName} 中斷：${downloadFailureMessage(e)}。${wait / 1000} 秒後自動接著下載（連續第 $stalled 次沒有進度）",
                     detail = trace.describe() + "\n原始錯誤：" + e,
                 )
-                setState(spec.id, InstallState.Downloading(progressBase + have, spec.totalBytes, waiting = true))
+                setProgress(spec.id, coroutineContext[Job], InstallState.Downloading(progressBase + have, spec.totalBytes, waiting = true))
                 delay(wait)
             }
         }
@@ -344,7 +370,12 @@ class ModelManager(
             .apply { if (have > 0) header("Range", "bytes=$have-") }
             .build()
 
-        http.newCall(request).execute().use { resp ->
+        val call = http.newCall(request)
+        calls[spec.id] = call
+        // 剛好在登記之前按了取消的話，cancel() 沒有切到這一條
+        if (coroutineContext[Job]?.isActive == false) calls.remove(spec.id, call)
+        coroutineContext.ensureActive()
+        call.execute().use { resp ->
             trace.responded(resp.code, resp.message, partial = resp.code == 206)
             if (resp.code == 416 && have > 0) {
                 // 伺服器說「沒辦法從這裡接著傳」：留下來的那一半和伺服器上的對不起來，丟掉重新下載
@@ -365,13 +396,14 @@ class ModelManager(
                         coroutineContext.ensureActive()
                         val n = input.read(buf)
                         if (n < 0) break
+                        coroutineContext.ensureActive()
                         out.write(buf, 0, n)
                         have += n
                         trace.progress(have)
                         val now = System.currentTimeMillis()
                         if (now - lastReport > 250) {
                             lastReport = now
-                            setState(spec.id, InstallState.Downloading(progressBase + have, spec.totalBytes))
+                            setProgress(spec.id, coroutineContext[Job], InstallState.Downloading(progressBase + have, spec.totalBytes))
                         }
                     }
                 }
@@ -518,6 +550,11 @@ class ModelManager(
 
     private fun setState(id: String, state: InstallState) {
         _states.update { it + (id to state) }
+    }
+
+    /** 下載中的進度。[job] 已經被取消（或換成新的一次）就不更新，不然畫面會停在「下載中」。 */
+    private fun setProgress(id: String, job: Job?, state: InstallState.Downloading) {
+        _states.update { if (job != null && jobs[id] === job) it + (id to state) else it }
     }
 
     companion object {

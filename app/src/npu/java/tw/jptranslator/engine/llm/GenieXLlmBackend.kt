@@ -304,6 +304,8 @@ class GenieXLlmBackend(
                 decodeUs += ((it.promptTimeMs + it.decodeTimeMs) * 1000).toLong()
             }
             val err = error
+            // 已經產生了一些才出錯：照樣交出去，但記下來（譯文可能不完整）
+            if (err != null && !stopped && tokens > 0) Log.w(TAG, "NPU 產生到第 $tokens 個 token 時出錯，譯文可能不完整", err)
             val status = when {
                 err == null || stopped || tokens > 0 -> tokens
                 tooLong(err) -> LlamaNative.ERR_PROMPT_TOO_LONG

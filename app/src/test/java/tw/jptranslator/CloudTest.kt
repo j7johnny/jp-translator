@@ -16,6 +16,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import tw.jptranslator.core.CloudProvider
+import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.cloud.CloudConfig
@@ -179,6 +180,15 @@ class CloudTest {
         val c = CloudConfig(CloudProvider.CUSTOM, "", "local-model", base)
         assertEquals("早安", OpenAiCompatCloud().translate(c, "おはよう", Lang.JA, Lang.ZH, emptyList(), Purpose.CONVERSATION) {})
         assertNull("沒有金鑰就不送 Authorization", taken().single().getHeader("Authorization"))
+    }
+
+    /** 「只用本機」時，就算開著雲端語音辨識也不能把聲音送出去。 */
+    @Test
+    fun localOnlyNeverUsesCloudSpeech() {
+        val s = Settings(cloudAsrEnabled = true)
+        for (m in EngineMode.entries) assertEquals("$m", m != EngineMode.LOCAL_ONLY, s.copy(engineMode = m).cloudAsrUsable)
+        assertFalse(s.copy(cloudAsrEnabled = false).cloudAsrUsable)
+        assertFalse(s.copy(cloudAsrBaseUrl = " ").cloudAsrUsable)
     }
 
     @Test

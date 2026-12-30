@@ -372,7 +372,7 @@ class TranslateViewModel(app: Application) : AndroidViewModel(app) {
     // ── 用說的 ──
 
     /** 有沒有可以聽 [lang] 的語音辨識（null：要能自己判斷兩種語言）。本機模型或雲端語音辨識都算。 */
-    fun speechReady(lang: Lang?): Boolean = g.asr.hasLocalModel(lang, UseCase.CONVERSATION) || g.settings.current.cloudAsrEnabled
+    fun speechReady(lang: Lang?): Boolean = g.asr.hasLocalModel(lang, UseCase.CONVERSATION) || g.settings.current.cloudAsrUsable
 
     /**
      * 開始收音。[lang]：說的是哪一種語言，null 是自己判斷；[continuous]：連續對話，一句說完繼續聽，不用每句按。
@@ -461,6 +461,11 @@ class TranslateViewModel(app: Application) : AndroidViewModel(app) {
         listenJob?.cancel()
         listenJob = null
         _listening.value = null
+    }
+
+    /** 離開翻譯頁：停止收音。已經按了「說完了」的那一句照樣辨識完（這時早就沒在收音了）。 */
+    fun leave() {
+        if (_listening.value?.recognizing != true) cancelListening()
     }
 
     private fun now(): Long = SystemClock.elapsedRealtime()
