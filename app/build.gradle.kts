@@ -109,6 +109,30 @@ val extractQnnExtra by tasks.registering(Sync::class) {
     into(qnnExtraDir)
 }
 
+// Material 圖示：完整的圖示庫有一萬多個圖示，App 只用到一百多個，沒有 R8 的話會整包進 APK。
+// 發行版只打包原始碼裡有 import 的那些（自動掃描，新增圖示不用改這裡）；圖示的內容不變，其他程式庫也完全不動。
+// debug 版用完整的，Android Studio 才找得到還沒用過的圖示。漏掉的話發行版會編譯失敗，不會到手機上才出錯。
+val iconsVersion = "1.7.8"
+val iconsFull by configurations.creating { isTransitive = false }
+val usedIcons = provider {
+    val import = Regex("""^import androidx\.compose\.material\.icons\.([a-z.]+)\.([A-Z0-9_]\w*)""", RegexOption.MULTILINE)
+    fileTree("src") { include("**/*.kt") }.files
+        .flatMap { f -> import.findAll(f.readText()).map { "${it.groupValues[1].replace('.', '/')}/${it.groupValues[2]}Kt.class" } }
+        .toSortedSet()
+}
+val trimIcons by tasks.registering(Jar::class) {
+    archiveFileName = "material-icons-used.jar"
+    destinationDirectory = layout.buildDirectory.dir("generated/icons")
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    inputs.property("usedIcons", usedIcons)
+    from({ iconsFull.map { aar -> zipTree(zipTree(aar).matching { include("classes.jar") }.singleFile) } })
+    val base = "androidx/compose/material/icons/"
+    // META-INF 的 kotlin_module 要留著：Kotlin 編譯器靠它找到 Icons.Outlined.Xxx 這種擴充屬性
+    include { it.isDirectory || it.path.startsWith("META-INF/") || it.path.removePrefix(base) in usedIcons.get() }
+    includeEmptyDirs = false
+}
+
 // 發行版簽章（選用）：在專案根目錄的 keystore.properties 填 storeFile、storePassword、keyAlias、keyPassword
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -203,6 +227,11 @@ android {
     }
 
     packaging {
+        dex {
+            // minSdk 28 以上預設把 dex 原封不動放進 APK（不壓縮）；這個 App 的 dex 超過 100 MB，壓縮後約三分之一。
+            // 只是包裝方式不同：安裝時系統會解出同樣的 dex 再編譯，執行的程式碼完全一樣。
+            useLegacyPackaging = true
+        }
         jniLibs {
             // ggml 會在執行時從 nativeLibraryDir 載入最適合這顆 CPU 的後端 .so，
             // 所以原生函式庫要解壓到檔案系統，不能留在 APK 裡
@@ -239,6 +268,10 @@ android {
                 "/META-INF/INDEX.LIST",
                 // GraalVM 用的反射設定，Android 用不到
                 "/META-INF/native-image/**",
+                // BouncyCastle（pdfbox 帶進來的）裡 Picnic、SIKE 兩種後量子密碼的參數表，共 4 MB。
+                // 只有用這兩種演算法時才會讀，PDF 不會用到（PackagingTest 會檢查）；程式碼都留著
+                "/org/bouncycastle/pqc/crypto/picnic/*.properties",
+                "/org/bouncycastle/pqc/crypto/sike/*.properties",
             )
         }
     }
@@ -303,7 +336,11 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation("androidx.compose.material:material-icons-core:$iconsVersion")
+    // 完整的圖示庫只給 debug 版；發行版用挑過的（見上面的 trimIcons）
+    debugImplementation("androidx.compose.material:material-icons-extended:$iconsVersion")
+    iconsFull("androidx.compose.material:material-icons-extended-android:$iconsVersion@aar")
+    releaseImplementation(files(trimIcons))
     debugImplementation("androidx.compose.ui:ui-tooling")
     if (visualCheck) {
         testImplementation("org.robolectric:robolectric:4.18.1")
