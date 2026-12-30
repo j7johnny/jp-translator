@@ -188,7 +188,7 @@ object ModelCatalog {
             files = listOf(
                 ModelFile(
                     "sensevoice-npu-15s.onnx",
-                    "https://github.com/j7johnny/rice-ball-translater/releases/download/npu-models/sensevoice-npu-15s.onnx",
+                    "https://github.com/j7johnny/rice-ball-translator/releases/download/npu-models/sensevoice-npu-15s.onnx",
                     937_411_963,
                 ),
                 hf(SENSE_VOICE, "tokens.txt", 315_894),

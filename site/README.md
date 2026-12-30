@@ -2,8 +2,8 @@
 
 App 要下載模型時，會先讀這裡的 `models.json`，拿到**現在推薦哪些模型、去哪裡下載**。改這個檔案就好，不用發新版 App。
 
-- App 讀的網址：<https://j7johnny.github.io/rice-ball-translater/models.json>（讀不到時改讀 `main` 分支上的同一個檔案）
-- 給人看的網頁：<https://j7johnny.github.io/rice-ball-translater/>
+- App 讀的網址：<https://j7johnny.github.io/rice-ball-translator/models.json>（讀不到時改讀 `main` 分支上的同一個檔案）
+- 給人看的網頁：<https://j7johnny.github.io/rice-ball-translator/>
 
 第一次要先打開 GitHub Pages：repo 的 **Settings → Pages → Build and deployment → Source** 選 **GitHub Actions**。
 
