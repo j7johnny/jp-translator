@@ -1,15 +1,20 @@
 package tw.jptranslator.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -24,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -120,6 +127,51 @@ fun SettingsItem(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+}
+
+/**
+ * 可以展開的一列：收著時只有標題和現在的狀態（[value]、[body]），點了在原地展開 [content]。
+ * 設定很多的頁面用它，一眼看得完有哪些項目。
+ */
+@Composable
+fun ExpandItem(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    body: String? = null,
+    icon: ImageVector? = null,
+    value: String? = null,
+    /** 狀態用重點色（例如「使用中」）。 */
+    highlight: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth()) {
+        SettingsItem(
+            title,
+            Modifier
+                .clickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展開", onClick = onToggle)
+                .semantics { stateDescription = if (expanded) "已展開" else "已收起" },
+            body = body,
+            icon = icon,
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (value != null) {
+                        Text(
+                            value,
+                            style = if (highlight) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyMedium,
+                            color = if (highlight) scheme.primary else scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = scheme.onSurfaceVariant)
+                }
+            },
+        )
+        AnimatedVisibility(expanded) { Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), content = content) }
+    }
 }
 
 /** 開關的一列。整列都可以點。 */

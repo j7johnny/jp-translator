@@ -1,5 +1,19 @@
 package tw.jptranslator
 
+import android.graphics.BitmapFactory
+import tw.jptranslator.ui.theme.AppTheme
+import com.github.takahirom.roborazzi.captureRoboImage
+import java.io.File
+import org.junit.Assert.assertTrue
+import kotlin.math.abs
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import org.junit.Assert.assertEquals
+import androidx.compose.ui.test.performTextInput
+import tw.jptranslator.ui.settings.cloudStatus
+import tw.jptranslator.core.CloudProvider
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -96,16 +110,77 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
 
     // ── 各個主題 ─────────────────────────────────────────────────
 
+    /** 例外：雲端服務的名字（通義千問 Qwen）裡有模型的名字。這是人自己要選的服務，簡易模式也要看得到。 */
+    private val cloudNames = CloudProvider.entries.map { it.label }
+
     @Test
     fun engine() {
         standardModels()
-        shot("S9-settings-engine") { EngineSettingsScreen() }
+        shot("S9-settings-engine", allow = cloudNames) { EngineSettingsScreen() }
+    }
+
+    /** 填過兩家雲端：收著時就看得到哪一家在用、選了哪個模型。 */
+    private fun withClouds(block: () -> Unit) {
+        val before = g.settings.current
+        g.settings.update {
+            it.copy(
+                cloudProvider = CloudProvider.GEMINI,
+                cloudKeys = mapOf(CloudProvider.GEMINI to "test-key", CloudProvider.OPENAI to "test-key"),
+                cloudAsrEnabled = true,
+            )
+        }
+        try {
+            block()
+        } finally {
+            g.settings.update { before }
+        }
     }
 
     @Test
-    fun engineBottom() {
+    fun engineClouds() {
         standardModels()
-        shot("S9-settings-engine-bottom", before = toBottom) { EngineSettingsScreen() }
+        withClouds { shot("S9-settings-engine-clouds", before = toBottom, allow = cloudNames) { EngineSettingsScreen() } }
+    }
+
+    @Test
+    fun engineCloudOpen() {
+        standardModels()
+        withClouds { shot("S9-settings-engine-cloud-open", before = toBottom, allow = cloudNames) { EngineSettingsScreen(CloudProvider.CUSTOM.name) } }
+    }
+
+    @Test
+    fun engineSourceOpen() {
+        standardModels()
+        pro()
+        shot("S9-settings-engine-source-open") { EngineSettingsScreen("mode") }
+    }
+
+    /** 第一次填金鑰的那一家直接開始用；已經有在用的，填別家不會被換掉。 */
+    @Test
+    fun fillingTheFirstKeyStartsUsingIt() {
+        if (dark) return
+        val before = g.settings.current
+        try {
+            rule.setContent { AppTheme { EngineSettingsScreen(CloudProvider.GEMINI.name) } }
+            rule.onNodeWithText("Gemini API 金鑰").performScrollTo().performTextInput("k1")
+            rule.waitForIdle()
+            assertEquals(CloudProvider.GEMINI, g.settings.current.cloudProvider)
+            assertEquals("使用中", cloudStatus(g.settings.current, CloudProvider.GEMINI))
+            // 換展開 OpenAI：Gemini 收起來
+            rule.onNodeWithText("OpenAI（GPT）").performScrollTo().performClick()
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(1000)
+            rule.onNodeWithText("Gemini API 金鑰").assertDoesNotExist()
+            rule.onNodeWithText("OpenAI API 金鑰").performScrollTo().performTextInput("k2")
+            rule.waitForIdle()
+            assertEquals(CloudProvider.GEMINI, g.settings.current.cloudProvider)
+            assertEquals("已設定", cloudStatus(g.settings.current, CloudProvider.OPENAI))
+            rule.onNodeWithText("改用這一家").performScrollTo().performClick()
+            rule.waitForIdle()
+            assertEquals(CloudProvider.OPENAI, g.settings.current.cloudProvider)
+        } finally {
+            g.settings.update { before }
+        }
     }
 
     private fun withGlossaries(block: () -> Unit) {
@@ -135,7 +210,36 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
     @Test
     fun appearance() = shot("S9-settings-appearance") { AppearanceScreen() }
 
-    // ── 換個口味 ─────────────────────────────────────────
+    /** 手指按著拖滑桿、還沒放開，示意圖就要跟著變；往左拖看得出原文、往右拖糊成一片。 */
+    @Test
+    fun previewFollowsTheSlider() {
+        shot("S9-settings-appearance-drag-start") { AppearanceScreen() }
+        val slider = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))[0]
+        // 示意圖上面那一行，譯文右邊還看得到原文的地方：相鄰的點差多少
+        val at = rule.onNodeWithContentDescription("譯文蓋在畫面上的樣子").fetchSemanticsNode().boundsInRoot
+        fun texture(shot: File): Int {
+            val px = BitmapFactory.decodeFile(shot.path)
+            fun light(x: Int, y: Int) = (px.getPixel(x, y) shr 8) and 0xFF
+            val xs = (at.left + at.width * 0.70f).toInt() until (at.left + at.width * 0.88f).toInt()
+            val y = (at.top + at.height * 0.76f).toInt()
+            return xs.maxOf { x -> (y - 6..y + 6).maxOf { abs(light(x, it) - light(x - 6, it)) } }
+        }
+        val seen = mutableListOf<Int>()
+        slider.performTouchInput { down(Offset(width * 0.6f, centerY)) }
+        for ((i, x) in listOf(0.02f, 0.3f, 0.6f, 0.98f).withIndex()) {
+            slider.performTouchInput { moveTo(Offset(width * x, centerY)) }
+            rule.mainClock.advanceTimeBy(200)
+            val file = File(out, "S9-settings-appearance-drag$i-$suffix.png")
+            rule.onRoot().captureRoboImage(file.path)
+            seen += texture(file)
+        }
+        slider.performTouchInput { up() }
+        rule.mainClock.advanceTimeBy(200)
+        println("拖動時示意圖上原文的清楚程度：$seen")
+        assertTrue("$seen", seen[0] > seen[1] + 20 && seen[1] > seen[2] + 5 && seen[2] >= seen[3])
+        assertEquals("放開才存", 95f, g.settings.current.overlayBlur.toFloat(), 5f)
+        g.settings.update { it.copy(overlayBlur = 60, overlayTint = 40) }
+    }
 
     @Test
     fun flavor() = shot("S9-flavor") { FlavorPage(Flavor.PLUM, Flavor.PLUM, busy = false, onPick = {}, onApply = {}, onReset = {}, onBack = {}) }

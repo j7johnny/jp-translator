@@ -1,5 +1,7 @@
 package tw.jptranslator.ui.models
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,11 +19,13 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,12 +43,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
 import tw.jptranslator.core.ModelPack
 import tw.jptranslator.models.CatalogState
+import tw.jptranslator.models.CatalogUpdater
 import tw.jptranslator.models.InstallState
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
@@ -99,6 +108,8 @@ fun DownloadsScreen() {
     val online by g.catalog.state.collectAsState()
     val update by g.catalog.update.collectAsState()
     LaunchedEffect(Unit) { g.catalog.refreshAsync() }
+    val checkCatalog = rememberCatalogCheck()
+    val openCatalog = rememberOpenCatalogPage()
     // 回到這一頁時重新量一次剩餘空間（可能在別的 App 清過）
     val tick = rememberResumeTick()
     val free = remember(states, tick) { g.models.freeBytes() }
@@ -131,7 +142,8 @@ fun DownloadsScreen() {
             onOpenPins = { nav.openModels() },
             onOpenLibrary = { nav.openModels(it) },
             onCleanUp = { confirmCleanUp = true },
-            onCheckCatalog = { g.catalog.refreshAsync(0) },
+            onCheckCatalog = checkCatalog,
+            onOpenCatalog = openCatalog,
             onAcceptUpdate = { g.catalog.accept() },
             onSkipUpdate = { g.catalog.later() },
         ),
@@ -185,6 +197,7 @@ internal class DownloadsActions(
     val onCancel: (Feature) -> Unit = {},
     val onDownloadAll: () -> Unit = {},
     val onCheckCatalog: () -> Unit = {},
+    val onOpenCatalog: () -> Unit = {},
     val onAcceptUpdate: () -> Unit = {},
     val onSkipUpdate: () -> Unit = {},
     // 以下只有專業模式用得到
@@ -215,8 +228,8 @@ internal fun DownloadsContent(
                 "大小是四個功能全部下載的合計，好幾個功能共用的只算一次。換組合前會先告訴你要多下載多少。",
                 Modifier.padding(horizontal = PagePadding + 8.dp),
             )
-            CatalogLine(online, actions.onCheckCatalog)
         }
+        CatalogGroup(online, actions.onCheckCatalog, actions.onOpenCatalog)
 
         // 兩個以上的功能還沒準備好時，給一顆一次下載全部的。放在各功能上面：不用捲到底就看得到
         if (ui.waiting > 1 && !ui.downloading && ui.missingBytes > 0) {
@@ -280,21 +293,75 @@ internal fun DownloadsContent(
     }
 }
 
-/** 推薦的模型是哪一天的清單，可以馬上再檢查一次。 */
+/**
+ * 線上的推薦清單：是哪一天的、什麼時候檢查過，一顆「更新清單」馬上再讀一次，結果跳訊息說明；也可以打開網頁看整份清單。
+ * 「下載內容」和模型庫都有。
+ */
 @Composable
-private fun CatalogLine(state: CatalogState, onCheck: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = PagePadding + 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        HelpText(catalogText(state), Modifier.weight(1f))
-        TextButton(onClick = onCheck, enabled = !state.checking) { Text(if (state.checking) "檢查中…" else "檢查更新") }
+internal fun CatalogGroup(state: CatalogState, onCheck: () -> Unit, onOpenList: () -> Unit) {
+    SettingsGroup("推薦的模型清單", footer = "推薦哪些模型、去哪裡下載會隨時更新，不用等 App 更新。平常打開這一頁就會自動檢查。") {
+        Column(Modifier.fillMaxWidth().padding(horizontal = PagePadding, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column {
+                Text(if (state.updated.isEmpty()) "App 內建的清單" else "${state.updated} 的清單", style = MaterialTheme.typography.bodyLarge)
+                HelpText(catalogText(state), color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(onClick = onCheck, enabled = !state.checking) {
+                    if (state.checking) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (state.checking) "檢查中…" else "更新清單")
+                }
+                TextButton(onClick = onOpenList) { Text("在網頁上看清單") }
+            }
+        }
     }
 }
 
-internal fun catalogText(state: CatalogState): String {
-    val which = if (state.updated.isEmpty()) "App 內建的推薦清單" else "${state.updated} 的推薦清單"
+internal fun catalogText(state: CatalogState, zone: ZoneId = ZoneId.systemDefault()): String {
+    val last = if (state.checkedAt > 0) "上次檢查：" + CHECKED.format(Instant.ofEpochMilli(state.checkedAt).atZone(zone)) else "還沒有檢查過"
     return when {
-        state.error != null -> "${state.error}，先用上次讀到的。".takeIf { state.updated.isNotEmpty() } ?: "${state.error}，先用$which。"
-        state.needsApp > 0 -> "$which。另外有 ${state.needsApp} 個模型要更新 App 才能用。"
-        else -> "$which。"
+        state.error != null -> "${state.error}，先用這一份" + if (state.checkedAt > 0) "。$last" else ""
+        state.needsApp > 0 -> "$last。另外有 ${state.needsApp} 個模型要更新 App 才能用"
+        else -> last
+    }
+}
+
+private val CHECKED = DateTimeFormatter.ofPattern("M/d HH:mm")
+
+/** 按了「更新清單」：馬上讀一次，用訊息說結果。「下載內容」和模型庫共用。 */
+@Composable
+internal fun rememberCatalogCheck(): () -> Unit {
+    val g = App.graph
+    val messenger = LocalMessenger.current
+    val scope = rememberCoroutineScope()
+    return {
+        scope.launch {
+            val before = g.catalog.remote?.revision
+            g.catalog.refresh(0)
+            val now = g.catalog.state.value
+            messenger.show(
+                when {
+                    now.error != null -> "${now.error}，請晚一點再試"
+                    g.catalog.remote?.revision == before -> "已經是最新的清單"
+                    else -> "清單更新好了（${now.updated}）"
+                },
+            )
+        }
+    }
+}
+
+/** 打開網頁看整份清單。 */
+@Composable
+internal fun rememberOpenCatalogPage(): () -> Unit {
+    val context = LocalContext.current
+    val messenger = LocalMessenger.current
+    return {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CatalogUpdater.PAGE_URL))) }
+            .onFailure { messenger.show("找不到可以開網頁的 App") }
     }
 }
 

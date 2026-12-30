@@ -72,6 +72,7 @@ fun ModelLibraryScreen(kind: ModelKind) {
         return
     }
     LaunchedEffect(Unit) { g.catalog.refreshAsync() }
+    val online by g.catalog.state.collectAsState()
     val llmStatus by g.llm.status.collectAsState()
     val ocrError by g.ocr.paddleError.collectAsState()
     val ocrTiming by g.ocr.lastTiming.collectAsState()
@@ -106,6 +107,7 @@ fun ModelLibraryScreen(kind: ModelKind) {
     val available = mine.filter { states[it.id] != InstallState.Installed && !it.custom }
 
     SubPage(kindLabel(kind), onBack = nav.back) {
+        CatalogGroup(online, rememberCatalogCheck(), rememberOpenCatalogPage())
         if (kind == ModelKind.LLM) {
             (llmStatus as? LlmStatus.Error)?.let {
                 Banner(it.message, Modifier.padding(horizontal = PagePadding), tone = Tone.ERROR, title = "翻譯模型載入失敗")

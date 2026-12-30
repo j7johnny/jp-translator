@@ -64,7 +64,7 @@ internal fun OverlayLookGroup(blur: Int, tint: Int, onChange: (blur: Int, tint: 
             { b = it.toInt() / STEP * STEP },
             0f..100f,
             "$b%",
-            body = "背景要糊到什麼程度。低：花紋大致還在；高：糊成一片。",
+            body = "隔著毛玻璃看原本的畫面。低：還認得出原文；高：糊成一片。",
             onValueChangeFinished = { onChange(b, t) },
         )
         SliderItem(
@@ -84,8 +84,7 @@ internal fun OverlayLookGroup(blur: Int, tint: Int, onChange: (blur: Int, tint: 
         }
     }
     HelpText(
-        "怎麼調都不會透出原文。本來就是單色的背景（白底的網頁、書頁）沒有東西可以糊，調了看起來會一樣。" +
-            "螢幕即時翻譯的底會比原本的白色暗一點，這樣才蓋得住原文。調整之後，新辨識到的字才會換。",
+        "螢幕即時翻譯的底會比原本的白色暗一點，這樣才蓋得住原文。調整之後，新辨識到的字才會換。",
         Modifier.padding(horizontal = PagePadding + 8.dp),
     )
 }
@@ -111,7 +110,7 @@ private fun OverlayPreview(blur: Int, tint: Int, live: Boolean, modifier: Modifi
 /** 螢幕即時翻譯的視窗最多多不透明（Android 12 起的規定）。 */
 private const val LIVE_ALPHA = 0.8f
 
-/** 示意用的假畫面：左邊是漸層加斜紋（像照片、漫畫的網點），右邊是純色；各有一行日文。 */
+/** 示意用的假畫面：上面是漸層加斜紋（像照片、漫畫的網點），下面是純色；各有一行日文，比譯文長，後半段看得到原文糊成什麼樣子。 */
 internal class OverlaySample(val bitmap: Bitmap, private val blocks: List<Pair<OcrBlock, String>>) {
     val dp: Float get() = 2f
 
@@ -128,10 +127,10 @@ internal class OverlaySample(val bitmap: Bitmap, private val blocks: List<Pair<O
             val canvas = Canvas(bitmap)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             // 上半：漸層加斜紋
-            paint.shader = LinearGradient(0f, 0f, W.toFloat(), H / 2f, Color.rgb(32, 96, 120), Color.rgb(214, 120, 52), Shader.TileMode.CLAMP)
+            paint.shader = LinearGradient(0f, 0f, W.toFloat(), H / 2f, Color.rgb(16, 52, 74), Color.rgb(112, 52, 40), Shader.TileMode.CLAMP)
             canvas.drawRect(0f, 0f, W.toFloat(), H / 2f, paint)
             paint.shader = null
-            paint.color = Color.argb(70, 255, 255, 255)
+            paint.color = Color.argb(48, 255, 255, 255)
             paint.strokeWidth = 6f
             var x = -H
             while (x < W) {

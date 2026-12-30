@@ -6,7 +6,7 @@ import kotlin.math.pow
 
 /**
  * 一塊字原本的樣子：底色 [background] 和字的顏色 [text]（都是不透明的 ARGB）、一個字大約多大 [size]（像素，0 = 不知道）、
- * 是不是直排 [vertical]（漫畫的對話框）。[fog] 是抹掉字、模糊過的背景，純色的背景沒有。
+ * 是不是直排 [vertical]（漫畫的對話框）。[fog] 是模糊過的原畫面，純色的沒有。
  * [veil] 是畫在半透明視窗上時用的底（螢幕即時翻譯），把會透出來的原文先扣掉。
  * 譯文照這些畫在原文的位置，看起來就像把原文直接換成中文（和系統「畫圈搜尋」的翻譯一樣），不用另外框起來。
  */
@@ -112,13 +112,14 @@ data class TextInk(
             return (max(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
         }
 
-        private fun luminance(c: Int): Double {
-            fun ch(v: Int): Double {
-                val s = v / 255.0
-                return if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
-            }
-            return 0.2126 * ch((c shr 16) and 0xFF) + 0.7152 * ch((c shr 8) and 0xFF) + 0.0722 * ch(c and 0xFF)
+        /** 0～255 對應的線性亮度。先算好：霧的每一格都要比對比，一直算次方太慢。 */
+        private val LINEAR = DoubleArray(256) { v ->
+            val s = v / 255.0
+            if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
         }
+
+        private fun luminance(c: Int): Double =
+            0.2126 * LINEAR[(c shr 16) and 0xFF] + 0.7152 * LINEAR[(c shr 8) and 0xFF] + 0.0722 * LINEAR[c and 0xFF]
 
         private fun delta(a: Int, b: Int): Int = max(
             abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)),

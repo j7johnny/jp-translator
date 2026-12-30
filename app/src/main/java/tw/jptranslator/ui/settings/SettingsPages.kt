@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Layers
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RiceBowl
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
@@ -64,6 +66,7 @@ import tw.jptranslator.models.shortModelName
 import tw.jptranslator.ui.common.CrashReportDialog
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.ChoiceItem
+import tw.jptranslator.ui.components.ExpandItem
 import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.PagePadding
@@ -194,22 +197,42 @@ private fun RowDivider() {
     HorizontalDivider(Modifier.padding(start = 56.dp))
 }
 
-/** 翻譯引擎：本機和雲端誰先用、雲端服務與金鑰、雲端模型、雲端語音辨識。簡易模式也是完整的。 */
+/**
+ * 翻譯引擎：本機和雲端誰先用、手機上的、每一家雲端服務、雲端語音辨識。簡易模式也是完整的。
+ * 全部收成一列一列，右邊寫現在的狀態：一眼看得出有哪些可以設定，點了才展開。一次只展開一列。
+ * [initiallyOpen]：一開始展開哪一列（截圖測試用）。
+ */
 @Composable
-fun EngineSettingsScreen() {
+fun EngineSettingsScreen(initiallyOpen: String? = null) {
     val g = App.graph
     val nav = LocalAppNav.current
     val s by g.settings.state.collectAsState()
     val npuError by g.llmBackend.npuError.collectAsState()
     val pro = isProMode()
+    var open by rememberSaveable { mutableStateOf(initiallyOpen) }
+    val toggle = { row: String -> open = if (open == row) null else row }
     SubPage("翻譯引擎", onBack = nav.back) {
-        SettingsGroup(
-            "翻譯來源",
-            // 引擎晶片只有專業模式看得到；簡易模式不提
-            footer = if (pro) "所有功能共用。每個功能用哪個本機模型，在那一頁上方的引擎晶片裡換。" else "所有功能共用。",
-        ) {
-            EngineMode.entries.forEach { mode ->
-                RadioItem(mode.label, s.engineMode == mode, { g.settings.update { it.copy(engineMode = mode) } }, body = mode.description)
+        SettingsGroup("先用哪一邊") {
+            ExpandItem(
+                "翻譯來源",
+                expanded = open == MODE_ROW,
+                onToggle = { toggle(MODE_ROW) },
+                body = "所有功能共用",
+                icon = Icons.Outlined.SwapVert,
+                value = s.engineMode.label,
+                highlight = true,
+            ) {
+                EngineMode.entries.forEach { mode ->
+                    RadioItem(
+                        mode.label,
+                        s.engineMode == mode,
+                        {
+                            g.settings.update { it.copy(engineMode = mode) }
+                            open = null
+                        },
+                        body = mode.description,
+                    )
+                }
             }
         }
         // 退回 CPU 對使用者來說照常能用，簡易模式不顯示（規格 S14）；NPU 的狀態在「NPU 加速」那一頁
@@ -226,10 +249,24 @@ fun EngineSettingsScreen() {
                 Banner(it, Modifier.padding(horizontal = PagePadding), tone = Tone.WARNING, title = "NPU 最近一次的錯誤（已改用 CPU）")
             }
         }
-        CloudSection(s)
-        CloudAsrSection(s)
+        SettingsGroup("手機上的（本機）") {
+            SettingsItem("組合和下載內容", value = s.pack.label, icon = Icons.Outlined.Download, onClick = { nav.openDownloads() })
+            if (pro) {
+                RowDivider()
+                SettingsItem("各功能使用的模型", body = pinnedLine(s), icon = Icons.Outlined.Layers, onClick = { nav.openModels() })
+            }
+            RowDivider()
+            SettingsItem("NPU 加速", body = npuLine(s, g.npuMaybe), icon = Icons.Outlined.Memory, onClick = { nav.openNpu() })
+            RowDivider()
+            SettingsItem("效能", body = performanceLine(s), icon = Icons.Outlined.Speed, onClick = { nav.open(Route(Page.PERFORMANCE)) })
+        }
+        CloudSection(s, open, toggle)
+        CloudAsrSection(s, open, toggle)
     }
 }
+
+/** 「翻譯來源」那一列的代號（展開的是哪一列）。 */
+private const val MODE_ROW = "mode"
 
 /** 語言與用語：譯文的用語、名詞表。 */
 @Composable

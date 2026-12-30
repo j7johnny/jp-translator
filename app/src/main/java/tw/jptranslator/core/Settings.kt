@@ -300,9 +300,11 @@ data class Settings(
         if (p == CloudProvider.CUSTOM) cloudCustomBaseUrl.trim() else p.baseUrl
 
     /** 目前選的雲端服務已經可以用（有金鑰、網址與模型） */
-    val cloudReady: Boolean
-        get() = (cloudKey().isNotBlank() || cloudProvider.keyOptional) &&
-            cloudBaseUrl().isNotBlank() && cloudModelId().isNotBlank()
+    val cloudReady: Boolean get() = cloudReady(cloudProvider)
+
+    /** [p] 這一家設定齊了沒（不一定是正在用的那一家）。 */
+    fun cloudReady(p: CloudProvider): Boolean =
+        (cloudKey(p).isNotBlank() || p.keyOptional) && cloudBaseUrl(p).isNotBlank() && cloudModelId(p).isNotBlank()
 
     /** 雲端語音辨識的金鑰：沒有另外填時，網址和某家翻譯服務相同就共用那把（例如 OpenAI、Groq） */
     val cloudAsrKey: String

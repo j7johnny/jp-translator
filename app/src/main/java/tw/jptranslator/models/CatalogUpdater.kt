@@ -246,6 +246,9 @@ class CatalogUpdater(
     private fun stateOf(r: RemoteCatalog?) = CatalogState(updated = r?.updated.orEmpty(), checkedAt = saved.checkedAt, needsApp = r?.needsApp?.size ?: 0)
 
     companion object {
+        /** 給人看的網頁（site/index.html）。 */
+        const val PAGE_URL = "https://j7johnny.github.io/jp-translator/"
+
         /** 先讀 GitHub Pages；還沒開、或暫時掛掉就直接讀 main 分支上的同一個檔案。 */
         val URLS = listOf(
             "https://j7johnny.github.io/jp-translator/models.json",

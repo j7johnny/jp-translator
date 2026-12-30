@@ -503,12 +503,12 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
     @Test
     fun overlayNight() = overlay("S4-overlay-night", Scene.night())
 
-    /** 兩個滑桿的效果：每一列是一種背景，由左到右是原本的畫面、霧化 0／60／100（底色 0）、霧化 60 底色 40／100。只畫底、不寫字。 */
+    /** 霧化程度的效果：每一列是一種背景，由左到右是原本的畫面、霧化 0／20／40／60／100（底色 0）、最後一格是預設。只畫底、不寫字。 */
     @Test
     fun fogLevels() {
         if (dark) return
         val scenes = listOf(Scene.busy(), Scene.night(), Scene.manga())
-        val levels = listOf(0 to 0, 60 to 0, 100 to 0, 60 to 40, 60 to 100)
+        val levels = listOf(0 to 0, 20 to 0, 40 to 0, 60 to 0, 100 to 0, 60 to 40)
         val w = scenes[0].bitmap.width
         val h = 520
         val bmp = Bitmap.createBitmap((w + 20) * (levels.size + 1), (h + 20) * scenes.size, Bitmap.Config.ARGB_8888)
