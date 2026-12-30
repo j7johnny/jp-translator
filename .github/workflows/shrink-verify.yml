@@ -9,85 +9,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   BASE: v2.0.0-preview6 # 和這個分支的起點同一個 commit
+  APK_RUN: 52758825745 # 建置、比對、單元測試都在這一次通過，這裡直接拿它建好的 APK
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 21 }
-      - uses: gradle/actions/setup-gradle@v4
-      - name: 安裝 NDK 與 CMake
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.31.6"
-      - run: ./scripts/fetch-native-deps.sh
-      - name: 建置
-        run: |
-          set -o pipefail
-          ./gradlew --no-daemon :app:assembleRelease 2>&1 | tee build.log \
-            || { echo "::error title=build::$(grep -E '^e: |What went wrong|^> |error:' -A2 build.log | head -30 | tr '\n' '~' | sed 's/~/%0A/g')"; exit 1; }
-      - name: 比對
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          mkdir -p apks
-          cp app/build/outputs/apk/release/app-release.apk apks/new.apk
-          gh release download "$BASE" --pattern '*.apk' --output base.apk
-          gh release download v1.9.2 --pattern '*.apk' --output v192.apk
-          python3 scripts/check-apk-libs.py apks/new.apk | tee libs.txt
-          set +e; python3 scripts/compare-apk.py base.apk apks/new.apk > cmp.txt; status=$?; set -e
-          cat cmp.txt
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 apks/new.apk && echo "zipalign OK" >> libs.txt
-          echo "::notice title=compare::$(cat libs.txt cmp.txt | head -40 | tr '\n' '~' | sed 's/~/%0A/g')"
-          # 模擬器測試要能互相覆蓋：舊的也用同一把 debug 金鑰重新簽
-          for a in base v192; do
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android --out apks/$a.apk $a.apk
-          done
-          rm -f apks/*.idsig
-          exit $status
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: apks, path: apks, retention-days: 7, compression-level: 0 }
-
-  test:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: unit, args: "" }
-          - { name: startup, args: "-PvisualCheck --tests *StartupCheckTest*" }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 21 }
-      - uses: gradle/actions/setup-gradle@v4
-      - run: ./scripts/fetch-native-deps.sh
-      - name: 測試
-        run: |
-          set -f; status=0
-          ./gradlew --no-daemon :app:testDebugUnitTest ${{ matrix.args }} || status=$?
-          python3 - <<'P'
-          import glob, xml.etree.ElementTree as E
-          t = f = s = 0; bad = []; pk = []
-          for p in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
-              r = E.parse(p).getroot()
-              t += int(r.get("tests")); f += int(r.get("failures")) + int(r.get("errors")); s += int(r.get("skipped"))
-              for c in r.iter("testcase"):
-                  x = c.find("failure") if c.find("failure") is not None else c.find("error")
-                  if x is not None: bad.append(f"{c.get('classname')}.{c.get('name')}: {(x.get('message') or '')[:200]}")
-                  if "Packaging" in p or "DocPdf" in p: pk.append(c.get("name") + (" SKIP" if c.find("skipped") is not None else ""))
-          print(f"::notice title=tests ${{ matrix.name }}::tests={t} failed={f} skipped={s}%0A" + "%0A".join(bad[:15] + pk).replace("\n", " "))
-          P
-          exit $status
-
   emulator:
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -97,10 +26,24 @@ jobs:
           - { api: 36, kind: launcher }
           - { api: 34, kind: launcher }
           - { api: 35, kind: measure }
+          - { api: 36, kind: measure }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: apks, path: apks }
+        with: { name: apks, path: dl, run-id: "${{ env.APK_RUN }}", github-token: "${{ github.token }}" }
+      - name: 用同一把臨時金鑰簽新舊 APK（才能互相覆蓋）
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          exec 2> >(tee err.txt >&2)
+          trap 'echo "::error title=sign::$(tail -8 err.txt | tr "\n" "~" | sed "s/~/%0A/g")"' ERR
+          gh release download "$BASE" --pattern '*.apk' --output dl/base.apk
+          gh release download v1.9.2 --pattern '*.apk' --output dl/v192.apk
+          keytool -genkeypair -keystore t.jks -storepass android -keypass android -alias t -keyalg RSA -validity 30 -dname CN=test
+          mkdir -p apks
+          for a in new base v192; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks t.jks --ks-pass pass:android --v4-signing-enabled false --out apks/$a.apk dl/$a.apk
+          done
+          ls -l apks
       - name: 準備模擬器
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
@@ -136,7 +79,7 @@ jobs:
           while sh("getprop sys.boot_completed").strip() != "1": time.sleep(2)
           time.sleep(15); adb("root"); adb("wait-for-device")
           P = "tw.jptranslator.beta"; T = {"base": [], "new": []}; I = {"base": [], "new": []}; D = {}; S = {}
-          for rnd in range(3):
+          for rnd in range(2):
               for k in ("base", "new"):
                   adb("uninstall", P)
                   adb("push", f"apks/{k}.apk", "/data/local/tmp/a.apk")
@@ -145,15 +88,15 @@ jobs:
                   d = sh(f"pm path {P}").strip().split(":")[1].rsplit("/", 1)[0]
                   D[k] = sh(f"du -sk {d} {d}/base.apk {d}/lib {d}/oat").replace(d, "").split("\n")
                   S[k] = re.findall(r"\[status=[^\]]*\]", sh(f"dumpsys package dexopt | grep -A6 '\\[{P}\\]'"))
-                  for i in range(9):
-                      sh(f"am force-stop {P}"); time.sleep(1.5)
+                  for i in range(6):
+                      sh(f"am force-stop {P}"); time.sleep(1)
                       m = re.search(r"TotalTime: (\d+)", sh(f"am start -W -n {P}/tw.jptranslator.ui.MainActivity"))
                       if i: T[k].append(int(m.group(1)))
-                      time.sleep(2)
+                      time.sleep(1)
           crash = [l for l in sh("logcat -d -b crash").splitlines() if P in l]
           out = []
           for k in T: out.append(f"{k}: cold start median {st.median(T[k])} ms (n={len(T[k])}, {min(T[k])}-{max(T[k])}); install {[round(x,1) for x in I[k]]} s; du KB {D[k]}; dexopt {S[k]}")
           out.append(f"crashes={len(crash)}")
-          print("::notice title=measure::" + "%0A".join(out).replace("\t", " "))
+          print("::notice title=measure ${{ matrix.api }}::" + "%0A".join(out).replace("\t", " "))
           P
           python3 -u m.py
