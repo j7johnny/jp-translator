@@ -1,0 +1,185 @@
+{
+    "defaults": {
+        "context": 4096,
+        "threads": 6,
+        "parallel": 4,
+        "asrThreads": 4,
+        "sampling": {
+            "temperature": 0.3,
+            "topK": 20.0,
+            "topP": 0.8,
+            "minP": 0.0,
+            "repeatPenalty": 1.05
+        }
+    },
+    "prompts": {
+        "CHAT": {
+            "label": "一般聊天模型",
+            "context": true,
+            "glossary": true,
+            "ja-zh": {
+                "system": "You are a professional translator. Translate the user's Japanese text into Traditional Chinese as used in Taiwan (Taiwan vocabulary such as 計程車, 捷運, 便利商店, 網路; never Simplified characters). Keep the tone of the original. Reply with the translation only: no quotes, notes, romanization or alternatives. The text may come from speech recognition or OCR and contain errors; translate the most plausible meaning. The text was just said in a face-to-face conversation.",
+                "user": "{原文}"
+            },
+            "zh-ja": {
+                "system": "You are a professional translator. Translate the user's Chinese text (Traditional Chinese, Taiwan usage) into natural Japanese, in polite です/ます form unless the original is clearly casual. Reply with the translation only: no quotes, notes, romanization or alternatives. The text may come from speech recognition or OCR and contain errors; translate the most plausible meaning. The text was just said in a face-to-face conversation.",
+                "user": "{原文}"
+            }
+        },
+        "HY_MT": {
+            "label": "HY-MT 翻譯模型",
+            "context": true,
+            "glossary": true,
+            "ja-zh": {
+                "user": "将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n{原文}"
+            },
+            "zh-ja": {
+                "user": "将以下文本翻译为日语，注意只需要输出翻译后的结果，不要额外解释：\n\n{原文}"
+            }
+        },
+        "HY_MT3": {
+            "label": "Hy-MT3 1.8B 翻譯模型",
+            "context": true,
+            "glossary": true,
+            "ja-zh": {
+                "raw": "<｜hy_begin▁of▁sentence｜><｜hy_User｜>将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n{原文}<｜hy_Assistant｜>"
+            },
+            "zh-ja": {
+                "raw": "<｜hy_begin▁of▁sentence｜><｜hy_User｜>将以下文本翻译为日语，注意只需要输出翻译后的结果，不要额外解释：\n\n{原文}<｜hy_Assistant｜>"
+            }
+        },
+        "TRANSLATE_GEMMA": {
+            "label": "TranslateGemma",
+            "context": false,
+            "glossary": false,
+            "ja-zh": {
+                "raw": "<start_of_turn>user\nYou are a professional Japanese (ja) to Chinese (zh-TW) translator. Your goal is to accurately convey the meaning and nuances of the original Japanese text while adhering to Chinese grammar, vocabulary, and cultural sensitivities.\nProduce only the Chinese translation, without any additional explanations or commentary. Please translate the following Japanese text into Chinese:\n\n\n{原文}<end_of_turn>\n<start_of_turn>model\n"
+            },
+            "zh-ja": {
+                "raw": "<start_of_turn>user\nYou are a professional Chinese (zh-TW) to Japanese (ja) translator. Your goal is to accurately convey the meaning and nuances of the original Chinese text while adhering to Japanese grammar, vocabulary, and cultural sensitivities.\nProduce only the Japanese translation, without any additional explanations or commentary. Please translate the following Chinese text into Japanese:\n\n\n{原文}<end_of_turn>\n<start_of_turn>model\n"
+            }
+        },
+        "PLAMO": {
+            "label": "PLaMo 翻譯模型",
+            "context": true,
+            "glossary": false,
+            "ja-zh": {
+                "raw": "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>{原文}<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>"
+            },
+            "zh-ja": {
+                "raw": "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>{原文}<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>ja<|plamo:key|>form<|plamo:val|>polite<|plamo:msg|>"
+            }
+        },
+        "INDEX_TRANSLATE": {
+            "label": "Index-Translate",
+            "context": false,
+            "glossary": false,
+            "ja-zh": {
+                "raw": "<|im_start|>user\n请将以下文本翻译为中文，直接输出翻译结果，不要进行任何解释。\n\n{原文}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            },
+            "zh-ja": {
+                "raw": "<|im_start|>user\n请将以下文本翻译为日语，直接输出翻译结果，不要进行任何解释。\n\n{原文}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            }
+        },
+        "GALTRANSL": {
+            "label": "GalTransl（只會日翻中）",
+            "context": true,
+            "glossary": true,
+            "ja-zh": {
+                "system": "你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，并联系上下文正确使用人称代词，注意不要混淆使役态和被动态的主语和宾语，不要擅自添加原文中没有的特殊符号，也不要擅自增加或减少换行。",
+                "user": "参考以下术语表（可为空，格式为src->dst #备注）：\n\n根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文：\n{原文}"
+            }
+        },
+        "SAKURA": {
+            "label": "Sakura v2（只會日翻中）",
+            "context": true,
+            "glossary": true,
+            "ja-zh": {
+                "raw": "<|im_start|>user\n将下面的日文文本翻译成中文：{原文}<|im_end|>\n<|im_start|>assistant\n"
+            }
+        }
+    },
+    "ocr": {
+        "default": {
+            "maxSide": 1600,
+            "thresh": 0.2,
+            "boxThresh": 0.45,
+            "unclip": 1.4
+        },
+        "manga": {
+            "maxSide": 960,
+            "thresh": 0.15,
+            "boxThresh": 0.25,
+            "unclip": 1.5
+        }
+    },
+    "asr": {
+        "SENSE_VOICE": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineSenseVoiceModelConfig",
+            "how": "一次算完整段（CTC），不是一個字一個字產生，所以很快。",
+            "options": "language：空白是自動判斷，指定時填 ja 或 zh\nuseInverseTextNormalization = true（加標點、數字寫成阿拉伯數字）"
+        },
+        "QWEN3_ASR": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineQwen3AsrModelConfig",
+            "how": "語言模型式的解碼器，一個一個產生文字。",
+            "options": "maxNewTokens = 256\nstream 選項 language = Japanese 或 Chinese；不設是自動判斷"
+        },
+        "TRANSDUCER": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineTransducerModelConfig",
+            "how": "Transducer：encoder、decoder、joiner 三個檔案一起用。",
+            "options": "modelType = \"transducer\""
+        },
+        "NEMO_TRANSDUCER": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineTransducerModelConfig",
+            "how": "NeMo 的 FastConformer＋TDT，解碼方式和一般的 transducer 不同，一定要指定類型。",
+            "options": "modelType = \"nemo_transducer\"\nfeatureDim = 128"
+        },
+        "MOONSHINE": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineMoonshineModelConfig",
+            "how": "encoder 加上合併的 decoder，檔案是 .ort 格式。",
+            "options": "encoder = encoder_model.ort\nmergedDecoder = decoder_model_merged.ort"
+        },
+        "NEMO_CTC": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineNemoEncDecCtcModelConfig",
+            "how": "用 NeMo 模型的 CTC 分支，一次算完整段。"
+        },
+        "FIRE_RED_CTC": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineFireRedAsrCtcModelConfig",
+            "how": "只用 CTC 分支，一次算完整段。"
+        },
+        "FIRE_RED_AED": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineFireRedAsrModelConfig",
+            "how": "encoder 加注意力解碼器，一個一個產生文字，所以比較慢。"
+        },
+        "WHISPER": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineWhisperModelConfig",
+            "how": "encoder 加解碼器，一個一個產生文字。",
+            "options": "modelType = \"whisper\"、task = \"transcribe\"\nlanguage：空白是自動判斷，指定時填 ja 或 zh\nstream 選項 max_tokens_per_second = 15（預設 6，日文講得快會被切掉）"
+        },
+        "COHERE_TRANSCRIBE": {
+            "engine": "sherpa-onnx",
+            "config": "OfflineCohereTranscribeModelConfig",
+            "how": "encoder 加解碼器。不會自己判斷語言，一定要指定。",
+            "options": "usePunct = true、useItn = true\nstream 選項 language = ja 或 zh"
+        },
+        "HAAS_V15": {
+            "engine": "ONNX Runtime",
+            "how": "sherpa-onnx 還不支援，App 自己做前後處理：聲音 → 128 維 log-mel → encoder → 貪婪 TDT 解碼 → 查 vocab.json 換成文字。",
+            "options": "FFT 512、窗 400、間隔 160、preemphasis 0.97，每一維各自正規化\nspeaker_embedding 填 0、speaker_weight = 0（不指定只聽誰）\n模式 0（逐字）；blank = 3072；同一個時間點最多 10 個 token"
+        },
+        "COHERE_V2": {
+            "engine": "ONNX Runtime",
+            "how": "sherpa-onnx 還不支援，App 自己做前後處理：聲音 → 128 維 log-mel → encoder → 解碼器一個一個產生（貪婪）。要指定語言。",
+            "options": "FFT 512、窗 400、間隔 160、preemphasis 0.97，每一維各自正規化\nKV cache 的大小固定，照模型輸入的形狀\n一秒最多 12 個 token，最少 32 個；遇到 token 3（<|endoftext|>）結束"
+        }
+    }
+}

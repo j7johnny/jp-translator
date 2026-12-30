@@ -3,7 +3,8 @@
 App 要下載模型時，會先讀這裡的 `models.json`，拿到**現在推薦哪些模型、去哪裡下載**。改這個檔案就好，不用發新版 App。
 
 - App 讀的網址：<https://j7johnny.github.io/rice-ball-translator/models.json>（讀不到時改讀 `main` 分支上的同一個檔案）
-- 給人看的網頁：<https://j7johnny.github.io/rice-ball-translator/>
+- 給人看的網頁：<https://j7johnny.github.io/rice-ball-translator/>（每個模型的 Hugging Face 頁面、下載連結、大小、SHA-256，全部從 `models.json` 自動產生，不用另外改）
+- 網頁上的「推論方式」：引擎、硬體、參數從 `models.json` 和 `inference.json` 產生。`inference.json` 裡的提示詞和預設參數來自 App 的程式碼，改了程式碼之後 `InferencePageTest` 會提醒要更新；語音模型的做法（`asr`）是手寫的
 
 第一次要先打開 GitHub Pages：repo 的 **Settings → Pages → Build and deployment → Source** 選 **GitHub Actions**。
 
