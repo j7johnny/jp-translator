@@ -247,12 +247,12 @@ class CatalogUpdater(
 
     companion object {
         /** 給人看的網頁（site/index.html）。 */
-        const val PAGE_URL = "https://j7johnny.github.io/jp-translator/"
+        const val PAGE_URL = "https://j7johnny.github.io/rice-ball-translater/"
 
         /** 先讀 GitHub Pages；還沒開、或暫時掛掉就直接讀 main 分支上的同一個檔案。 */
         val URLS = listOf(
-            "https://j7johnny.github.io/jp-translator/models.json",
-            "https://raw.githubusercontent.com/j7johnny/jp-translator/main/site/models.json",
+            "https://j7johnny.github.io/rice-ball-translater/models.json",
+            "https://raw.githubusercontent.com/j7johnny/rice-ball-translater/main/site/models.json",
         )
 
         /** 打開和模型有關的頁面時，一小時內檢查過就不再連。 */
