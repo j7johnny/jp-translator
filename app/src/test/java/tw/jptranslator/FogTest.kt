@@ -196,7 +196,7 @@ class FogTest {
         for ((name, c) in cases) {
             val (bg, fg) = c
             val px = pixels { x, y -> if (stroke(x, y)) fg else if (stroke(x + 1, y)) toward(bg, fg, 0.5f) else bg }
-            val veil = Veil.make(px, box, 0.8f, null, bg)!!
+            val veil = Veil.make(px, box, 0.8f, null, bg, cover = true)!!
             val plain = spread(px.map { shown(bg, it, 0.8f) })
             val now = spread(px.indices.map { shown(veil.colors[it], px[it], 0.8f) })
             println("$name：原文和底差 $plain → $now")
@@ -212,7 +212,7 @@ class FogTest {
         val px = pixels { x, y -> if (stroke(x, y)) black else bg(x) }
         val ink = TextInk(bg(120), black, 40)
         val fog = Fog.make(px, box, ink, 0.5f, 0f)!!
-        val veil = Veil.make(px, box, 0.8f, fog, ink.background)!!
+        val veil = Veil.make(px, box, 0.8f, fog, ink.background, cover = true)!!
         val seen = px.indices.map { shown(veil.colors[it], px[it], 0.8f) }
         // 相鄰兩點（一點在筆畫上、一點不在）看起來一樣
         for (y in 20 until 40) for (x in 1 until box.width) {
@@ -222,6 +222,23 @@ class FogTest {
         val mid = seen[30 * box.width + 120]
         val ratio = ((mid shr 16) and 0xFF).toFloat() / ((mid shr 8) and 0xFF)
         assertEquals("紅和綠的比例不變", 220f / 170f, ratio, 0.06f)
+    }
+
+    /** 預設：沒有字的地方和相機的顏色一模一樣（不多一塊底色），透出來的原文也比不處理的淡很多。 */
+    @Test
+    fun byDefaultTheColorsMatchTheCamera() {
+        val px = pixels { x, y -> if (stroke(x, y)) black else white }
+        val ink = TextInk(white, black, 40)
+        val fog = Fog.make(px, box, ink)!!
+        val camera = drawn(fog)
+        val veil = Veil.make(px, box, 0.8f, fog, white, cover = false)!!
+        val seen = px.indices.map { shown(veil.colors[it], px[it], 0.8f) }
+        for (i in px.indices) if (px[i] == white) assertTrue("${i % box.width},${i / box.width}", ScreenDiff.delta(seen[i], camera[i]) <= 4)
+        fun left(colors: List<Int>) = px.indices.filter { px[it] == black }.maxOf { ScreenDiff.delta(colors[it], camera[it]) }
+        val plain = left(px.indices.map { shown(camera[it], px[it], 0.8f) })
+        val now = left(seen)
+        println("底色照舊：透出來的原文 $plain → $now")
+        assertTrue("$plain → $now", now < plain * 2 / 3)
     }
 
     @Test

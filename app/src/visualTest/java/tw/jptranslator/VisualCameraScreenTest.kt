@@ -531,6 +531,33 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
         save("S9-fog-levels", bmp)
     }
 
+    /** 螢幕即時翻譯的底：由左到右是原本的畫面、相機、即時翻譯（預設）、即時翻譯（完全蓋住原文）。 */
+    @Test
+    fun liveCover() {
+        if (dark) return
+        val scenes = listOf(Scene.appLight(), Scene.manga(), Scene.busy())
+        val w = scenes[0].bitmap.width
+        val h = 760
+        val bmp = Bitmap.createBitmap((w + 20) * 4, (h + 20) * scenes.size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.GRAY)
+        try {
+            scenes.forEachIndexed { row, scene ->
+                val y = (row * (h + 20)).toFloat()
+                val top = (scene.found.first().box.top - 80).coerceIn(0, scene.bitmap.height - h)
+                fun put(b: Bitmap, col: Int) = c.drawBitmap(b, android.graphics.Rect(0, top, w, top + h), android.graphics.RectF(col * (w + 20f), y, col * (w + 20f) + w, y + h), null)
+                put(scene.bitmap, 0)
+                listOf(1f to false, 0.8f to false, 0.8f to true).forEachIndexed { i, (alpha, cover) ->
+                    tw.jptranslator.engine.vision.OverlayStyle.set(60, 40, cover)
+                    put(OverlayRenderer.flatten(scene.bitmap, scene.overlayItems(alpha), 2.75f, alpha), i + 1)
+                }
+            }
+        } finally {
+            tw.jptranslator.engine.vision.OverlayStyle.set(60, 40)
+        }
+        save("S9-live-cover", bmp)
+    }
+
     companion object {
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "dark={0}")

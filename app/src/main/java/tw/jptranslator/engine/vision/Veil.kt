@@ -7,7 +7,9 @@ package tw.jptranslator.engine.vision
  * 但是原本的畫面長什麼樣子是知道的：想要看到的顏色是 D、視窗不透明度是 a、底下是 S，
  * 那一點就畫 (D − (1 − a) × S) / a，疊起來剛好是 D，原文就看不到了。
  *
- * 能畫的只有 0～255，所以 D 不能太亮也不能太暗：白底黑字的地方，底會變成淺灰色（[around]）。
+ * 能畫的只有 0～255，D 太亮、太暗的地方扣不乾淨。白底黑字最明顯：黑筆畫上最亮只能做到 204。兩種做法，使用者選（[OverlayStyle.cover]）：
+ * - 底色照舊（預設）：想要的顏色不變，和相機看起來一樣；扣不掉的那一點原文留著，會隱約看到。
+ * - 完全蓋住：整塊的底調到每一點都做得出來（[around]），原文完全看不到；代價是白底會變成淺灰色塊。
  * [box] 是它蓋住的範圍（畫面座標），[colors] 一列一列排，都是不透明的 ARGB。
  */
 class Veil(val box: Box, val colors: IntArray) {
@@ -19,16 +21,17 @@ class Veil(val box: Box, val colors: IntArray) {
         /**
          * [px] 是畫面上 [box] 這一塊的像素（全透明的當作不知道）。想看到的顏色是 [fog]（同一個 [box] 做的），
          * 沒有霧（純色）就是 [base]。[alpha]：視窗多不透明；完全不透明就不需要，回傳 null。
+         * [cover]：完全蓋住原文，底色可以跟著變。
          */
-        fun make(px: IntArray, box: Box, alpha: Float, fog: Fog?, base: Int): Veil? {
+        fun make(px: IntArray, box: Box, alpha: Float, fog: Fog?, base: Int, cover: Boolean = OverlayStyle.cover): Veil? {
             val w = box.width
             val h = box.height
             if (alpha >= 0.999f || alpha <= 0.05f || box.isEmpty || px.size < w * h) return null
             val rest = 1f - alpha
             // 這一塊裡每個顏色最暗、最亮是多少：想看到的顏色要在每一點都做得出來，才扣得乾淨
             val low = FloatArray(3)
-            val high = FloatArray(3)
-            for (k in 0..2) {
+            val high = FloatArray(3) { 255f }
+            if (cover) for (k in 0..2) {
                 val (dark, bright) = around(px, w * h, SHIFTS[k])
                 low[k] = rest * bright
                 high[k] = maxOf(255 * alpha + rest * dark, low[k])

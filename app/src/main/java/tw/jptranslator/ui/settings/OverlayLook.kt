@@ -39,19 +39,20 @@ import tw.jptranslator.ui.components.HelpText
 import tw.jptranslator.ui.components.PagePadding
 import tw.jptranslator.ui.components.SettingsGroup
 import tw.jptranslator.ui.components.SliderItem
+import tw.jptranslator.ui.components.SwitchItem
 
 /**
  * 「設定 → 外觀」裡調譯文疊圖的那一組：背景糊到多遠、再疊多少底色（相機和螢幕翻譯共用，見 [OverlayStyle]）。
  * 上面有一張示意圖，拉的時候馬上看得到；放開才存起來。[blur]、[tint] 是存著的值（百分比）。
  */
 @Composable
-internal fun OverlayLookGroup(blur: Int, tint: Int, onChange: (blur: Int, tint: Int) -> Unit) {
+internal fun OverlayLookGroup(blur: Int, tint: Int, cover: Boolean, onChange: (blur: Int, tint: Int, cover: Boolean) -> Unit) {
     var b by remember(blur) { mutableIntStateOf(blur) }
     var t by remember(tint) { mutableIntStateOf(tint) }
     // 螢幕的即時翻譯：整個視窗最多八成不透明（Android 的規定）
     var live by rememberSaveable { mutableStateOf(false) }
     SettingsGroup("畫面上的譯文") {
-        OverlayPreview(b, t, live, Modifier.padding(horizontal = PagePadding, vertical = 8.dp))
+        OverlayPreview(b, t, cover, live, Modifier.padding(horizontal = PagePadding, vertical = 8.dp))
         ChipChoice(
             listOf(false to "相機、暫停畫面", true to "螢幕即時翻譯"),
             live,
@@ -65,7 +66,7 @@ internal fun OverlayLookGroup(blur: Int, tint: Int, onChange: (blur: Int, tint: 
             0f..100f,
             "$b%",
             body = "隔著毛玻璃看原本的畫面。低：還認得出原文；高：糊成一片。",
-            onValueChangeFinished = { onChange(b, t) },
+            onValueChangeFinished = { onChange(b, t, cover) },
         )
         SliderItem(
             "底色不透明度",
@@ -74,17 +75,27 @@ internal fun OverlayLookGroup(blur: Int, tint: Int, onChange: (blur: Int, tint: 
             0f..100f,
             "$t%",
             body = "糊完再疊上一層底色。0% 只有霧化，100% 是整塊純色。",
-            onValueChangeFinished = { onChange(b, t) },
+            onValueChangeFinished = { onChange(b, t, cover) },
+        )
+        SwitchItem(
+            "即時翻譯完全蓋住原文",
+            cover,
+            {
+                // 只有螢幕即時翻譯有差：示意圖跟著切過去，才看得到差別
+                live = true
+                onChange(b, t, it)
+            },
+            body = if (cover) "開著：看不到原文，但淺色的底會暗一塊" else "關著：底色和相機一樣，可能隱約看到一點原文",
         )
         Row(Modifier.padding(horizontal = 4.dp)) {
             TextButton(
-                onClick = { onChange(OverlayStyle.BLUR_DEFAULT, OverlayStyle.TINT_DEFAULT) },
-                enabled = b != OverlayStyle.BLUR_DEFAULT || t != OverlayStyle.TINT_DEFAULT,
+                onClick = { onChange(OverlayStyle.BLUR_DEFAULT, OverlayStyle.TINT_DEFAULT, false) },
+                enabled = b != OverlayStyle.BLUR_DEFAULT || t != OverlayStyle.TINT_DEFAULT || cover,
             ) { Text("恢復預設") }
         }
     }
     HelpText(
-        "螢幕即時翻譯的底會比原本的白色暗一點，這樣才蓋得住原文。調整之後，新辨識到的字才會換。",
+        "螢幕即時翻譯要讓你照常點下面的 App，Android 規定最多只能蓋住八成，所以多一個開關。調整之後，新辨識到的字才會換。",
         Modifier.padding(horizontal = PagePadding + 8.dp),
     )
 }
@@ -94,11 +105,11 @@ private const val STEP = 5
 
 /** 示意圖：一張有花紋、有純色的假畫面，上面兩行日文，用現在的數字蓋上譯文。[live]：照螢幕即時翻譯的樣子，畫在八成不透明的視窗上。 */
 @Composable
-private fun OverlayPreview(blur: Int, tint: Int, live: Boolean, modifier: Modifier = Modifier) {
+private fun OverlayPreview(blur: Int, tint: Int, cover: Boolean, live: Boolean, modifier: Modifier = Modifier) {
     val sample = remember { OverlaySample.make() }
-    val covered = remember(blur, tint, live) {
+    val covered = remember(blur, tint, cover, live) {
         // 設定存起來之前先用拉到的數字畫；放開之後 App 會寫進同樣的數字
-        OverlayStyle.set(blur, tint)
+        OverlayStyle.set(blur, tint, cover)
         val alpha = if (live) LIVE_ALPHA else 1f
         OverlayRenderer.flatten(sample.bitmap, sample.items(alpha), sample.dp, alpha).asImageBitmap()
     }

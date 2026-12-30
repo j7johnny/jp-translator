@@ -158,6 +158,8 @@ data class Settings(
      */
     val overlayBlur: Int = 60,
     val overlayTint: Int = 40,
+    /** 螢幕即時翻譯完全蓋住原文（淺色的底會變暗）；關著時底色和相機一樣，會隱約透出一點原文。 */
+    val overlayCover: Boolean = false,
     /** 中文譯文一律轉成台灣正體字與台灣用語（OpenCC s2twp） */
     val forceTaiwanChinese: Boolean = true,
 
@@ -417,6 +419,7 @@ class SettingsStore(context: Context) {
                 ?: if (prefs.getBoolean("rememberTranslations", false)) MemoryMode.KEEP else d.memoryMode,
             overlayBlur = prefs.getInt("overlayBlur", d.overlayBlur).coerceIn(0, 100),
             overlayTint = prefs.getInt("overlayTint", d.overlayTint).coerceIn(0, 100),
+            overlayCover = prefs.getBoolean("overlayCover", d.overlayCover),
             bubblePull = prefs.getString("bubblePull", null)
                 ?.let { runCatching { BubblePull.valueOf(it) }.getOrNull() } ?: d.bubblePull,
             mergeVertical = prefs.getBoolean("mergeVertical", d.mergeVertical),
@@ -531,6 +534,7 @@ class SettingsStore(context: Context) {
             .putString("memoryMode", s.memoryMode.name)
             .putInt("overlayBlur", s.overlayBlur)
             .putInt("overlayTint", s.overlayTint)
+            .putBoolean("overlayCover", s.overlayCover)
             .remove("overlayFog").remove("overlayOpacity")
             .remove("rememberTranslations")
             .putString("bubblePull", s.bubblePull.name)

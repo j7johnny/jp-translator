@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowManager
 import tw.jptranslator.engine.ocr.OcrBlock
 import tw.jptranslator.engine.vision.InkSampler
+import tw.jptranslator.engine.vision.OverlayStyle
 import tw.jptranslator.service.OverlayItem
 import tw.jptranslator.service.ScreenOverlayWindow
 import java.io.File
@@ -85,17 +86,23 @@ class OverlayCheck : Instrumentation() {
             }
             val old = capture(File(out, "2-without.png"))
             runOnMainSync { live.view.setContent(null, items(veil = true)) }
-            val now = capture(File(out, "3-with.png"))
+            val soft = capture(File(out, "3-default.png"))
+            // 「即時翻譯完全蓋住原文」打開
+            OverlayStyle.set(OverlayStyle.BLUR_DEFAULT, OverlayStyle.TINT_DEFAULT, cover = true)
+            runOnMainSync { live.view.setContent(null, items(veil = true)) }
+            val now = capture(File(out, "4-cover.png"))
             var ok = true
             for (r in rows) {
                 val was = ghost(before, old, r)
                 val left = ghost(before, now, r)
-                val good = left <= 3.0 && was >= 10
+                val faint = ghost(before, soft, r)
+                val good = left <= 3.0 && was >= 10 && faint < was * 0.7
                 if (!good) ok = false
-                report.append("${if (good) "✓" else "✗"} ${r.name}：原文的痕跡 ${"%.1f".format(was)} → ${"%.1f".format(left)}\n")
+                report.append("${if (good) "✓" else "✗"} ${r.name}：原文的痕跡 ${"%.1f".format(was)} → 預設 ${"%.1f".format(faint)}、完全蓋住 ${"%.1f".format(left)}\n")
             }
             return ok
         } finally {
+            OverlayStyle.set(OverlayStyle.BLUR_DEFAULT, OverlayStyle.TINT_DEFAULT)
             runOnMainSync {
                 live.hide()
                 wm.removeView(behind)
