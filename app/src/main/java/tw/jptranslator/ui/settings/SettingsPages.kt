@@ -367,14 +367,12 @@ fun PerformanceScreen() {
     val pro = isProMode()
     val gb = g.totalMemBytes / (1L shl 30).toDouble()
     SubPage("效能", onBack = nav.back) {
-        SettingsGroup("發熱") {
-            SwitchItem(
-                "手機變熱時提醒",
-                s.heatReminder,
-                { v -> g.settings.update { it.copy(heatReminder = v) } },
-                body = "變熱時即時翻譯會自動放慢，很熱時先暫停、降溫後繼續。開著會跳提醒",
-            )
-        }
+        HeatGroup(
+            s.heatReminder, s.heatMode, s.heatCustom, pro,
+            onReminder = { v -> g.settings.update { it.copy(heatReminder = v) } },
+            onMode = { m -> g.settings.update { it.copy(heatMode = m) } },
+            onCustom = { h -> g.settings.update { it.copy(heatCustom = h) } },
+        )
         SettingsGroup(
             "記憶體",
             footer = (if (pro) "留越多個" else "備越多組") + "，換功能時越不用等，但其他 App 可以用的記憶體越少。系統記憶體不夠時會自動只留一個。" +

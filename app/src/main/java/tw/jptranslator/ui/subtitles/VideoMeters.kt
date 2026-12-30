@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import tw.jptranslator.core.HeatLimits
 import tw.jptranslator.engine.video.HeatLevel
 import tw.jptranslator.ui.theme.extended
 
@@ -217,6 +218,7 @@ internal fun HeatGauge(
     batteryC: Float?,
     modifier: Modifier = Modifier,
     charging: Boolean? = null,
+    limits: HeatLimits = HeatLimits.STANDARD,
     footer: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -227,7 +229,7 @@ internal fun HeatGauge(
         HeatZone.SLOW -> ext.warning to ext.onWarning
         HeatZone.STOP -> scheme.error to scheme.onError
     }
-    val pointer = heatPointer(level, batteryC)
+    val pointer = heatPointer(level, batteryC, limits)
     val pointerColor = scheme.onSurface
     val title = heatTitle(level, batteryC)
     GaugeFrame(

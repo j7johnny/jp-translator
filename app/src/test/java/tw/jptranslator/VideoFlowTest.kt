@@ -28,6 +28,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Heat
+import tw.jptranslator.core.HeatLimits
 import tw.jptranslator.core.Lang
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.translate.Translation
@@ -693,8 +694,11 @@ class VideoFlowTest {
      * 停下來時照 30 度的室溫慢慢降；電池比晶片慢熱，所以熱度晚一點才傳到。
      */
     @Test
-    fun longJobStaysUnder43Degrees() = runBlocking {
-        for (chunk in listOf(3_000L, 27_000L)) {
+    fun longJobStaysUnderTheGoal() = runBlocking {
+        // 調到最高：45 度一定停，停之前手上那一段多衝的不超過 2 度
+        val highest = HeatLimits.Item.entries.fold(HeatLimits.STANDARD) { h, i -> h.with(i, 99f) }
+        val share = HashMap<Pair<HeatLimits, Long>, Long>()
+        for ((limits, goal) in listOf(HeatLimits.STANDARD to 43.0, HeatLimits.RELAXED to 45.0, highest to 47.0)) for (chunk in listOf(3_000L, 27_000L)) {
             var t = 0L
             var chip = 36.0
             var battery = 36.0
@@ -707,7 +711,7 @@ class VideoFlowTest {
                     hottest = maxOf(hottest, battery)
                 }
             }
-            val g = HeatGovernor({ HeatReading(battery.toFloat()) }, { t }, { pass(it, false) })
+            val g = HeatGovernor({ HeatReading(battery.toFloat()) }, { t }, { pass(it, false) }, limits = { limits })
             val lane = HeatGovernor.Lane()
             var worked = 0L
             while (t < 2 * 3_600_000L) {
@@ -715,10 +719,35 @@ class VideoFlowTest {
                 worked += chunk
                 g.pace(lane, chunk)
             }
-            assertTrue("一段 $chunk 毫秒：最高 $hottest 度", hottest < 43.0)
-            assertTrue("一段 $chunk 毫秒：只做了 ${worked * 100 / t}%", worked * 100 / t in 10..70)
-            println("一段 ${chunk / 1000} 秒：最高 ${"%.1f".format(hottest)} 度，${worked * 100 / t}% 的時間在工作")
+            assertTrue("一段 $chunk 毫秒：最高 $hottest 度", hottest < goal)
+            assertTrue("一段 $chunk 毫秒：只做了 ${worked * 100 / t}%", worked * 100 / t in 10..80)
+            share[limits to chunk] = worked * 100 / t
+            println("停在 ${limits.stop} 度、一段 ${chunk / 1000} 秒：最高 ${"%.1f".format(hottest)} 度，${worked * 100 / t}% 的時間在工作")
         }
+        for (chunk in listOf(3_000L, 27_000L)) {
+            assertTrue("$share", share.getValue(HeatLimits.RELAXED to chunk) > share.getValue(HeatLimits.STANDARD to chunk))
+        }
+    }
+
+    /** 等降溫的時候放寬了界線：馬上照新的判斷，不繼續停著。 */
+    @Test
+    fun changingTheLimitsWhileCoolingTakesEffect() = runBlocking {
+        var t = 0L
+        var limits = HeatLimits.STANDARD
+        val g = HeatGovernor({ HeatReading(42.5f) }, { t }, { t += it; if (t > 60_000) limits = HeatLimits.RELAXED }, limits = { limits })
+        val rested = g.pace(HeatGovernor.Lane(), 1000)
+        assertTrue("$rested", rested in 60_000..120_000)
+        assertEquals(HeatLevel.HOT, g.state.level)
+    }
+
+    @Test
+    fun liveTranslationFollowsTheLimits() {
+        val h = HeatLimits.RELAXED
+        assertEquals(Heat.NORMAL, Heat.ofBattery(41.9f, Heat.NORMAL, h))
+        assertEquals(Heat.WARM, Heat.ofBattery(43.9f, Heat.WARM, h))
+        assertEquals(Heat.HOT, Heat.ofBattery(44f, Heat.WARM, h))
+        assertEquals(Heat.HOT, Heat.ofBattery(42.6f, Heat.HOT, h))
+        assertEquals(Heat.WARM, Heat.ofBattery(42.5f, Heat.HOT, h))
     }
 
     private class Clock {

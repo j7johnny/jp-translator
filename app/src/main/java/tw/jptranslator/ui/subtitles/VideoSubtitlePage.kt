@@ -643,6 +643,7 @@ private fun JobCardHost(
         pro = pro,
         queuePosition = queuePosition,
         npuHint = npuHint,
+        heatLimits = App.graph.settings.current.heatLimits,
         expanded = expandedByUser ?: job.phase.running,
         onExpand = { expandedByUser = it },
         actions = JobActions(

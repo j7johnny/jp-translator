@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -340,7 +341,7 @@ class AppGraph(val app: Application) {
     )
     val cloud = CloudService()
     val glossary = GlossaryStore(app)
-    val thermal = ThermalWatch(app)
+    val thermal = ThermalWatch(app) { settings.current.heatLimits }
 
     /** 現在的溫度狀態和可用記憶體（錯誤的詳細資訊、匯出診斷資料用）。 */
     fun ambient(): String {
@@ -363,6 +364,13 @@ class AppGraph(val app: Application) {
         settings.current.let { tw.jptranslator.engine.vision.OverlayStyle.set(it.overlayBlur, it.overlayTint, it.overlayCover) }
         scope.launch {
             settings.state.collect { tw.jptranslator.engine.vision.OverlayStyle.set(it.overlayBlur, it.overlayTint, it.overlayCover) }
+        }
+        // 溫度的界線改了馬上生效
+        scope.launch(Dispatchers.Main) {
+            settings.state.map { it.heatLimits }.distinctUntilChanged().drop(1).collect {
+                thermal.limitsChanged()
+                AppLog.i("溫度", "界線改成 ${settings.current.heatMode.label}：背景工作 ${it.stop}°C 停、即時翻譯 ${it.livePause}°C 暫停")
+            }
         }
         // 溫度變化、模型載入都記進紀錄檔
         scope.launch {

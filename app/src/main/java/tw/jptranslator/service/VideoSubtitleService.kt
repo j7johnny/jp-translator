@@ -142,6 +142,7 @@ class VideoSubtitleService : LifecycleService() {
         now = SystemClock::elapsedRealtime,
         sleep = { delay(it) },
         onState = ::showHeat,
+        limits = { App.graph.settings.current.heatLimits },
     )
     private val recognizeLane = HeatGovernor.Lane()
     private val translateLane = HeatGovernor.Lane()

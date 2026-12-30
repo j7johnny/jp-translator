@@ -68,6 +68,9 @@ import tw.jptranslator.ui.settings.LogRow
 import tw.jptranslator.ui.settings.LogScreen
 import tw.jptranslator.ui.settings.MemorySettingsPage
 import tw.jptranslator.ui.settings.MemoryUsage
+import tw.jptranslator.core.HeatLimits
+import tw.jptranslator.core.HeatMode
+import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.ui.settings.PerformanceScreen
 import tw.jptranslator.ui.settings.SelfTestSection
 import tw.jptranslator.ui.settings.SpeechSettingsScreen
@@ -287,6 +290,55 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
         standardModels()
         pro()
         shot("S9-settings-performance-pro") { PerformanceScreen() }
+    }
+
+    /** 簡易模式：打開之前先說風險，按了同意才算；取消就沒開。 */
+    @Test
+    fun hotterNeedsConsent() {
+        standardModels()
+        val title = "允許手機更熱一點"
+        fun tap(text: String) {
+            rule.onNodeWithText(text).performClick()
+            rule.mainClock.advanceTimeBy(500)
+            rule.waitForIdle()
+        }
+        shot("S9-settings-heat-ask", screen = true, before = { tap(title) }) { PerformanceScreen() }
+        // 這一頁沒有停不下來的動畫：讓時間自己走，對話框才會開完、關完
+        rule.mainClock.autoAdvance = true
+        assertEquals(HeatMode.STANDARD, g.settings.current.heatMode)
+        tap("取消")
+        assertEquals(HeatMode.STANDARD, g.settings.current.heatMode)
+        tap(title)
+        tap("我了解，開啟")
+        assertEquals(HeatLimits.RELAXED, g.settings.current.heatLimits)
+        tap(title)
+        assertEquals("關掉不用問", HeatMode.STANDARD, g.settings.current.heatMode)
+    }
+
+    /** 專業模式的自訂：拉到最右邊也只到 45 度，鄰居跟著推開。 */
+    @Test
+    fun heatCustom() {
+        standardModels()
+        pro()
+        g.settings.update { it.copy(heatMode = HeatMode.CUSTOM) }
+        shot("S9-settings-heat-custom") { PerformanceScreen() }
+        val slider = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))[0]
+        slider.performTouchInput { down(Offset(width * 0.3f, centerY)); moveTo(Offset(width * 1f, centerY)); up() }
+        rule.mainClock.advanceTimeBy(500)
+        val h = g.settings.current.heatLimits
+        assertEquals("$h", listOf(43f, 44f, 45f), listOf(h.slow, h.half, h.stop))
+        g.settings.update { it.copy(proMode = false) }
+        assertEquals("簡易模式看不到這些數字，照標準", HeatLimits.STANDARD, g.settings.current.heatLimits)
+    }
+
+    @Test
+    fun heatLimitsAreSaved() {
+        val context = RuntimeEnvironment.getApplication()
+        val custom = HeatLimits.STANDARD.with(HeatLimits.Item.STOP, 44.5f).with(HeatLimits.Item.LIVE_SLOW, 43f)
+        SettingsStore(context).apply { update { it.copy(proMode = true, heatMode = HeatMode.CUSTOM, heatCustom = custom) }; flush() }
+        val back = SettingsStore(context).current
+        assertEquals(custom, back.heatLimits)
+        assertEquals("簡易模式不用自訂的", HeatLimits.STANDARD, back.copy(proMode = false).heatLimits)
     }
 
     // ── 診斷與實驗 ───────────────────────────────────────────────

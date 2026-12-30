@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.jptranslator.core.HeatMode
 import tw.jptranslator.core.AppLog
 import tw.jptranslator.core.CloudProvider
 import tw.jptranslator.core.DiagnosticsExport
@@ -243,6 +244,8 @@ class SettingsPagesTest {
         assertEquals("執行緒 6・同時翻 4 句・過熱提醒：開", performanceLine(s.copy(proMode = true)))
         // 簡易模式不說「執行緒」
         assertEquals("用 6 個核心・一次翻 4 句・變熱提醒：開", performanceLine(s.copy(proMode = false)))
+        assertEquals("用 6 個核心・一次翻 4 句・變熱提醒：開・允許更熱", performanceLine(s.copy(proMode = false, heatMode = HeatMode.RELAXED)))
+        assertEquals("執行緒 6・同時翻 4 句・過熱提醒：開・溫度：自訂", performanceLine(s.copy(proMode = true, heatMode = HeatMode.CUSTOM)))
         assertEquals("只在這一次使用", s.memoryMode.label)
         assertEquals(MemoryMode.SESSION, s.memoryMode)
 

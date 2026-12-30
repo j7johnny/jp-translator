@@ -208,6 +208,9 @@ data class Settings(
     val bubbleHints: Boolean = true,
     /** 手機變熱、即時翻譯放慢或暫停時跳提醒（可以一鍵結束翻譯）。 */
     val heatReminder: Boolean = true,
+    /** 手機多熱才放慢、停下來；[HeatMode.CUSTOM] 時照 [heatCustom]。實際生效的看 [heatLimits]。 */
+    val heatMode: HeatMode = HeatMode.STANDARD,
+    val heatCustom: HeatLimits = HeatLimits.STANDARD,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
 
@@ -260,6 +263,13 @@ data class Settings(
 ) {
     /** 現在要不要顯示找問題用的資訊（簡易模式一律不顯示）。 */
     val showDebug: Boolean get() = proMode && debugOverlay
+
+    /** 現在生效的溫度界線。自訂的只在專業模式有用：簡易模式看不到那些數字，照標準。 */
+    val heatLimits: HeatLimits get() = when (heatMode) {
+        HeatMode.STANDARD -> HeatLimits.STANDARD
+        HeatMode.RELAXED -> HeatLimits.RELAXED
+        HeatMode.CUSTOM -> if (proMode) heatCustom else HeatLimits.STANDARD
+    }
 
     /** [useCase] 的翻譯可不可以放 NPU（總開關開著，而且檢測裡對應的那一項沒有失敗）。 */
     fun npuAllowed(useCase: UseCase): Boolean = npuEnabled && npuCheck.usable && when (useCase) {
@@ -410,6 +420,14 @@ class SettingsStore(context: Context) {
             bubbleHolder = prefs.getBoolean("bubbleHolder", d.bubbleHolder),
             bubbleHints = prefs.getBoolean("bubbleHints", d.bubbleHints),
             heatReminder = prefs.getBoolean("heatReminder", d.heatReminder),
+            heatMode = prefs.getString("heatMode", null)?.let { v -> HeatMode.entries.firstOrNull { it.name == v } } ?: d.heatMode,
+            heatCustom = d.heatCustom.let { h ->
+                HeatLimits(
+                    prefs.getFloat("heat.SLOW", h.slow), prefs.getFloat("heat.HALF", h.half),
+                    prefs.getFloat("heat.STOP", h.stop), prefs.getFloat("heat.RESUME", h.resume),
+                    prefs.getFloat("heat.LIVE_SLOW", h.liveSlow), prefs.getFloat("heat.LIVE_PAUSE", h.livePause),
+                ).tidy()
+            },
             earlyTranslate = prefs.getBoolean("earlyTranslate", d.earlyTranslate),
             ocrNpu = prefs.getBoolean("ocrOnNpu", d.ocrNpu),
             perfHint = prefs.getBoolean("perfHint", d.perfHint),
@@ -526,6 +544,8 @@ class SettingsStore(context: Context) {
             .putBoolean("bubbleHolder", s.bubbleHolder)
             .putBoolean("bubbleHints", s.bubbleHints)
             .putBoolean("heatReminder", s.heatReminder)
+            .putString("heatMode", s.heatMode.name)
+            .also { e -> HeatLimits.Item.entries.forEach { e.putFloat("heat.${it.name}", s.heatCustom[it]) } }
             .putBoolean("earlyTranslate", s.earlyTranslate)
             .putBoolean("ocrOnNpu", s.ocrNpu)
             .remove("ocrNpu")

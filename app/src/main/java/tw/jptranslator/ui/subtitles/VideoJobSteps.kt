@@ -1,7 +1,7 @@
 package tw.jptranslator.ui.subtitles
 
+import tw.jptranslator.core.HeatLimits
 import tw.jptranslator.engine.video.HeatLevel
-import tw.jptranslator.engine.video.HeatRule
 import tw.jptranslator.engine.video.SubtitleCue
 import tw.jptranslator.engine.video.TranslatedLine
 import tw.jptranslator.engine.video.VideoJob
@@ -138,12 +138,12 @@ internal fun heatZone(level: HeatLevel?): HeatZone = when {
  * 在哪一段照 [level]（系統的溫度狀態也會讓它放慢，不是只看電池溫度），段內的位置才照電池溫度；
  * 讀不到溫度就放在那一段的中間。
  */
-internal fun heatPointer(level: HeatLevel?, batteryC: Float?): Float {
+internal fun heatPointer(level: HeatLevel?, batteryC: Float?, limits: HeatLimits = HeatLimits.STANDARD): Float {
     val zone = heatZone(level)
     val (from, to) = when (zone) {
-        HeatZone.FULL -> GAUGE_MIN_C to HeatRule.WARM_C
-        HeatZone.SLOW -> HeatRule.WARM_C to HeatRule.STOP_C
-        HeatZone.STOP -> HeatRule.STOP_C to GAUGE_MAX_C
+        HeatZone.FULL -> GAUGE_MIN_C to limits.slow
+        HeatZone.SLOW -> limits.slow to limits.stop
+        HeatZone.STOP -> limits.stop to GAUGE_MAX_C
     }
     val inside = if (batteryC == null) 0.5f else ((batteryC - from) / (to - from)).coerceIn(ZONE_EDGE, 1f - ZONE_EDGE)
     return (zone.ordinal + inside) / HeatZone.entries.size

@@ -1,6 +1,7 @@
 package tw.jptranslator.ui.settings
 
 import tw.jptranslator.core.NpuCheckState
+import tw.jptranslator.core.HeatMode
 import tw.jptranslator.core.Settings
 import java.util.Locale
 
@@ -36,9 +37,9 @@ internal fun appearanceLine(s: Settings): String = s.themeMode.label + if (s.dyn
 /** 效能：「執行緒 6・同時翻 4 句・過熱提醒：開」；簡易模式不說「執行緒」：「用 6 個核心・一次翻 4 句・變熱提醒：開」。 */
 internal fun performanceLine(s: Settings): String =
     if (s.proMode) {
-        "執行緒 ${s.llmThreads}・同時翻 ${s.llmParallel} 句・過熱提醒：${onOff(s.heatReminder)}"
+        "執行緒 ${s.llmThreads}・同時翻 ${s.llmParallel} 句・過熱提醒：${onOff(s.heatReminder)}" + (if (s.heatMode == HeatMode.STANDARD) "" else "・溫度：${s.heatMode.label}")
     } else {
-        "用 ${s.llmThreads} 個核心・一次翻 ${s.llmParallel} 句・變熱提醒：${onOff(s.heatReminder)}"
+        "用 ${s.llmThreads} 個核心・一次翻 ${s.llmParallel} 句・變熱提醒：${onOff(s.heatReminder)}" + (if (s.heatMode == HeatMode.RELAXED) "・允許更熱" else "")
     }
 
 /**

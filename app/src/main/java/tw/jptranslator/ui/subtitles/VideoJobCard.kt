@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import tw.jptranslator.core.HeatLimits
 import tw.jptranslator.engine.video.JobKind
 import tw.jptranslator.engine.video.HeatLevel
 import tw.jptranslator.engine.video.PauseReason
@@ -137,6 +138,7 @@ internal fun VideoJobCard(
     pro: Boolean = isProMode(),
     queuePosition: Int? = null,
     npuHint: Boolean = false,
+    heatLimits: HeatLimits = HeatLimits.STANDARD,
     expanded: Boolean = job.phase.running,
     onExpand: (Boolean) -> Unit = {},
     actions: JobActions = JobActions(),
@@ -192,7 +194,7 @@ internal fun VideoJobCard(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val slowed = job.heatLevel != null && job.heatLevel != HeatLevel.COOL
                         HeatGauge(
-                            job.heatLevel, job.batteryC, charging = job.charging,
+                            job.heatLevel, job.batteryC, charging = job.charging, limits = heatLimits,
                             footer = if (npuHint && slowed) ({ NpuHint(actions.onNpuCheck) }) else null,
                         )
                         BatteryGauge(job.batteryPercent, job.charging)

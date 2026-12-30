@@ -1,6 +1,7 @@
 package tw.jptranslator.engine.video
 
 import kotlinx.serialization.Serializable
+import tw.jptranslator.core.HeatLimits
 
 // 這個檔案不依賴 Android，可以直接在電腦上做單元測試。
 
@@ -36,37 +37,30 @@ data class HeatReading(
  * 溫度換成等級。實測過：CPU 滿載 3 分鐘電池就到 42°C，NPU 滿載 10 分鐘到 52.5°C，
  * 而系統的「嚴重」狀態來得很晚，所以主要看電池溫度，早一點就開始放慢。
  *
- * 目標是電池不超過 43°C：停下來之前手上那一段還要做完，停了之後熱也還會再傳到電池一下子，所以提早停
+ * 界線照設定（[HeatLimits]）。標準的目標是電池不超過 43°C：停下來之前手上那一段還要做完，停了之後熱也還會再傳到電池一下子，所以提早停
  * （照量過的升溫速度模擬，一段 27 秒的工作會多衝一度左右）。
  */
 object HeatRule {
-    const val WARM_C = 37f
-    const val HOT_C = 40f
-    const val STOP_C = 41.5f
-
-    /** 停下來之後，降到這個溫度才繼續。 */
-    const val RESUME_C = 39f
-
     /** 降回上一級要多低 1 度，免得在交界忽快忽慢。 */
     private const val MARGIN_C = 1f
 
-    fun level(r: HeatReading, previous: HeatLevel): HeatLevel {
+    fun level(r: HeatReading, previous: HeatLevel, limits: HeatLimits = HeatLimits.STANDARD): HeatLevel {
         fun at(limit: Float, level: HeatLevel): Boolean {
             val t = r.batteryC ?: return false
             return t >= if (previous >= level) limit - MARGIN_C else limit
         }
         val head = r.headroom ?: 0f
-        if (previous == HeatLevel.STOP && !cooled(r)) return HeatLevel.STOP
+        if (previous == HeatLevel.STOP && !cooled(r, limits)) return HeatLevel.STOP
         return when {
-            r.status >= 3 || head >= 1.1f || (r.batteryC ?: 0f) >= STOP_C -> HeatLevel.STOP
-            r.status >= 2 || head >= 0.95f || at(HOT_C, HeatLevel.HOT) -> HeatLevel.HOT
-            r.status >= 1 || head >= 0.85f || at(WARM_C, HeatLevel.WARM) -> HeatLevel.WARM
+            r.status >= 3 || head >= 1.1f || (r.batteryC ?: 0f) >= limits.stop -> HeatLevel.STOP
+            r.status >= 2 || head >= 0.95f || at(limits.half, HeatLevel.HOT) -> HeatLevel.HOT
+            r.status >= 1 || head >= 0.85f || at(limits.slow, HeatLevel.WARM) -> HeatLevel.WARM
             else -> HeatLevel.COOL
         }
     }
 
-    private fun cooled(r: HeatReading): Boolean =
-        r.status < 2 && (r.headroom ?: 0f) < 0.95f && (r.batteryC ?: 0f) <= RESUME_C
+    private fun cooled(r: HeatReading, limits: HeatLimits): Boolean =
+        r.status < 2 && (r.headroom ?: 0f) < 0.95f && (r.batteryC ?: 0f) <= limits.resume
 }
 
 /** 現在的溫度狀況（顯示用）。 */
@@ -85,6 +79,8 @@ class HeatGovernor(
     private val sleep: suspend (Long) -> Unit,
     /** 狀況改變（或降溫中每次重新量）時通知。 */
     private val onState: (HeatState) -> Unit = {},
+    /** 現在的溫度界線（設定隨時可能改）。 */
+    private val limits: () -> HeatLimits = { HeatLimits.STANDARD },
 ) {
     /** 一條工作線還欠多少休息。 */
     class Lane {
@@ -96,6 +92,9 @@ class HeatGovernor(
         private set
 
     private var readAt = Long.MIN_VALUE / 2
+
+    /** 上次用的界線：改了就重新判斷，不照舊的界線繼續停著。 */
+    private var used = limits()
 
     /**
      * 剛做完 [workMs] 毫秒的工作。[keepAlive]：休息中每隔一陣子呼叫（告訴服務不是卡住了）。
@@ -112,7 +111,7 @@ class HeatGovernor(
                 keepAlive()
                 sleep(STOP_WAIT_MS)
                 current = check()
-                // 天氣熱或邊充電時，電池可能一直降不到 [HeatRule.RESUME_C]：停夠久而且已經不燙了，就用一半的速度繼續
+                // 天氣熱或邊充電時，電池可能一直降不到 [HeatLimits.resume]：停夠久而且已經不燙了，就用一半的速度繼續
                 if (current.level == HeatLevel.STOP && now() - started >= STOP_MAX_MS) current = giveUpWaiting(current)
             }
             lane.owedMs = 0f
@@ -136,13 +135,16 @@ class HeatGovernor(
         if (t - readAt < every) return state
         readAt = t
         val r = read()
-        return publish(HeatState(HeatRule.level(r, state.level), r.batteryC))
+        val lines = limits()
+        val previous = if (lines == used) state.level else HeatLevel.COOL
+        used = lines
+        return publish(HeatState(HeatRule.level(r, previous, lines), r.batteryC))
     }
 
     @Synchronized
     private fun giveUpWaiting(s: HeatState): HeatState {
         val r = read()
-        val stillTooHot = r.status >= 3 || (r.headroom ?: 0f) >= 1.1f || (r.batteryC ?: 0f) >= HeatRule.STOP_C - 1f
+        val stillTooHot = r.status >= 3 || (r.headroom ?: 0f) >= 1.1f || (r.batteryC ?: 0f) >= limits().stop - 1f
         return if (stillTooHot) s else publish(HeatState(HeatLevel.HOT, r.batteryC))
     }
 
