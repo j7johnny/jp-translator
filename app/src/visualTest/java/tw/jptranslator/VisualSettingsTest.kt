@@ -331,6 +331,35 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
         assertEquals("簡易模式看不到這些數字，照標準", HeatLimits.STANDARD, g.settings.current.heatLimits)
     }
 
+    /** 語音辨識的金鑰連同「是替哪個網址填的」一起存；舊版沒記的，當作是替當時的網址填的。 */
+    @Test
+    fun speechKeyServerIsSaved() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsStore(context).apply { update { it.copy(cloudAsrBaseUrl = "https://a.example/v1").withAsrKey("ka") }; flush() }
+        val back = SettingsStore(context).current
+        assertEquals("ka", back.cloudAsrKey)
+        assertEquals("", back.copy(cloudAsrBaseUrl = "https://b.example/v1").cloudAsrKey)
+        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().remove("cloudAsrKeyFor").commit()
+        val old = SettingsStore(context).current
+        assertEquals("升級後照樣能用", "ka", old.cloudAsrKey)
+        assertEquals("", old.copy(cloudAsrBaseUrl = "https://b.example/v1").cloudAsrKey)
+    }
+
+    /** 手動改網址：金鑰那格變空、說明原因；改回來就恢復。 */
+    @Test
+    fun speechKeyFieldFollowsTheServer() {
+        standardModels()
+        val before = g.settings.current
+        try {
+            g.settings.update { it.copy(cloudAsrEnabled = true, cloudAsrBaseUrl = "https://a.example/v1").withAsrKey("ka").copy(cloudAsrBaseUrl = "https://b.example/v1") }
+            shot("S9-settings-asr-key-moved", allow = cloudNames) {
+                androidx.compose.foundation.layout.Column { tw.jptranslator.ui.settings.CloudAsrSection(g.settings.current, "asr") {} }
+            }
+        } finally {
+            g.settings.update { before }
+        }
+    }
+
     @Test
     fun heatLimitsAreSaved() {
         val context = RuntimeEnvironment.getApplication()

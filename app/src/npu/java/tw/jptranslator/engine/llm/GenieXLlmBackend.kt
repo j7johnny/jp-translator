@@ -304,16 +304,10 @@ class GenieXLlmBackend(
                 decodeUs += ((it.promptTimeMs + it.decodeTimeMs) * 1000).toLong()
             }
             val err = error
-            // 已經產生了一些才出錯：照樣交出去，但記下來（譯文可能不完整）
-            if (err != null && !stopped && tokens > 0) Log.w(TAG, "NPU 產生到第 $tokens 個 token 時出錯，譯文可能不完整", err)
-            val status = when {
-                err == null || stopped || tokens > 0 -> tokens
-                tooLong(err) -> LlamaNative.ERR_PROMPT_TOO_LONG
-                else -> {
-                    lastError = "NPU 產生失敗：${err.message ?: err}"
-                    Log.w(TAG, lastError!!, err)
-                    ERR_GENERIC
-                }
+            val status = WatchedStream.status(err, stopped, tokens)
+            if (err != null && status == WatchedStream.FAILED) {
+                lastError = "NPU 產生失敗${if (tokens > 0) "（翻到第 $tokens 個 token 時）" else ""}：${err.message ?: err}"
+                Log.w(TAG, lastError!!, err)
             }
             callback.onDone(0, status)
         }
@@ -326,11 +320,6 @@ class GenieXLlmBackend(
             stats[5] = if (requests > 0) 1 else 0
         }
         return 0
-    }
-
-    private fun tooLong(t: Throwable): Boolean {
-        val m = (t.message ?: "").lowercase()
-        return "context" in m || "n_ctx" in m || "too long" in m || "exceed" in m
     }
 
     override fun systemInfo(): String =

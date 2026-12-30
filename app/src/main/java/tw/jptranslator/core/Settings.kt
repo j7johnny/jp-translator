@@ -13,10 +13,14 @@ import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.Recommended
 import tw.jptranslator.models.UseCase
 import java.util.UUID
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/** 網址是哪一台伺服器（協定、主機、連接埠）；不是完整的網址是空的。金鑰照這個認，後面的路徑改了沒關係。 */
+fun originOf(url: String): String = url.trim().toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty()
 
 /** 翻譯引擎的使用順序。 */
 enum class EngineMode(val label: String, val description: String) {
-    LOCAL_ONLY("只用本機", "完全離線，不會連到任何雲端服務"),
+    LOCAL_ONLY("只用本機", "不會自動用雲端；自己按「雲端精翻」、選雲端重翻或測試連線時才會送出"),
     LOCAL_FIRST("本機優先", "用手機上的模型；失敗或沒有模型時才改用雲端"),
     CLOUD_FIRST("雲端優先", "有網路時用雲端 AI；沒網路或失敗時改用手機上的模型"),
     CLOUD_ONLY("只用雲端", "一律用雲端 AI（需要網路與 API 金鑰）"),
@@ -176,6 +180,8 @@ data class Settings(
     val cloudAsrEnabled: Boolean = false,
     val cloudAsrBaseUrl: String = "https://api.openai.com/v1",
     val cloudAsrApiKey: String = "",
+    /** [cloudAsrApiKey] 是替哪個網址填的（[originOf]）：網址換成別的就不能把它送過去。 */
+    val cloudAsrKeyFor: String = "",
     val cloudAsrModel: String = "gpt-transcribe",
 
     val autoSpeak: Boolean = true,
@@ -318,13 +324,21 @@ data class Settings(
     fun cloudReady(p: CloudProvider): Boolean =
         (cloudKey(p).isNotBlank() || p.keyOptional) && cloudBaseUrl(p).isNotBlank() && cloudModelId(p).isNotBlank()
 
-    /** 現在可以把聲音送給雲端辨識：開關開著、有網址，而且不是「只用本機」（那時什麼都不能送出去）。 */
+    /** 現在可以把聲音送給雲端辨識：開關開著、有網址，而且不是「只用本機」（那時不會自動送任何東西出去；使用者自己按的雲端精翻、雲端重翻不算）。 */
     val cloudAsrUsable: Boolean
         get() = cloudAsrEnabled && cloudAsrBaseUrl.isNotBlank() && engineMode != EngineMode.LOCAL_ONLY
 
+    /** 另外填的語音辨識金鑰。只給當初填的那個網址用；網址換成別家時是空的（改回來就恢復）。 */
+    val cloudAsrOwnKey: String
+        get() = if (cloudAsrKeyFor.isNotEmpty() && cloudAsrKeyFor == originOf(cloudAsrBaseUrl)) cloudAsrApiKey.trim() else ""
+
+    /** 填了語音辨識的金鑰：記下是替哪一台伺服器填的（[server]：填的當下畫面上那一台，見 [originOf]）。網址還沒填好就不收。 */
+    fun withAsrKey(key: String, server: String = originOf(cloudAsrBaseUrl)): Settings =
+        if (server.isEmpty()) this else copy(cloudAsrApiKey = key, cloudAsrKeyFor = if (key.isBlank()) "" else server)
+
     /** 雲端語音辨識的金鑰：沒有另外填時，網址和某家翻譯服務相同就共用那把（例如 OpenAI、Groq） */
     val cloudAsrKey: String
-        get() = cloudAsrApiKey.trim().ifBlank {
+        get() = cloudAsrOwnKey.ifBlank {
             val url = cloudAsrBaseUrl.trim().trimEnd('/')
             CloudProvider.entries
                 .firstOrNull { it.baseUrl.isNotBlank() && it.baseUrl.trimEnd('/') == url }
@@ -402,6 +416,9 @@ class SettingsStore(context: Context) {
             cloudAsrEnabled = prefs.getBoolean("cloudAsrEnabled", d.cloudAsrEnabled),
             cloudAsrBaseUrl = prefs.getString("cloudAsrBaseUrl", d.cloudAsrBaseUrl)!!,
             cloudAsrApiKey = prefs.getString("cloudAsrApiKey", "")!!,
+            // 以前沒有記：當作是替現在的網址填的
+            cloudAsrKeyFor = prefs.getString("cloudAsrKeyFor", null)
+                ?: if (prefs.getString("cloudAsrApiKey", "")!!.isBlank()) "" else originOf(prefs.getString("cloudAsrBaseUrl", d.cloudAsrBaseUrl)!!),
             cloudAsrModel = prefs.getString("cloudAsrModel", d.cloudAsrModel)!!,
             autoSpeak = prefs.getBoolean("autoSpeak", d.autoSpeak),
             speechRate = prefs.getFloat("speechRate", d.speechRate),
@@ -531,6 +548,7 @@ class SettingsStore(context: Context) {
             .putBoolean("cloudAsrEnabled", s.cloudAsrEnabled)
             .putString("cloudAsrBaseUrl", s.cloudAsrBaseUrl)
             .putString("cloudAsrApiKey", s.cloudAsrApiKey)
+            .putString("cloudAsrKeyFor", s.cloudAsrKeyFor)
             .putString("cloudAsrModel", s.cloudAsrModel)
             .putBoolean("autoSpeak", s.autoSpeak)
             .putFloat("speechRate", s.speechRate)

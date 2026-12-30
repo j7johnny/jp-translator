@@ -62,6 +62,7 @@ import tw.jptranslator.core.ASR_PRESETS
 import tw.jptranslator.core.CloudProvider
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Settings
+import tw.jptranslator.core.originOf
 import tw.jptranslator.engine.cloud.cloudConfig
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.ChipChoice
@@ -332,7 +333,6 @@ internal fun cloudAsrStatus(s: Settings): String {
 @Composable
 internal fun CloudAsrSection(s: Settings, open: String?, onToggle: (String) -> Unit) {
     val g = App.graph
-    val messenger = LocalMessenger.current
     SettingsGroup(
         "雲端語音辨識",
         footer = "選用。本機的語音辨識無法使用、或選「雲端優先」時，改用相容 OpenAI 的語音辨識 API。",
@@ -359,23 +359,9 @@ internal fun CloudAsrSection(s: Settings, open: String?, onToggle: (String) -> U
                             ASR_PRESETS.map { it.baseUrl to it.label },
                             url,
                             { chosen ->
+                                // 按的是現在這一家就不動（模型名稱可能改過）。另外填的金鑰只給原本那個網址用，不會跟著送到新的這一家（見 Settings.cloudAsrOwnKey）
                                 ASR_PRESETS.firstOrNull { it.baseUrl == chosen && chosen != url }?.let { preset ->
-                                    // 這裡填的金鑰是給原本那一家的，不能跟著送到新的那一家
-                                    val before = g.settings.current
-                                    g.settings.update { it.copy(cloudAsrBaseUrl = preset.baseUrl, cloudAsrModel = preset.model, cloudAsrApiKey = "") }
-                                    if (before.cloudAsrApiKey.isNotBlank()) {
-                                        messenger.show("換成 ${preset.label}，原本的金鑰已清掉", "復原") {
-                                            g.settings.update {
-                                                // 換了之後又改過（例如填了新的金鑰）就不動
-                                                val untouched = it.cloudAsrBaseUrl == preset.baseUrl && it.cloudAsrModel == preset.model && it.cloudAsrApiKey.isBlank()
-                                                if (!untouched) it else it.copy(
-                                                    cloudAsrBaseUrl = before.cloudAsrBaseUrl,
-                                                    cloudAsrModel = before.cloudAsrModel,
-                                                    cloudAsrApiKey = before.cloudAsrApiKey,
-                                                )
-                                            }
-                                        }
-                                    }
+                                    g.settings.update { it.copy(cloudAsrBaseUrl = preset.baseUrl, cloudAsrModel = preset.model) }
                                 }
                             },
                         )
@@ -387,12 +373,20 @@ internal fun CloudAsrSection(s: Settings, open: String?, onToggle: (String) -> U
                         label = "API 網址",
                         keyboardType = KeyboardType.Uri,
                     )
-                    SecretField(
-                        "API 金鑰",
-                        s.cloudAsrApiKey,
-                        { v -> g.settings.update { it.copy(cloudAsrApiKey = v) } },
-                        supportingText = "留空就用「雲端翻譯」裡同一家服務的 API 金鑰",
-                    )
+                    // 換了伺服器就重新建立這一格：畫面上看到的一定是真的會送出去的那一把
+                    val server = originOf(s.cloudAsrBaseUrl)
+                    if (server.isEmpty()) HelpText("先填好完整的 API 網址（https:// 開頭），再填金鑰。") else key(server) {
+                        SecretField(
+                            "API 金鑰",
+                            s.cloudAsrOwnKey,
+                            { v -> g.settings.update { it.withAsrKey(v, server) } },
+                            supportingText = if (s.cloudAsrApiKey.isNotBlank() && s.cloudAsrOwnKey.isBlank()) {
+                                "網址換了，原本的金鑰不會送到這裡。請填這個服務的金鑰，或留空用「雲端翻譯」裡同一家的"
+                            } else {
+                                "留空就用「雲端翻譯」裡同一家服務的 API 金鑰"
+                            },
+                        )
+                    }
                     SettingField(
                         s.cloudAsrModel,
                         { v -> g.settings.update { it.copy(cloudAsrModel = v) } },

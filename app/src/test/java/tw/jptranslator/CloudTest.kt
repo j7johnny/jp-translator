@@ -19,6 +19,7 @@ import tw.jptranslator.core.CloudProvider
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.Settings
+import tw.jptranslator.core.originOf
 import tw.jptranslator.engine.cloud.CloudConfig
 import tw.jptranslator.engine.cloud.CloudException
 import tw.jptranslator.engine.cloud.OpenAiCompatCloud
@@ -191,6 +192,26 @@ class CloudTest {
         assertFalse(s.copy(cloudAsrBaseUrl = " ").cloudAsrUsable)
     }
 
+    /** 另外填的語音金鑰只送到當初填的那台伺服器；網址改回來就恢復。 */
+    @Test
+    fun speechKeyStaysWithItsServer() {
+        val a = Settings(cloudAsrBaseUrl = "https://a.example/v1").withAsrKey("ka")
+        assertEquals("ka", a.cloudAsrKey)
+        assertEquals("只改路徑還是同一家", "ka", a.copy(cloudAsrBaseUrl = " https://A.example:443/v2/ ").cloudAsrKey)
+        for (url in listOf("https://b.example/v1", "https://a.example.evil.com/v1", "http://a.example/v1", "https://a.example:8443/v1", "https://", "")) {
+            assertEquals(url, "", a.copy(cloudAsrBaseUrl = url).cloudAsrKey)
+        }
+        val b = a.copy(cloudAsrBaseUrl = "https://b.example/v1")
+        assertEquals("ka", b.copy(cloudAsrBaseUrl = a.cloudAsrBaseUrl).cloudAsrKey)
+        assertEquals("kb", b.withAsrKey("kb").cloudAsrKey)
+        assertEquals("換成有共用金鑰的那一家", "kg", a.copy(cloudAsrBaseUrl = CloudProvider.GROQ.baseUrl, cloudKeys = mapOf(CloudProvider.GROQ to "kg")).cloudAsrKey)
+        assertEquals("", a.withAsrKey("").cloudAsrKeyFor)
+        // 網址還沒填好時不收，也不會蓋掉原本的
+        assertEquals("ka", a.copy(cloudAsrBaseUrl = "").withAsrKey("kx").copy(cloudAsrBaseUrl = a.cloudAsrBaseUrl).cloudAsrKey)
+        // 網址剛換掉、畫面上還是舊的那一格時打的字：算舊的那一台的
+        assertEquals("", b.withAsrKey("ka2", originOf(a.cloudAsrBaseUrl)).cloudAsrKey)
+    }
+
     @Test
     fun settingsPickDefaultsAndShareKeys() {
         val s = Settings(
@@ -201,7 +222,7 @@ class CloudTest {
         assertEquals(CloudProvider.OPENAI.models.first().id, s.cloudModelId())
         assertTrue(s.cloudReady)
         assertEquals("k2", s.cloudAsrKey)
-        assertEquals("自己填的優先", "k3", s.copy(cloudAsrApiKey = "k3").cloudAsrKey)
+        assertEquals("自己填的優先", "k3", s.withAsrKey("k3").cloudAsrKey)
         assertFalse(s.copy(cloudProvider = CloudProvider.ANTHROPIC).cloudReady)
         val custom = s.copy(cloudProvider = CloudProvider.CUSTOM, cloudCustomBaseUrl = "http://x/v1", cloudModels = mapOf(CloudProvider.CUSTOM to "m"))
         assertTrue(custom.cloudReady)

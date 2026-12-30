@@ -35,6 +35,9 @@ class NpuFallbackTest {
         var loadFails = false
         var runStatus = 1
         var tokenMs = 0L
+
+        /** 失敗前先吐出一半。 */
+        var halfFirst = false
         override var hung = false
 
         /** 載入、翻譯、關閉的當下呼叫。 */
@@ -60,6 +63,7 @@ class NpuFallbackTest {
                 val p = callback.next(0) ?: break
                 whileUsing()
                 if (tokenMs > 0) Thread.sleep(tokenMs)
+                if (halfFirst) callback.onToken(0, "一半".toByteArray())
                 if (runStatus >= 0) callback.onToken(0, "$name:${p.toString(Charsets.UTF_8)}".toByteArray())
                 callback.onDone(0, runStatus)
             }
@@ -110,6 +114,16 @@ class NpuFallbackTest {
         assertTrue(gate.enter("文字辨識", 0))
         assertEquals("cpu:x", say(LlmDevice.CPU))
         gate.leave()
+    }
+
+    /** NPU 翻到一半出錯：那半句不能當成結果，之後這個模型改用 CPU。 */
+    @Test
+    fun halfASentenceFromTheNpuIsNotAResult() = runBlocking {
+        npu.halfFirst = true
+        npu.runStatus = -1
+        assertTrue(runCatching { say(LlmDevice.AUTO) }.isFailure)
+        assertTrue(routing.npuFailed(file.path))
+        assertEquals("cpu:x", say(LlmDevice.CPU))
     }
 
     @Test

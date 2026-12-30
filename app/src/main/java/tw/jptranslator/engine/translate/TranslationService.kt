@@ -346,6 +346,11 @@ class TranslationService(
         var lastError: Throwable? = null
         var lastWhere = ""
         for ((n, useLocal) in order.withIndex()) {
+            // 等本機翻的時候改成了「只用本機」：不送雲端
+            if (!useLocal && !cloudOnly && settings.current.engineMode == EngineMode.LOCAL_ONLY) {
+                if (lastError == null) lastError = TranslateException("現在是「只用本機」，沒有送到雲端")
+                continue
+            }
             val started = System.nanoTime()
             lastWhere = if (useLocal) "${local!!.name}・${(pick?.on ?: llmModel(local, useCase, choice)).device?.label ?: "CPU"}" else "雲端・${s.cloudLabel}"
             try {
@@ -378,7 +383,8 @@ class TranslationService(
                 throw e
             } catch (e: Throwable) {
                 lastError = e
-                if (n < order.lastIndex) AppLog.w("翻譯", "$lastWhere 失敗，改用${if (order[n + 1]) "本機模型" else "雲端"}：${e.message}", AppLog.cause(e))
+                val noCloud = !cloudOnly && settings.current.engineMode == EngineMode.LOCAL_ONLY
+                if (n < order.lastIndex && (order[n + 1] || !noCloud)) AppLog.w("翻譯", "$lastWhere 失敗，改用${if (order[n + 1]) "本機模型" else "雲端"}：${e.message}", AppLog.cause(e))
             }
         }
         val message = lastError?.message ?: "翻譯失敗"

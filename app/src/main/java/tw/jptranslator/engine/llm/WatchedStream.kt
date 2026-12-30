@@ -70,7 +70,27 @@ class WatchedStream(
         }
     }
 
-    private companion object {
-        const val SLICE_MS = 250L
+    companion object {
+        private const val SLICE_MS = 250L
+
+        /** NPU 產生失敗（和 llama.cpp 那邊的一般錯誤同一個值）。 */
+        const val FAILED = -1
+
+        /**
+         * 這一句怎麼回報：成功是產生了幾個 token，失敗是負的錯誤碼。
+         * 翻到一半出錯也是失敗：不能把半截譯文當成翻好了，呼叫端會改用 CPU 把整句重翻。
+         * [stopped]：是我們自己叫停的（已經翻完，或使用者取消），之後才來的錯誤不算。
+         */
+        fun status(error: Throwable?, stopped: Boolean, tokens: Int): Int = when {
+            error == null || stopped -> tokens
+            // 已經開始翻才說太長：不是原文太長，一樣用 CPU 重翻（那邊的內容長度可以比較長）
+            tokens == 0 && tooLong(error) -> LlamaNative.ERR_PROMPT_TOO_LONG
+            else -> FAILED
+        }
+
+        private fun tooLong(t: Throwable): Boolean {
+            val m = (t.message ?: "").lowercase()
+            return "context" in m || "n_ctx" in m || "too long" in m || "exceed" in m
+        }
     }
 }
