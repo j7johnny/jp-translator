@@ -410,7 +410,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.holding) unfreeze()
     }
 
+    /** 第幾次辨識定格的照片。同一張照片換了語言也算新的一次：舊的結果都不要了。 */
+    @Volatile
+    private var analyzeTurn = 0
+
     private fun analyzeFrozen(bitmap: Bitmap) {
+        val turn = ++analyzeTurn
+        // 已經放開按鈕、換了照片或語言：這次的結果不要了
+        fun current(s: CameraUi) = analyzeTurn == turn && s.frozen === bitmap
         _ui.update { it.copy(analyzing = true) }
         analyzeJob?.cancel()
         analyzeJob = viewModelScope.launch(Dispatchers.Default) {
@@ -424,8 +431,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 _debug.update { it.copy(ocr = timing) }
                 AppLog.i("相機", "定格・${bitmap.width}×${bitmap.height}・辨識到 ${sorted.size} 塊（要翻 ${sorted.count { it.translatable }} 塊）" + (timing?.let { "・${TranslationInfo.seconds(it.totalMs)}・${it.engine}" } ?: ""))
                 _ui.update {
-                    // 已經放開按鈕（或換了照片）：這次的結果不要了
-                    if (it.frozen !== bitmap) return@update it
+                    if (!current(it)) return@update it
                     it.copy(
                         frozenBlocks = sorted,
                         frozenInks = inks,
@@ -434,15 +440,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                         message = if (sorted.isEmpty() && !it.holding) "沒有找到文字，可以靠近一點再拍，或用「雲端精翻」" else null,
                     )
                 }
-                if (_ui.value.frozen === bitmap) blocks.want(sorted.filter { it.translatable }.map { it.text })
+                if (current(_ui.value)) blocks.want(sorted.filter { it.translatable }.map { it.text })
             } catch (e: CancellationException) {
-                // 換成別張照片了：那一張自己會更新
-                _ui.update { if (it.frozen === bitmap) it.copy(analyzing = false) else it }
+                _ui.update { if (current(it)) it.copy(analyzing = false) else it }
                 throw e
             } catch (e: Throwable) {
                 val msg = "文字辨識失敗：${e.message ?: "原因不明"}。可以再拍一次試試"
                 AppLog.e("相機", "定格辨識失敗", e, user = msg, where = "階段：辨識（定格）\n照片：${bitmap.width}×${bitmap.height}")
-                _ui.update { it.copy(analyzing = false, message = msg) }
+                _ui.update { if (current(it)) it.copy(analyzing = false, message = msg) else it }
             }
         }
     }

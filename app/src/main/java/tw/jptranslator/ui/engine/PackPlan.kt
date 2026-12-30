@@ -174,11 +174,11 @@ object PackPlan {
         }
         // 「自己判斷語言」要同時會兩種語言的（和 AsrEngine.modelFor(null) 一樣）：建議的那個還沒下載時，留著現在頂替的
         val both = { s: ModelSpec -> s.languages.size > 1 && s.autoDetect }
-        val auto = Recommended.allIds(pack).filter { id -> catalog.any { it.id == id && it.kind == ModelKind.ASR && both(it) } }
-        if (auto.none { it in installed }) {
-            for (u in UseCase.entries) for (slot in ModePlan.slots(u).filter { it.kind == ModelKind.ASR }) {
-                ModePlan.choose(u, slot, catalog, { it.id in installed }, accept = both).spec?.let { out += it.id }
-            }
+        for (u in UseCase.entries) {
+            val slots = ModePlan.slots(u).filter { it.kind == ModelKind.ASR }
+            val auto = slots.mapNotNull { Recommended.model(u, it, pack) }.filter { id -> catalog.any { it.id == id && both(it) } }
+            if (auto.any { it in installed }) continue
+            for (slot in slots) ModePlan.choose(u, slot, catalog, { it.id in installed }, accept = both).spec?.let { out += it.id }
         }
         return out
     }

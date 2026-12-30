@@ -83,6 +83,9 @@ class ModelManager(
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    /** 開始、取消、結束一個下載時，登記和狀態要一起改：不然取消或重新下載剛好插在中間，舊的狀態會蓋掉新的。 */
+    private val gate = Any()
+
     /** 同一個模型一次只有一個工作在寫檔案：取消後馬上又按下載時，新的要等舊的真的停下來，才不會兩個一起接著寫同一個暫存檔。 */
     private val writing = ConcurrentHashMap<String, Mutex>()
 
@@ -249,8 +252,7 @@ class ModelManager(
             setState(spec.id, InstallState.Failed(message))
             return
         }
-        setState(spec.id, InstallState.Downloading((spec.totalBytes - needed).coerceAtLeast(0), spec.totalBytes))
-        setPending(spec.id, true)
+        val start = InstallState.Downloading((spec.totalBytes - needed).coerceAtLeast(0), spec.totalBytes)
         AppLog.i("下載", "開始：${spec.shortName}・${formatBytes(spec.totalBytes)}・還要下載 ${formatBytes(needed)}")
         // 下載到哪裡（哪個檔案、伺服器回什麼、收到多少）：失敗時寫進紀錄檔，專業模式的「詳細」看得到
         val trace = DownloadTrace(spec.shortName, spec.id, spec.files.size)
@@ -277,37 +279,49 @@ class ModelManager(
                         transferring.remove(spec.id)
                     }
                 }
-                if (over()) {
-                    setPending(spec.id, false)
-                    setState(spec.id, InstallState.Installed)
-                    AppLog.i("下載", "完成：${spec.shortName}")
-                } else {
-                    // 按取消時剛好全部傳完了：檔案是齊的，照實顯示
-                    refreshStates()
+                synchronized(gate) {
+                    if (over()) {
+                        setPending(spec.id, false)
+                        setState(spec.id, InstallState.Installed)
+                        AppLog.i("下載", "完成：${spec.shortName}")
+                    } else {
+                        // 按取消時剛好全部傳完了：檔案是齊的，照實顯示
+                        refreshStates()
+                    }
                 }
             } catch (e: CancellationException) {
                 // cancel() 已經更新過狀態；這裡只處理其他原因的取消
-                if (over()) setState(spec.id, InstallState.NotInstalled)
+                synchronized(gate) { if (over()) setState(spec.id, InstallState.NotInstalled) }
                 throw e
             } catch (e: Throwable) {
-                if (!over()) return@launch
                 // 畫面上只有一句話（不帶檔名：檔名裡有模型名稱）；完整的經過和原始錯誤在紀錄檔
                 val message = downloadFailureMessage(e)
-                AppLog.e("下載", "${spec.shortName} 下載失敗：$message", e, user = downloadFailureKey(spec, message), where = trace.describe())
-                setPending(spec.id, false)
-                setState(spec.id, InstallState.Failed(message))
+                synchronized(gate) {
+                    if (!over()) return@launch
+                    AppLog.e("下載", "${spec.shortName} 下載失敗：$message", e, user = downloadFailureKey(spec, message), where = trace.describe())
+                    setPending(spec.id, false)
+                    setState(spec.id, InstallState.Failed(message))
+                }
             }
         }
-        jobs[spec.id] = job
+        synchronized(gate) {
+            if (jobs.putIfAbsent(spec.id, job) != null) {
+                job.cancel()
+                return
+            }
+            setState(spec.id, start)
+            setPending(spec.id, true)
+        }
         job.start()
         DownloadService.start(context)
     }
 
-    fun cancel(id: String) {
+    fun cancel(id: String) = synchronized(gate) {
         setPending(id, false)
         jobs.remove(id)?.cancel()
         calls.remove(id)?.cancel()
-        setState(id, InstallState.NotInstalled)
+        // 剛好已經傳完的就照實顯示，不要說還沒下載
+        setState(id, if (isInstalled(id)) InstallState.Installed else InstallState.NotInstalled)
     }
 
     /**

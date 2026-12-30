@@ -214,8 +214,13 @@ internal fun rememberVideoReadiness(options: VideoOptionsState, kind: JobKind = 
     val hasAsr = remember(states, settings, lang, kind) {
         kind.imported || g.asr.hasLocalModel(lang, UseCase.VIDEO_SUBTITLE) || settings.cloudAsrUsable
     }
-    val canTranslate = remember(states, settings, from) { 
-        g.translator.localModel(UseCase.VIDEO_SUBTITLE, from) != null || (settings.cloudReady && settings.engineMode != EngineMode.LOCAL_ONLY)
+    val canTranslate = remember(states, settings, from) {
+        val local = g.translator.localModel(UseCase.VIDEO_SUBTITLE, from) != null
+        when (settings.engineMode) {
+            EngineMode.LOCAL_ONLY -> local
+            EngineMode.CLOUD_ONLY -> settings.cloudReady
+            else -> local || settings.cloudReady
+        }
     }
     val anyLocal = remember(states, settings) { g.translator.localModel(UseCase.VIDEO_SUBTITLE) != null }
     val normal = remember(states, settings, lang) { g.asr.modelFor(lang, UseCase.VIDEO_SUBTITLE) }
@@ -223,7 +228,7 @@ internal fun rememberVideoReadiness(options: VideoOptionsState, kind: JobKind = 
         pro = pro,
         hasAsr = hasAsr,
         canTranslate = canTranslate,
-        wrongDirection = !canTranslate && anyLocal,
+        wrongDirection = !canTranslate && anyLocal && settings.engineMode != EngineMode.CLOUD_ONLY,
         normalAsr = normal,
         quick = quick,
         // 本來就用 Haas v1.5 時沒有什麼好選的
