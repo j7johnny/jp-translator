@@ -35,11 +35,11 @@ Android 上的日文 ⇄ 台灣繁體中文翻譯 App。它能翻你貼上的字
 
 **介紹影片**（1 分 20 秒）：在沒有訊號的日本山裡，翻菜單、問路、看漫畫、看影片。
 
-https://github.com/user-attachments/assets/4359a424-5e92-4bd7-8608-5f12cf942765
+https://github.com/user-attachments/assets/3ddefb5c-9f01-4750-9648-ed458d350c6c
 
 **操作教學**（3 分 08 秒）：從安裝、選組合開始，把每個功能走一遍。
 
-https://github.com/user-attachments/assets/f919567f-2ee7-4892-be56-5ba270fb744d
+https://github.com/user-attachments/assets/f63481a5-e114-4845-a4d4-7ff1a4b0a815
 
 <details>
 <summary><b>操作教學的章節</b></summary>
