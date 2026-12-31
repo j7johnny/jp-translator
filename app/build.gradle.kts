@@ -161,8 +161,8 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 59
-        versionName = "2.0.0-preview8-beta8-qairt1"
+        versionCode = 60
+        versionName = "2.0.0-preview8-beta8-qairt2"
         // 只有一個檢查：螢幕翻譯的疊圖在真的 Android 上看不看得到原文（scripts/overlay-test.sh）
         testInstrumentationRunner = "tw.jptranslator.OverlayCheck"
 

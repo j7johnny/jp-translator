@@ -137,6 +137,8 @@ class Experiments(
     private val restart: (Experiment) -> Unit,
     /** 自己匯入的編譯版模型。 */
     private val qairt: QairtStore,
+    /** 編譯版載入失敗的原因（從系統紀錄挑出來的）。 */
+    private val qairtLog: () -> String,
 ) {
     private val heatPlans = HeatPlanFile(File(app.filesDir, "experiments/heat-plan.json"))
     private val heatHistory = HeatHistory(File(app.filesDir, "experiments/heat-runs-2.json"))
@@ -581,7 +583,7 @@ class Experiments(
     /** 手機上看不到原因時唯一的線索：把 NPU 相關的系統紀錄附在結果裡。 */
     private fun logQairtFailure(out: Report) {
         out.line("── NPU 相關紀錄 ──")
-        out.line(npuLog())
+        out.line(qairtLog())
     }
 
     private suspend fun qairtCompare(out: Report) {

@@ -54,6 +54,7 @@ import tw.jptranslator.engine.cloud.CloudService
 import tw.jptranslator.core.Settings
 import tw.jptranslator.engine.llm.NpuBackends
 import tw.jptranslator.engine.llm.NpuPlan
+import tw.jptranslator.engine.llm.QairtBundle
 import tw.jptranslator.engine.llm.JniLlmBackend
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.LlmStatus
@@ -558,6 +559,7 @@ class AppGraph(val app: Application) {
     /** 自己匯入的編譯版模型，只有「編譯版模型測試」和「溫度比較」會用。 */
     val qairt = QairtStore(models.rootDir, models::freeBytes)
     val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, { llmBackend.npuError.value }, npuGate, asr, models,
+        qairtLog = ::qairtLog,
         setPowerMode = { npuPowerModeTest = it },
         powerModeSeen = { runCatching { HeatTrial.powerModeIn(logcat(5000)) }.getOrNull() },
         npuTrouble = { forQairt ->
@@ -608,6 +610,11 @@ class AppGraph(val app: Application) {
         val want = Regex("geniex|qairt|RoutingLlm|QnnSenseVoice|NpuOcr|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
         logcat(3000).lineSequence().filter { want.containsMatchIn(it) }.toList()
             .let(NpuGate::collapse).takeLast(60).joinToString("\n") { it.take(300) }
+    }.getOrElse { "讀不到 logcat：$it" }
+
+    /** 編譯版模型載入失敗的原因（見 [QairtBundle.failureLog]）。 */
+    private fun qairtLog(): String = runCatching {
+        QairtBundle.failureLog(logcat(5000).lines()).joinToString("\n") { it.take(500) }.ifEmpty { npuLog() }
     }.getOrElse { "讀不到 logcat：$it" }
 
     init {

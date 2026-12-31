@@ -4,11 +4,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
@@ -25,6 +28,8 @@ object QairtBundle {
     private const val METADATA = "metadata.json"
     private const val HTP = "htp_backend_ext_config.json"
     private const val SUMS = "SHA256SUMS"
+    private const val TOKENIZER_CONFIG = "tokenizer_config.json"
+    private const val TEMPLATE = "chat_template.jinja"
 
     /** GenieX 0.12.0 附的 QAIRT 版本：比它新的工具編出來的檔案，手機上不能載入。 */
     const val RUNTIME = "2.51"
@@ -68,6 +73,38 @@ object QairtBundle {
         if (arch != null && arch != ARCH) throw IOException("這個模型是編譯給 $arch 的，App 只支援 $ARCH（Snapdragon 8 Elite）")
         return Info(meta.at("model_id").text() ?: dir.name, qairt, dialog.at("context").at("size").text()?.toIntOrNull() ?: 0)
     }
+
+    /**
+     * GenieX 只從 tokenizer_config.json 的 chat_template 讀對話格式，沒有的話，模型檔全部讀完之後才說載入失敗。
+     * Qualcomm 的工具會把它另外存成 chat_template.jinja：在這裡放回去。已經有的不動；兩邊都沒有就丟出說明。
+     */
+    fun ensureTemplate(dir: File) {
+        val config = File(dir, TOKENIZER_CONFIG)
+        val old = if (config.isFile) json(config) else JsonObject(emptyMap())
+        if ((old["chat_template"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.isNotBlank() == true) return
+        val template = File(dir, TEMPLATE).takeIf { it.isFile }?.readText()?.takeIf { it.isNotBlank() }
+            ?: throw IOException("這個模型沒有附對話格式（chat template），不能載入")
+        // 先寫好再換上去：寫到一半被關掉時，原本的檔案還在
+        val part = File(dir, "$TOKENIZER_CONFIG.part")
+        part.writeText(JsonObject(old + ("chat_template" to JsonPrimitive(template))).toString())
+        try {
+            Files.move(part.toPath(), config.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: IOException) {
+            part.delete()
+            throw IOException("無法更新 $TOKENIZER_CONFIG", e)
+        }
+    }
+
+    /**
+     * 載入失敗時，從系統紀錄（logcat -v time）挑出說明原因的那幾行。GenieX 失敗後會釋放整個模型，
+     * 那時 FastRPC 會寫幾十行收尾的紀錄，照時間取最後幾行的話，真正的原因就被擠掉了。
+     */
+    fun failureLog(lines: List<String>): List<String> = lines
+        .filter { l -> FROM_GENIEX.containsMatchIn(l) && !l.contains("\tat ") && "adsprpc" !in l }
+        .let { all -> all.filter { SERIOUS.containsMatchIn(it) }.takeLast(30).ifEmpty { all.takeLast(30) } }
+
+    private val FROM_GENIEX = Regex("""\b[VDIWEF]/(GenieX|qnn|QNN)""")
+    private val SERIOUS = Regex("""\b[WEF]/""")
 
     /** [a] 的主要版本（前兩段）比 [b] 新。 */
     private fun newer(a: String, b: String): Boolean {
@@ -122,7 +159,7 @@ object QairtBundle {
         // 模型檔都要在核對的清單裡
         dir.listFiles().orEmpty().firstOrNull { it.extension == "bin" && want.none { (_, n) -> n == it.name } }
             ?.let { throw IOException("${it.name} 不在 $SUMS 裡，沒辦法確認") }
-        return read(dir)
+        return read(dir).also { ensureTemplate(dir) }
     }
 
     private const val BUFFER = 1 shl 20

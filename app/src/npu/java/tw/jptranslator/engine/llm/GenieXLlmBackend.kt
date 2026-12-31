@@ -189,7 +189,8 @@ class GenieXLlmBackend(
         val name = QairtBundle.label(path)
         val bytes = QairtBundle.bytes(path)
         val info = try {
-            QairtBundle.read(File(path).parentFile!!)
+            // 舊版 App 匯入的還沒有補過對話格式
+            QairtBundle.read(File(path).parentFile!!).also { QairtBundle.ensureTemplate(File(path).parentFile!!) }
         } catch (t: Throwable) {
             lastError = "$name：${t.message ?: t}"
             return 0L

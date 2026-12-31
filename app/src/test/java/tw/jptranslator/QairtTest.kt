@@ -1,6 +1,9 @@
 package tw.jptranslator
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +19,7 @@ import tw.jptranslator.engine.experiment.QairtCompare
 import tw.jptranslator.engine.llm.LlamaNative
 import tw.jptranslator.engine.llm.LlmDevice
 import tw.jptranslator.engine.llm.NpuLlmBackend
+import tw.jptranslator.engine.llm.QairtBundle
 import tw.jptranslator.engine.llm.RoutingLlmBackend
 import tw.jptranslator.models.PromptStyle
 import tw.jptranslator.models.QairtStore
@@ -36,6 +40,7 @@ class QairtTest {
     private fun files(runtime: String = "qairt 2.51.0.260929", arch: String = "v79") = linkedMapOf(
         "genie_config.json" to """{"dialog":{"context":{"size":4096},"engine":{"model":{"binary":{"ctx-bins":["part1_of_2.bin","part2_of_2.bin"]}}}}}""".toByteArray(),
         "tokenizer.json" to "{}".toByteArray(),
+        "tokenizer_config.json" to """{"eos_token":"<|im_end|>","chat_template":"{{ x }}"}""".toByteArray(),
         "metadata.json" to """{"model_id":"galtransl_v4_4b_Test","runtime":"$runtime"}""".toByteArray(),
         "htp_backend_ext_config.json" to """{"devices":[{"soc_model":69,"dsp_arch":"$arch"}]}""".toByteArray(),
         "part1_of_2.bin" to ByteArray(3_000_000) { it.toByte() },
@@ -116,6 +121,49 @@ class QairtTest {
         val full = QairtStore(tmp.root) { 1000 }
         assertTrue(runCatching { full.add(zip(good())) }.exceptionOrNull()!!.message!!.contains("空間"))
         assertEquals(listOf(old), full.installed)
+    }
+
+    /** Qualcomm 的工具把對話格式另外存成一個檔案，GenieX 卻只讀 tokenizer_config.json：匯入時放回去，已經匯入的載入前補。 */
+    @Test
+    fun putsTheChatTemplateWhereGenieXReadsIt() {
+        val jinja = "{% for m in messages %}{{ '<|im_start|>' + m['role'] + '\n\"x\"' }}{% endfor %}\n"
+        fun config(dir: File) = Json.parseToJsonElement(File(dir, "tokenizer_config.json").readText()).jsonObject
+        val split = files() + ("tokenizer_config.json" to """{"eos_token":"<|im_end|>","n":1000000000000000019884624838656}""".toByteArray()) +
+            ("chat_template.jinja" to jinja.toByteArray())
+        val spec = store().add(zip(split + ("SHA256SUMS" to sums(split))))
+        val dir = File(tmp.root, spec.id)
+        assertEquals(jinja, config(dir).getValue("chat_template").jsonPrimitive.content)
+        assertEquals("<|im_end|>", config(dir).getValue("eos_token").jsonPrimitive.content)
+        assertEquals("1000000000000000019884624838656", config(dir).getValue("n").jsonPrimitive.content)
+
+        // 舊版 App 匯入的：資料夾裡是沒補過的
+        File(dir, "tokenizer_config.json").writeBytes(split.getValue("tokenizer_config.json"))
+        QairtBundle.ensureTemplate(dir)
+        val fixed = File(dir, "tokenizer_config.json").readText()
+        assertEquals(jinja, config(dir).getValue("chat_template").jsonPrimitive.content)
+        // 已經有的不動
+        File(dir, "chat_template.jinja").writeText("別的")
+        QairtBundle.ensureTemplate(dir)
+        assertEquals(fixed, File(dir, "tokenizer_config.json").readText())
+        assertTrue(dir.listFiles()!!.none { it.name.endsWith(".part") })
+        store().delete(spec.id)
+
+        val none = files() + ("tokenizer_config.json" to "{}".toByteArray())
+        refuses(zip(none + ("SHA256SUMS" to sums(none))), "chat template")
+    }
+
+    /** 真正的原因在幾十行收尾的紀錄前面，也要看得到。 */
+    @Test
+    fun failureLogKeepsTheReason() {
+        val t = "12-31 22:44:40.500"
+        val why = "$t E/GenieXSdk(11728): LLMPipeline: tokenizer_config.json at '/x' has no chat_template"
+        val last = "$t E/GenieXSdk(11728): [JNI] create() failed, error code: -100201"
+        val lines = listOf("$t I/GenieXSdk(11728): loading", why) +
+            List(80) { "$t E/tw.jptranslator.beta(11728): vendor/qcom/proprietary/adsprpc/src/fastrpc_apps_user.c:$it" } +
+            listOf(last, "$t W/GenieX  (11728): java.lang.RuntimeException: x", "$t W/GenieX  (11728): \tat com.geniex.sdk.Llm.create(Native Method)")
+        assertEquals(listOf(why, last, "$t W/GenieX  (11728): java.lang.RuntimeException: x"), QairtBundle.failureLog(lines))
+        assertEquals(listOf(lines[0]), QairtBundle.failureLog(lines.take(1)))
+        assertTrue(QairtBundle.failureLog(listOf("別的")).isEmpty())
     }
 
     private class Fake(first: Long) : NpuLlmBackend {
