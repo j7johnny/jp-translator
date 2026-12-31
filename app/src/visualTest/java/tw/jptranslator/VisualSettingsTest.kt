@@ -1,6 +1,10 @@
 package tw.jptranslator
 
 import android.graphics.BitmapFactory
+import androidx.compose.material3.Surface
+import tw.jptranslator.ui.settings.HeatReportContent
+import tw.jptranslator.engine.experiment.HeatIssue
+import tw.jptranslator.engine.experiment.HeatPoint
 import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.engine.experiment.HeatReport
 import tw.jptranslator.engine.experiment.HeatRun
@@ -404,11 +408,44 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
         HeatWay.entries.filter { it.byDefault }.toSet() + HeatWay.BOTH,
     )
 
-    private fun heatResult(): String {
-        fun run(way: HeatWay, sentences: Int, peak: Float, watts: Double) =
-            HeatRun("m", way, "12-30 10:00", sentences, 180_000, 35.1f, peak, watts, 2.1, 180.0 / sentences, 180.0 / sentences)
-        val runs = listOf(run(HeatWay.NPU_BURST, 88, 39.6f, 13.1), run(HeatWay.NPU_SAVER, 56, 36.4f, 6.2))
-        return (listOf("翻譯飯糰 ${BuildConfig.VERSION_NAME} 實驗：溫度比較") + runs.flatMap(HeatReport::lines) + HeatReport.compare(runs)).joinToString("\n")
+    private fun heatRuns(): List<HeatRun> {
+        fun run(way: HeatWay, sentences: Int, peak: Float, watts: Double) = HeatRun(
+            "sakura-14b-v2-npu", way, "12-30 10:00", sentences, 180_000, 35.1f, peak, watts, 2.1, 180.0 / sentences, 180.0 / sentences, baseC = 35,
+            points = List(16) { HeatPoint(it * 15, 35.1f + (peak - 35.1f) * minOf(it, 12) / 12, if (it < 12) watts else 2.4, minOf(it, 12) * sentences / 12, 0.6f) },
+        )
+        return listOf(run(HeatWay.NPU_BURST, 88, 39.6f, 13.1), run(HeatWay.NPU_SAVER, 56, 36.4f, 6.2))
+    }
+
+    private fun heatResult(): String = (
+        listOf("翻譯飯糰 ${BuildConfig.VERSION_NAME} 實驗：溫度比較") +
+            heatRuns().flatMap { HeatReport.lines(it) + "　準備：降溫 95 秒（37.2 → 35.0°C）、載入 16 秒（35.0 → 35.9°C）、回到基準 40 秒（35.9 → 35.1°C）" + HeatReport.curve(it.points) } +
+            HeatReport.compare(heatRuns())
+        ).joinToString("\n")
+
+    /** 回報到 GitHub 的同意畫面。 */
+    @Test
+    fun heatReport() = shot("S9-heat-report", allow = resultsMayNameModels) {
+        val phone = HeatIssue.Phone("asus ASUSAI2501C", "SM8750", "16", BuildConfig.VERSION_NAME)
+        Surface { HeatReportContent(HeatIssue.draft(heatRuns(), phone), {}, {}) }
+    }
+
+    /** 沒有勾選同意，就不能打開 GitHub。 */
+    @Test
+    fun heatReportNeedsConsent() {
+        var opened = 0
+        val phone = HeatIssue.Phone("asus ASUSAI2501C", "SM8750", "16", BuildConfig.VERSION_NAME)
+        shot(
+            "S9-heat-report-agreed", allow = resultsMayNameModels,
+            before = {
+                rule.onNodeWithText("打開 GitHub").assertIsNotEnabled()
+                rule.onNodeWithText("我同意公開上面的內容").performClick()
+                rule.waitForIdle()
+                rule.mainClock.advanceTimeBy(500)
+                rule.onNodeWithText("打開 GitHub").performClick()
+                rule.waitForIdle()
+                assertEquals(1, opened)
+            },
+        ) { Surface { HeatReportContent(HeatIssue.draft(heatRuns(), phone), {}, { opened++ }) } }
     }
 
     private fun heatShot(name: String, state: HeatPageState, before: () -> Unit = {}) =
@@ -430,6 +467,17 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun heatDone() = heatShot("S9-heat-done", heat.copy(result = heatResult()), toBottom)
+
+    /** 溫度變化平常收著，按了才展開。 */
+    @Test
+    fun heatCurve() = heatShot("S9-heat-curve", heat.copy(result = heatResult())) {
+        toBottom()
+        rule.waitForIdle()
+        rule.onNodeWithText("看每 15 秒的溫度變化").performClick()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("收起溫度變化").assertExists()
+    }
 
     /** 按鈕能按、NPU 沒開時選了 NPU 也不算、大模型不算「一起」。 */
     @Test

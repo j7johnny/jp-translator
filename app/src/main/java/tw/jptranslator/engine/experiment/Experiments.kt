@@ -130,7 +130,7 @@ class Experiments(
     private val restart: () -> Unit,
 ) {
     private val heatPlans = HeatPlanFile(File(app.filesDir, "experiments/heat-plan.json"))
-    private val heatHistory = HeatHistory(File(app.filesDir, "experiments/heat-runs.json"))
+    private val heatHistory = HeatHistory(File(app.filesDir, "experiments/heat-runs-2.json"))
 
     private val dir = File(app.filesDir, "experiments")
     private fun fileOf(e: Experiment) = File(dir, "${e.name.lowercase()}.txt")
@@ -275,6 +275,38 @@ class Experiments(
     /** 現在接著電源。 */
     fun plugged(): Boolean = phone().plugged
 
+    /** 發熱指數系統不給問太勤，最多每 10 秒問一次。 */
+    private var headroomAt = Long.MIN_VALUE / 2
+    private var headroomLast: Float? = null
+
+    @Synchronized
+    private fun headroom(): Float? {
+        val t = System.nanoTime() / 1_000_000
+        if (t - headroomAt >= 10_000) {
+            headroomAt = t
+            headroomLast = runCatching { app.getSystemService(PowerManager::class.java).getThermalHeadroom(0) }.getOrNull()?.takeIf { it > 0 } ?: headroomLast
+        }
+        return headroomLast
+    }
+
+    private fun readNumber(f: File): Long? = runCatching { f.readText().trim().toLong() }.getOrNull()
+
+    /** 讀得到的晶片溫度檔（大部分手機不給 App 讀，就是空的）。 */
+    private val chipZones by lazy {
+        val want = Regex("cpu|nsp|gpu|soc", RegexOption.IGNORE_CASE)
+        runCatching { File("/sys/class/thermal").listFiles { f -> f.name.startsWith("thermal_zone") }.orEmpty().toList() }.getOrDefault(emptyList())
+            .filter { z -> runCatching { File(z, "type").readText() }.getOrNull()?.let(want::containsMatchIn) == true }
+            .map { File(it, "temp") }.filter { readNumber(it) != null }
+    }
+
+    /** 最快和最慢的那一群核心的時脈檔。 */
+    private val clocks: Pair<File, File>? by lazy {
+        val cpus = (0 until Runtime.getRuntime().availableProcessors()).map { File("/sys/devices/system/cpu/cpu$it/cpufreq") }
+        val max = cpus.mapNotNull { d -> readNumber(File(d, "cpuinfo_max_freq"))?.let { d to it } }
+        val fast = max.maxByOrNull { it.second } ?: return@lazy null
+        File(fast.first, "scaling_cur_freq") to File(max.minBy { it.second }.first, "scaling_cur_freq")
+    }
+
     private fun phone(): PhoneSample {
         val i = runCatching { app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
         val bm = app.getSystemService(BatteryManager::class.java)
@@ -287,44 +319,89 @@ class Experiments(
         )
     }
 
+    /** [phone] 再加上晶片溫度、時脈、發熱指數（記錄用）。 */
+    private fun phoneInDetail(): PhoneSample = phone().copy(
+        headroom = headroom(),
+        // 有的是千分之一度，有的是度
+        chipC = chipZones.mapNotNull(::readNumber).map { if (it > 1000) it / 1000f else it.toFloat() }.filter { it in 1f..130f }.maxOrNull(),
+        fastGhz = clocks?.first?.let(::readNumber)?.let { it / 1e6f },
+        slowGhz = clocks?.second?.let(::readNumber)?.let { it / 1e6f },
+    )
+
+    private val heatTraceFile = File(app.filesDir, "experiments/heat-trace.csv")
+
+    /** 全部留著的「溫度比較」結果（回報用），舊的在前面。 */
+    fun heatRuns(): List<HeatRun> = heatHistory.all()
+
+    /** 分享成檔案的內容：結果的文字，加上最近一次從頭到尾每 2 秒一筆的紀錄。 */
+    fun heatExport(): String = listOfNotNull(
+        _state.value.results[Experiment.HEAT],
+        runCatching { heatTraceFile.readText() }.getOrNull(),
+    ).joinToString(SEPARATOR)
+
+    /** 這一輪的基準溫度；自動的話，第一次載好模型時決定。 */
+    private class Base(var c: Int?)
+
     private suspend fun heat(out: Report, plan: HeatPlan) {
         val all = heatModels()
         val specs = all.filter { it.id in plan.models }.ifEmpty { all.take(1) }
         val ways = plan.ways.distinct().sorted()
         check(specs.isNotEmpty()) { "還沒有下載本機翻譯模型" }
         check(ways.isNotEmpty()) { "沒有選要測哪些跑法" }
-        for ((i, spec) in specs.withIndex()) {
-            if (!heat(out, spec, ways, plan.baseC, if (specs.size > 1) "模型 ${i + 1}／${specs.size}・" else "")) break
+        out.line("散熱條件：${plan.env.label}")
+        val base = Base(plan.baseC.takeIf { it != HeatTrial.AUTO })
+        val trace = HeatTrace(heatTraceFile) { System.nanoTime() / 1_000_000 }
+        coroutineScope {
+            val meter = launch(Dispatchers.IO) {
+                while (true) {
+                    trace.add(phoneInDetail())
+                    delay(HeatTrace.SAMPLE_MS)
+                }
+            }
+            try {
+                for ((i, spec) in specs.withIndex()) {
+                    if (!heat(out, spec, ways, base, plan.env, trace, if (specs.size > 1) "模型 ${i + 1}／${specs.size}・" else "")) break
+                }
+            } finally {
+                meter.cancel()
+            }
         }
     }
 
     /** @return false：手機到不了基準溫度，後面的模型也不用測了 */
-    private suspend fun heat(out: Report, spec: ModelSpec, ways: List<HeatWay>, baseC: Int, prefix: String): Boolean {
+    private suspend fun heat(out: Report, spec: ModelSpec, ways: List<HeatWay>, base: Base, env: HeatEnv, trace: HeatTrace, prefix: String): Boolean {
         var reachable = true
         val threads = settings.current.llmThreads
         val few = (threads / 2).coerceAtLeast(2)
         val big = NpuPlan.isBig(models.primaryFile(spec).length())
         val trial = HeatTrial(::phone, { System.nanoTime() / 1_000_000 })
         out.line("═ ${spec.name} ═")
-        out.line("基準溫度 $baseC°C：每一種都從這個溫度開始量")
+        base.c?.let { out.line("基準溫度 $it°C：每一種都從這個溫度開始量") }
         out.line("一組 $BENCH_LINES 句、帶前文；CPU 用 $threads 條執行緒，「少用幾顆核心」用 $few 條")
-        heatHistory.of(spec.id, baseC).filter { it.way !in ways }.takeIf { it.isNotEmpty() }?.let { old ->
-            out.line("（同一個基準溫度之前測過：${old.joinToString("、") { "${it.way.label} ${it.at}" }}，最後一起比較）")
+        heatHistory.of(spec.id, env).filter { it.way !in ways }.takeIf { it.isNotEmpty() }?.let { old ->
+            out.line("（同樣的散熱條件之前測過：${old.joinToString("、") { "${it.way.label} ${it.at}" }}，最後一起比較）")
         }
         try {
             for ((i, way) in ways.withIndex()) {
+                trace.begin(spec.id, way)
                 val name = "$prefix${way.label}（${i + 1}／${ways.size}）"
                 out.line("── ${way.label} ──")
                 try {
                     if (way.npu) npuTrouble()?.let { error(it) }
                     if (way == HeatWay.BOTH) check(!big) { "這個模型太大，CPU 和 NPU 各放一份記憶體不夠" }
-                    val run = heatRun(out, trial, spec, way, name, if (way == HeatWay.CPU_FEW) few else threads, baseC)
+                    val run = heatRun(out, trial, spec, way, name, if (way == HeatWay.CPU_FEW) few else threads, base, env, trace)
                     heatHistory.put(run)
                     HeatReport.lines(run).forEach(out::line)
+                    out.line("　準備：${trace.preparation()}")
+                    HeatReport.curve(run.points).forEach(out::line)
                 } catch (c: CancellationException) {
+                    // 沒測完的也留下已經量到的
+                    trace.preparation().takeIf { it.isNotEmpty() }?.let { out.line("　沒測完。準備：$it") }
+                    HeatReport.curve(trace.points()).forEach(out::line)
                     throw c
                 } catch (t: HeatTrial.CannotReach) {
                     out.line("停止：${t.message}")
+                    out.line("　準備：${trace.preparation()}")
                     reachable = false
                     break
                 } catch (t: Throwable) {
@@ -336,19 +413,19 @@ class Experiments(
             // 卸掉這次載入的，之後正常使用時會用預設的模式重新載入
             withContext(NonCancellable) { llm.unload() }
         }
-        val runs = heatHistory.of(spec.id, baseC)
+        val runs = heatHistory.of(spec.id, env)
         HeatReport.compare(runs).takeIf { it.isNotEmpty() }?.let { lines ->
             out.line("── 比較 ──")
             lines.forEach(out::line)
             if (runs.any { it.way !in ways }) {
                 out.line("── 之前測的 ──")
-                runs.filter { it.way !in ways }.flatMap(HeatReport::lines).forEach(out::line)
+                runs.filter { it.way !in ways }.flatMap { HeatReport.lines(it) + HeatReport.curve(it.points) }.forEach(out::line)
             }
         }
         return reachable
     }
 
-    private suspend fun heatRun(out: Report, trial: HeatTrial, spec: ModelSpec, way: HeatWay, name: String, threads: Int, baseC: Int): HeatRun {
+    private suspend fun heatRun(out: Report, trial: HeatTrial, spec: ModelSpec, way: HeatWay, name: String, threads: Int, base: Base, env: HeatEnv, trace: HeatTrace): HeatRun {
         val device = if (way.npu) LlmDevice.NPU else LlmDevice.CPU
         /** 翻一組（一起翻的是翻到 [stop]），回傳幾句。 */
         suspend fun round(n: Int, stop: () -> Boolean): Int {
@@ -363,49 +440,85 @@ class Experiments(
             return BENCH_LINES
         }
 
-        var margin = HeatTrial.MARGIN_C
         var idleWatts: Double?
+        // 載好模型之後要降溫卻一直降不下去時，下一次涼這麼多再載
+        var extra = 0f
         while (true) {
             // 全部卸載，NPU 的工作區才會收掉，下次載入才會用新的模式
+            trace.phase(HeatTrace.Phase.COOL)
             llm.unload()
-            var load: BusyLoad? = null
-            idleWatts = trial.ready(baseC - margin, warmer = { on -> load = if (on) BusyLoad() else null.also { load?.close() } }) { s, w ->
+            val before = base.c?.let { it - extra }
+            idleWatts = trial.ready(before) { s, w ->
                 val now = "現在 ${s.batteryC ?: "？"}°C"
                 step(
                     "$name：" + when (w) {
                         HeatTrial.Waiting.PLUGGED -> "請拔掉充電線，拔掉後會自動開始"
-                        HeatTrial.Waiting.COOLING -> "等手機降到 ${"%.1f".format(baseC - margin)}°C，$now"
-                        HeatTrial.Waiting.WARMING -> "手機比基準冷，先加溫，$now"
+                        HeatTrial.Waiting.COOLING -> "等手機降到 ${before?.let { "%.1f".format(it) }}°C，$now"
                         HeatTrial.Waiting.IDLE -> "量沒在翻譯時的耗電，$now"
                     },
                 )
             }
+            trace.phase(HeatTrace.Phase.LOAD)
             setPowerMode(way.powerMode)
             step("$name：載入模型")
             // 載入和第一組不算
             var asked = 0
             round(0) { asked++ >= 2 }
-            // 確認真的換了：看 NPU 那邊自己的紀錄（看不到就不寫）
-            if (way.npu) powerModeSeen()?.let {
-                check(it == way.powerMode) { "NPU 紀錄的供電模式是 $it，不是要測的 ${way.powerMode}，不算" }
-                out.line("　NPU 紀錄的供電模式：$it")
+            // 確認真的換了：看 NPU 那邊自己的紀錄
+            if (way.npu) powerModeSeen().let {
+                check(it == null || it == way.powerMode) { "NPU 紀錄的供電模式是 $it，不是要測的 ${way.powerMode}，不算" }
+                out.line(if (it != null) "　NPU 紀錄的供電模式：$it" else "　要求的供電模式：${way.powerMode}（手機的紀錄裡看不到有沒有生效，請比較速度和耗電）")
             }
-            step("$name：翻到 $baseC°C 就開始計算")
-            val start = trial.warmTo(baseC.toFloat()) { n, stop -> round(n + 1, stop) }
-            if (start <= baseC + HeatTrial.OVER_C) break
-            check(margin < HeatTrial.MARGIN_C * 2) { "載入模型就升到 ${"%.1f".format(start)}°C，沒辦法從基準溫度開始。請把基準溫度調高" }
-            margin *= 2
-            out.line("　載入時升過頭（${"%.1f".format(start)}°C），重新降溫再來一次")
+            trace.phase(HeatTrace.Phase.BASE)
+            val loaded = phone().batteryC ?: throw HeatTrial.CannotReach("讀不到電池溫度，沒辦法從同一個溫度開始")
+            val target = base.c ?: HeatTrial.autoBase(loaded).also {
+                base.c = it
+                out.line("　基準溫度自動定為 $it°C（載好模型時 ${"%.1f".format(loaded)}°C），這一輪都從這裡開始量")
+            }
+            if (loaded > target) {
+                val lowest = trial.coolTo(target - HeatTrial.UNDER_C, HeatTrial.LOADED_STUCK_MS) {
+                    step("$name：模型載好了，等手機降到 ${"%.1f".format(target - HeatTrial.UNDER_C)}°C，現在 ${it.batteryC}°C")
+                }
+                if (lowest != null) {
+                    if (extra > 0) throw HeatTrial.CannotReach("模型載著時手機停在 ${"%.1f".format(lowest)}°C 降不下去。基準溫度改選「自動」，或 ${lowest.toInt() + 1}°C 以上")
+                    extra = (loaded - target).coerceAtLeast(1f)
+                    out.line("　模型載著時降不下去，先卸載、涼一點再載")
+                    continue
+                }
+            }
+            step("$name：翻到 $target°C 就開始計算")
+            var load: BusyLoad? = null
+            trial.warmTo(
+                target.toFloat(),
+                boost = { on ->
+                    if (on && load == null) load = BusyLoad(BOOST_THREADS)
+                    if (!on) {
+                        load?.close()
+                        load = null
+                    }
+                },
+            ) { n, stop ->
+                step("$name：${if (load != null) "手機比基準冷，CPU 一起跑，加快升溫" else "翻到 $target°C 就開始計算"}，現在 ${phone().batteryC ?: "？"}°C")
+                round(n + 1, stop)
+            }
+            break
         }
+        trace.phase(HeatTrace.Phase.RUN)
         step("$name：開始翻，共 ${HeatTrial.RUN_MS / 60_000} 分鐘")
         val m = trial.measure(
             HeatTrial.RUN_MS,
-            onRound = { s, rounds -> step("$name：${rounds.last().endMs / 1000} 秒，翻了 ${rounds.sumOf { it.sentences }} 句，${s.batteryC ?: "？"}°C") },
+            onRound = { s, rounds ->
+                val total = rounds.sumOf { it.sentences }
+                trace.translated(total)
+                step("$name：${rounds.last().endMs / 1000} 秒，翻了 $total 句，${s.batteryC ?: "？"}°C")
+            },
         ) { n, stop -> round(n + 1, stop) }
+        trace.phase(HeatTrace.Phase.AFTER)
         llm.unload()
         step("$name：翻完了，再看一下餘熱")
         val at = SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())
-        return HeatTrial.summarize(spec.id, way, at, baseC, m, trial.settle(), idleWatts)
+        val settled = trial.settle()
+        return HeatTrial.summarize(spec.id, way, at, checkNotNull(base.c), m, settled, idleWatts).copy(env = env, name = spec.shortName, points = trace.points())
     }
 
     // ── 語音辨識速度 ─────────────────────────────────────────────
@@ -839,6 +952,8 @@ class Experiments(
 
         fun currentOnly(results: Collection<String>, version: String): List<String> = results.filter { versionOf(it) == version }
 
+        /** 「溫度比較」加快升溫時，CPU 用幾條執行緒。 */
+        private const val BOOST_THREADS = 6
         const val CYCLES = 4
         const val ROUNDS = 3
         const val RUNS = 5
