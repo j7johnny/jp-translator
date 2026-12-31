@@ -247,7 +247,7 @@ class HeatTrialTest {
         HeatHistory(file).put(run("a", HeatWay.NPU_BURST, 2))
         HeatHistory(file).put(run("b", HeatWay.CPU, 3))
         HeatHistory(file).put(run("a", HeatWay.CPU, 4)) // 再測一次：換成新的
-        assertEquals(listOf(HeatWay.NPU_BURST to 2, HeatWay.CPU to 4), HeatHistory(file).of("a", HeatEnv()).map { it.way to it.sentences })
+        assertEquals(listOf(HeatWay.CPU to 4, HeatWay.NPU_BURST to 2), HeatHistory(file).of("a", HeatEnv()).map { it.way to it.sentences })
         assertEquals(1, HeatHistory(file).of("b", HeatEnv()).size)
         // 散熱條件不同的不混在一起比
         val bare = HeatEnv(case = false)
@@ -256,6 +256,37 @@ class HeatTrialTest {
         assertEquals(2, HeatHistory(file).of("a", HeatEnv()).size)
         file.writeText("壞掉")
         assertEquals(emptyList<HeatRun>(), HeatHistory(file).all())
+        file.parentFile!!.deleteRecursively()
+    }
+
+    /** 先測不熱的，全速放最後（只有「一起」更熱）。 */
+    @Test
+    fun coolestWaysComeFirst() {
+        assertEquals(listOf(HeatWay.NPU_SAVER, HeatWay.NPU_BALANCED, HeatWay.NPU_HIGH, HeatWay.NPU_BURST), HeatPlan().ways.sorted())
+        assertEquals(HeatWay.BOTH, HeatWay.entries.last())
+        // 比較時還是和全速比，不管測的順序
+        val a = HeatTrial.summarize("m", HeatWay.NPU_SAVER, "", 35, measured(listOf(25, 25), 35f, 37f, 6.0), null, null)
+        val b = HeatTrial.summarize("m", HeatWay.NPU_BURST, "", 35, measured(listOf(20, 20), 35f, 39f, 12.0), null, null)
+        assertTrue("和「NPU 全速" in HeatReport.compare(listOf(a, b)).first())
+    }
+
+    /** 回報只附還沒回報過的；都回報過了就給全部。舊版存的當作回報過。 */
+    @Test
+    fun onlyNewRunsAreReported() {
+        val file = File(File(System.getProperty("java.io.tmpdir"), "heat-${System.nanoTime()}"), "runs.json")
+        val h = HeatHistory(file)
+        fun run(way: HeatWay, reported: Boolean) = HeatRun("m", way, "t", 1, 1000, 35f, 36f, null, null, 1.0, 1.0, reported = reported)
+        h.put(run(HeatWay.CPU, true))
+        assertFalse("舊版的檔案沒有這一項", "reported" in file.readText())
+        assertEquals(listOf(HeatWay.CPU), h.toReport().map { it.way })
+        h.put(run(HeatWay.NPU_SAVER, false))
+        h.put(run(HeatWay.NPU_BURST, false))
+        val first = h.toReport()
+        assertEquals(listOf(HeatWay.NPU_SAVER, HeatWay.NPU_BURST), first.map { it.way })
+        h.markReported(first)
+        assertEquals(3, h.toReport().size)
+        h.put(run(HeatWay.CPU, false)) // 重測一次：是新的
+        assertEquals(listOf(HeatWay.CPU), h.toReport().map { it.way })
         file.parentFile!!.deleteRecursively()
     }
 

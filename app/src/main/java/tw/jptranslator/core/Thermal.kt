@@ -40,6 +40,13 @@ enum class Heat {
             else -> NORMAL
         }
 
+        /** 即時翻譯的 NPU 要不要省一點（[HeatLimits.npuSaveAt]、[HeatLimits.npuFullAt]）；[previous] 是上次的。 */
+        fun npuWarm(celsius: Float?, system: Heat, previous: Boolean, limits: HeatLimits): Boolean = when {
+            system != NORMAL -> true
+            celsius == null -> false
+            else -> celsius >= limits.npuSaveAt || (previous && celsius > limits.npuFullAt)
+        }
+
         /** 電池太燙、一定要停：到 [HeatLimits.MAX_C] 開始，低 1.5 度才解除（[previous] 是上次的）。 */
         fun overMax(celsius: Float?, previous: Boolean): Boolean =
             celsius != null && (celsius >= HeatLimits.MAX_C || (previous && celsius > HeatLimits.MAX_C - 1.5f))
@@ -62,6 +69,10 @@ class ThermalWatch(context: Context, private val limits: () -> HeatLimits = { He
     /** 電池到了 [HeatLimits.MAX_C]：不管怎麼設定、有沒有按「繼續」都要停，降下來之後才能再開始。 */
     private val _over = MutableStateFlow(false)
     val over: StateFlow<Boolean> = _over.asStateFlow()
+
+    /** 手機偏熱：即時翻譯的 NPU 供電「自動」時改用省一點的。 */
+    private val _npuWarm = MutableStateFlow(false)
+    val npuWarm: StateFlow<Boolean> = _npuWarm.asStateFlow()
 
     /** 上次用的界線：只有即時翻譯的界線改了才重新判斷。 */
     private var used = limits()
@@ -107,6 +118,7 @@ class ThermalWatch(context: Context, private val limits: () -> HeatLimits = { He
 
     private fun publish() {
         _over.value = Heat.overMax(celsius, _over.value)
+        _npuWarm.value = Heat.npuWarm(celsius, system, _npuWarm.value, limits())
         // 到了上限、還沒降下來：就算剛把界線調高也算很熱
         _heat.value = if (_over.value) Heat.HOT else maxOf(system, battery)
     }

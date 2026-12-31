@@ -217,9 +217,9 @@ data class Settings(
     /** 手機多熱才放慢、停下來；[HeatMode.CUSTOM] 時照 [heatCustom]。實際生效的看 [heatLimits]。 */
     val heatMode: HeatMode = HeatMode.STANDARD,
     val heatCustom: HeatLimits = HeatLimits.STANDARD,
-    /** NPU 的供電模式：影片轉字幕、即時翻譯（螢幕、相機、對話、字幕）各選一個。實際生效的看 [npuPower]。 */
+    /** NPU 的供電模式：影片轉字幕、即時翻譯（螢幕、相機、對話、字幕）各選一個；即時翻譯的 null 是照溫度自動。實際生效的看 [npuPower]。 */
     val npuPowerVideo: NpuPower = NpuPower.VIDEO,
-    val npuPowerLive: NpuPower = NpuPower.LIVE,
+    val npuPowerLive: NpuPower? = null,
     /** 直排文字（漫畫對話框）緊鄰的欄合併成一句再翻。 */
     val mergeVertical: Boolean = true,
 
@@ -280,10 +280,13 @@ data class Settings(
         HeatMode.CUSTOM -> if (proMode) heatCustom else HeatLimits.STANDARD
     }
 
-    /** 現在生效的 NPU 供電模式。自己選的只在專業模式有用：簡易模式看不到這個選項，一律照建議。 */
-    fun npuPower(video: Boolean): NpuPower = when {
+    /** 即時翻譯的 NPU 供電照溫度自動（簡易模式一律是）。 */
+    val npuPowerAuto: Boolean get() = !proMode || npuPowerLive == null
+
+    /** 現在生效的 NPU 供電模式；[warm]：手機偏熱。自己選的只在專業模式有用：簡易模式看不到這個選項，一律照建議。 */
+    fun npuPower(video: Boolean, warm: Boolean): NpuPower = when {
         video -> if (proMode) npuPowerVideo else NpuPower.VIDEO
-        else -> if (proMode) npuPowerLive else NpuPower.LIVE
+        else -> npuPowerLive.takeIf { !npuPowerAuto } ?: NpuPower.live(warm)
     }
 
     /** [useCase] 的翻譯可不可以放 NPU（總開關開著，而且檢測裡對應的那一項沒有失敗）。 */
@@ -452,7 +455,7 @@ class SettingsStore(context: Context) {
             heatReminder = prefs.getBoolean("heatReminder", d.heatReminder),
             heatMode = prefs.getString("heatMode", null)?.let { v -> HeatMode.entries.firstOrNull { it.name == v } } ?: d.heatMode,
             npuPowerVideo = NpuPower.entries.firstOrNull { it.name == prefs.getString("npuPowerVideo", null) } ?: d.npuPowerVideo,
-            npuPowerLive = NpuPower.entries.firstOrNull { it.name == prefs.getString("npuPowerLive", null) } ?: d.npuPowerLive,
+            npuPowerLive = NpuPower.entries.firstOrNull { it.name == prefs.getString("npuPowerLiveMode", null) },
             heatCustom = d.heatCustom.let { h ->
                 HeatLimits(
                     prefs.getFloat("heat.SLOW", h.slow), prefs.getFloat("heat.HALF", h.half),
@@ -579,7 +582,9 @@ class SettingsStore(context: Context) {
             .putBoolean("heatReminder", s.heatReminder)
             .putString("heatMode", s.heatMode.name)
             .putString("npuPowerVideo", s.npuPowerVideo.name)
-            .putString("npuPowerLive", s.npuPowerLive.name)
+            // 換了名字：preview8-beta3 沒有「自動」，沒動過的人也存成「全速」
+            .putString("npuPowerLiveMode", s.npuPowerLive?.name)
+            .remove("npuPowerLive")
             .also { e -> HeatLimits.Item.entries.forEach { e.putFloat("heat.${it.name}", s.heatCustom[it]) } }
             .putBoolean("earlyTranslate", s.earlyTranslate)
             .putBoolean("ocrOnNpu", s.ocrNpu)

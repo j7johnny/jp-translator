@@ -330,8 +330,10 @@ class Experiments(
 
     private val heatTraceFile = File(app.filesDir, "experiments/heat-trace.csv")
 
-    /** 全部留著的「溫度比較」結果（回報用），舊的在前面。 */
-    fun heatRuns(): List<HeatRun> = heatHistory.all()
+    /** 「溫度比較」要回報的結果，舊的在前面。 */
+    fun heatToReport(): List<HeatRun> = heatHistory.toReport()
+
+    fun heatReported(runs: List<HeatRun>) = heatHistory.markReported(runs)
 
     /** 分享成檔案的內容：結果的文字，加上最近一次從頭到尾每 2 秒一筆的紀錄。 */
     fun heatExport(): String = listOfNotNull(
@@ -518,7 +520,7 @@ class Experiments(
         step("$name：翻完了，再看一下餘熱")
         val at = SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())
         val settled = trial.settle()
-        return HeatTrial.summarize(spec.id, way, at, checkNotNull(base.c), m, settled, idleWatts).copy(env = env, name = spec.shortName, points = trace.points())
+        return HeatTrial.summarize(spec.id, way, at, checkNotNull(base.c), m, settled, idleWatts).copy(env = env, name = spec.shortName, points = trace.points(), reported = false)
     }
 
     // ── 語音辨識速度 ─────────────────────────────────────────────

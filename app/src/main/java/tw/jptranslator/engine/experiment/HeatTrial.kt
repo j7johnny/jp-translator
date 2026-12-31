@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
 
 // 這個檔案不依賴 Android，可以直接在電腦上做單元測試。
 
-/** 「溫度比較」的一種跑法。 */
+/** 「溫度比較」的一種跑法。照這裡的順序測：越不熱的越先，後面的才不用等很久的降溫。 */
 enum class HeatWay(
     val label: String,
     /** NPU 的供電模式（GenieX 的 power_mode）；null 是這種跑法不用 NPU。 */
@@ -21,13 +21,14 @@ enum class HeatWay(
     /** 沒動過選擇時要不要測。 */
     val byDefault: Boolean = false,
 ) {
+    NPU_SAVER("NPU 省電", "power_saver", byDefault = true),
+    NPU_BALANCED("NPU 平衡", "balanced", byDefault = true),
+    NPU_HIGH("NPU 高效能", "high_performance", byDefault = true),
+    CPU_FEW("CPU（少用幾顆核心）", null, cpu = true),
+    CPU("CPU", null, cpu = true),
+
     /** GenieX 沒指定時就是這個：時脈鎖在最高。 */
     NPU_BURST("NPU 全速", "burst", byDefault = true),
-    NPU_HIGH("NPU 高效能", "high_performance", byDefault = true),
-    NPU_BALANCED("NPU 平衡", "balanced", byDefault = true),
-    NPU_SAVER("NPU 省電", "power_saver", byDefault = true),
-    CPU("CPU", null, cpu = true),
-    CPU_FEW("CPU（少用幾顆核心）", null, cpu = true),
     BOTH("CPU＋NPU 一起", "burst", cpu = true),
     ;
 
@@ -88,6 +89,8 @@ data class HeatRun(
     val name: String = model,
     /** 量的那幾分鐘的溫度曲線，和停下來之後的餘熱。 */
     val points: List<HeatPoint> = emptyList(),
+    /** 回報過了。沒有這一項的舊結果當作回報過。 */
+    val reported: Boolean = true,
 ) {
     val perSentence: Double get() = ms / 1000.0 / sentences
     val rise: Float? get() = if (startC != null && peakC != null) peakC - startC else null
@@ -142,11 +145,18 @@ class HeatHistory(private val file: File) {
 
     fun of(model: String, env: HeatEnv): List<HeatRun> = all().filter { it.model == model && it.env == env }.sortedBy { it.way }
 
-    fun put(run: HeatRun) {
-        val kept = all().filterNot { it.model == run.model && it.way == run.way && it.env == run.env }
+    /** 要回報的：還沒回報過的；都回報過了就是全部（上次可能沒有真的送出）。 */
+    fun toReport(): List<HeatRun> = all().let { a -> a.filterNot { it.reported }.ifEmpty { a } }
+
+    fun markReported(runs: List<HeatRun>) = write(all().map { if (it in runs) it.copy(reported = true) else it })
+
+    fun put(run: HeatRun) =
+        write(all().filterNot { it.model == run.model && it.way == run.way && it.env == run.env } + run)
+
+    private fun write(runs: List<HeatRun>) {
         file.parentFile?.mkdirs()
         val part = File(file.path + ".part")
-        part.writeText(json.encodeToString(format, kept + run))
+        part.writeText(json.encodeToString(format, runs))
         if (!part.renameTo(file)) {
             file.delete()
             part.renameTo(file)

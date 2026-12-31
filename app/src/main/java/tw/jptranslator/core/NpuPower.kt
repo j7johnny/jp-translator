@@ -17,8 +17,11 @@ enum class NpuPower(val label: String, val mode: String) {
         /** 影片要連續翻很久，快慢看的是手機能散多少熱：一句用的電越少，整部越快翻完。 */
         val VIDEO = BALANCED
 
-        /** 即時翻譯一次只翻幾句、中間會停，不太會熱到放慢：反應快比較重要。 */
-        val LIVE = FULL
+        /**
+         * 即時翻譯（相機、螢幕、對話、字幕）：平常反應快比較重要；手機已經熱了就省一點，晚一點才會熱到要放慢。
+         * [warm] 見 [ThermalWatch.npuWarm]。
+         */
+        fun live(warm: Boolean): NpuPower = if (warm) HIGH else FULL
 
         fun of(mode: String?): NpuPower? = entries.firstOrNull { it.mode == mode }
     }

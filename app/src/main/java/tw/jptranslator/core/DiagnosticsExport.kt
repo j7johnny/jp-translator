@@ -89,7 +89,7 @@ object DiagnosticsExport {
             section("NPU 檢測")
             append("結果：").append(s.npuCheck.label).append('\n')
             append("開關：").append(if (s.npuEnabled) "開" else "關").append('\n')
-            append("供電：影片 ").append(s.npuPower(video = true).label).append("・即時翻譯 ").append(s.npuPower(video = false).label).append('\n')
+            append("供電：影片 ").append(s.npuPower(video = true, warm = false).label).append("・即時翻譯 ").append((if (s.npuPowerAuto) "自動" else s.npuPower(video = false, warm = false).label)).append('\n')
             if (s.npuCheck != NpuCheckState.NONE) {
                 append("看圖（相機、螢幕）：").append(if (s.npuVisionOk) "可以用 NPU" else "沒過，用 CPU").append('\n')
                 append("聽聲音（翻譯頁、字幕、影片）：").append(if (s.npuSpeechOk) "可以用 NPU" else "沒過，用 CPU").append('\n')

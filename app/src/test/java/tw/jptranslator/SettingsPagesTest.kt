@@ -1,5 +1,7 @@
 package tw.jptranslator
 
+import tw.jptranslator.core.HeatLimits
+import tw.jptranslator.core.Heat
 import tw.jptranslator.engine.experiment.HeatWay
 import tw.jptranslator.core.NpuPower
 import org.junit.After
@@ -78,19 +80,34 @@ class SettingsPagesTest {
 
     // ── 匯出診斷資料 ──
 
-    /** NPU 供電：影片省電、即時全速；自己選的只在專業模式有用。 */
+    /** NPU 供電：影片平衡，即時翻譯照溫度；自己選的只在專業模式有用。 */
     @Test
     fun npuPowerFollowsTheAdviceInSimpleMode() {
         val fresh = Settings()
-        assertEquals(NpuPower.BALANCED, fresh.npuPower(video = true))
-        assertEquals(NpuPower.FULL, fresh.npuPower(video = false))
-        val picked = fresh.copy(npuPowerVideo = NpuPower.HIGH, npuPowerLive = NpuPower.BALANCED)
-        assertEquals(NpuPower.BALANCED to NpuPower.FULL, picked.npuPower(true) to picked.npuPower(false))
-        val pro = picked.copy(proMode = true)
-        assertEquals(NpuPower.HIGH to NpuPower.BALANCED, pro.npuPower(true) to pro.npuPower(false))
+        for (s in listOf(fresh, fresh.copy(proMode = true), fresh.copy(npuPowerVideo = NpuPower.HIGH, npuPowerLive = NpuPower.BALANCED))) {
+            assertEquals(NpuPower.BALANCED to NpuPower.BALANCED, s.npuPower(true, warm = false) to s.npuPower(true, warm = true))
+            assertEquals(NpuPower.FULL to NpuPower.HIGH, s.npuPower(false, warm = false) to s.npuPower(false, warm = true))
+        }
+        val pro = fresh.copy(proMode = true, npuPowerVideo = NpuPower.HIGH, npuPowerLive = NpuPower.BALANCED)
+        assertEquals(NpuPower.HIGH to NpuPower.BALANCED, pro.npuPower(true, warm = false) to pro.npuPower(false, warm = false))
+        assertEquals("自己選的不管溫度", NpuPower.BALANCED, pro.npuPower(false, warm = true))
         // 和「溫度比較」測的是同一組模式
-        assertEquals(HeatWay.NPU_BALANCED.powerMode, NpuPower.VIDEO.mode)
         assertEquals(NpuPower.entries.map { it.mode }, listOf(HeatWay.NPU_BURST, HeatWay.NPU_HIGH, HeatWay.NPU_BALANCED).map { it.powerMode })
+    }
+
+    /** 即時翻譯照溫度換供電：38 度換、36 度才換回來，中間不動；系統說熱了也換。 */
+    @Test
+    fun liveNpuPowerSwitchesWithHysteresis() {
+        var warm = false
+        val seen = listOf(35f, 37.9f, 38f, 37f, 36.1f, 36f, 37f, 38.5f).map { c ->
+            warm = Heat.npuWarm(c, Heat.NORMAL, warm, HeatLimits.STANDARD)
+            warm
+        }
+        assertEquals(listOf(false, false, true, true, true, false, false, true), seen)
+        assertEquals(true, Heat.npuWarm(30f, Heat.WARM, false, HeatLimits.STANDARD))
+        assertEquals(false, Heat.npuWarm(null, Heat.NORMAL, false, HeatLimits.STANDARD))
+        // 在即時翻譯開始放慢之前就換
+        for (l in listOf(HeatLimits.STANDARD, HeatLimits.RELAXED)) assertEquals(true, l.npuFullAt < l.npuSaveAt && l.npuSaveAt < l.liveSlow)
     }
 
     @Test

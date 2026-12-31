@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.settings
 
+import tw.jptranslator.engine.experiment.HeatRun
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -135,7 +136,7 @@ fun HeatScreen() {
     var baseC by rememberSaveable { mutableStateOf(saved.baseC) }
     var case by rememberSaveable { mutableStateOf(saved.env.case) }
     var fan by rememberSaveable { mutableStateOf(saved.env.fan) }
-    var draft by remember { mutableStateOf<HeatIssue.Draft?>(null) }
+    var draft by remember { mutableStateOf<Pair<List<HeatRun>, HeatIssue.Draft>?>(null) }
     val scope = rememberCoroutineScope()
     // 選過的模型刪掉了、或還沒選過：選第一個
     val valid = chosen.filter { id -> models.any { it.id == id } }.ifEmpty { models.take(1).map { it.id } }
@@ -209,9 +210,9 @@ fun HeatScreen() {
         },
         onReport = {
             scope.launch {
-                val runs = withContext(Dispatchers.IO) { g.experiments.heatRuns() }
+                val runs = withContext(Dispatchers.IO) { g.experiments.heatToReport() }
                 if (runs.isEmpty()) messenger.show("還沒有測完的結果可以回報")
-                else draft = HeatIssue.draft(
+                else draft = runs to HeatIssue.draft(
                     runs,
                     HeatIssue.Phone("${Build.MANUFACTURER} ${Build.MODEL}", Build.SOC_MODEL, Build.VERSION.RELEASE, BuildConfig.VERSION_NAME),
                 )
@@ -219,10 +220,15 @@ fun HeatScreen() {
         },
     )
     SubPage("溫度比較", onBack = nav.back) { HeatContent(state, actions) }
-    draft?.let { d ->
+    draft?.let { (runs, d) ->
         ModalBottomSheet(onDismissRequest = { draft = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             HeatReportContent(d, onCancel = { draft = null }) {
-                if (openInBrowser(context, d.url)) draft = null else messenger.show("打不開瀏覽器，請改用分享")
+                if (openInBrowser(context, d.url)) {
+                    draft = null
+                    scope.launch(Dispatchers.IO) { g.experiments.heatReported(runs) }
+                } else {
+                    messenger.show("打不開瀏覽器，請改用分享")
+                }
             }
         }
     }

@@ -1,5 +1,8 @@
 package tw.jptranslator
 
+import tw.jptranslator.engine.llm.LlmModel
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.collectLatest
 import tw.jptranslator.core.NpuPower
 import android.content.Intent
 import android.app.ActivityManager
@@ -181,7 +184,7 @@ class AppGraph(val app: Application) {
     var npuBusyWaitTest: Boolean? = null
 
     /** 現在該用的 NPU 供電模式：處理影片時和平常不一樣。 */
-    private val npuPowerWanted: NpuPower get() = settings.current.npuPower(VideoSubtitleBus.running.value)
+    private val npuPowerWanted: NpuPower get() = settings.current.npuPower(VideoSubtitleBus.running.value, thermal.npuWarm.value)
 
     /** 實驗進行中：NPU 用這種供電模式（null 是照設定）。下次載入翻譯模型時才會生效。 */
     @Volatile
@@ -314,8 +317,20 @@ class AppGraph(val app: Application) {
         ) || videoBlocked(job)
     }
 
+    /**
+     * 溫度變了要換即時翻譯的供電模式：換一次要重新載入模型，挑沒有在翻的時候。
+     * 變熱時最多等 [SWITCH_WAIT_MS]（一直在翻的話，正是最需要換的時候）；降溫了不急，等到一陣子沒有用再換。
+     */
+    private suspend fun waitToSwitch(to: NpuPower) {
+        if (to == NpuPower.FULL) {
+            while (llm.usedWithin(UNUSED_MS)) delay(5_000)
+        } else {
+            withTimeoutOrNull(SWITCH_WAIT_MS) { while (llm.usedWithin(GAP_MS)) delay(500) }
+        }
+    }
+
     /** 供電模式和現在該用的不一樣，就把 NPU 上的翻譯模型卸掉，下次載入時換過來。換不了的話照原本的用。 */
-    suspend fun fitNpuPower() = llm.reopenNpu {
+    suspend fun fitNpuPower(): List<LlmModel> = llm.reopenNpu {
         val now = llmBackend.npuPower
         npuPowerModeTest == null && now != null && now != npuPowerWanted.mode && llmBackend.npuCanReopen
     }
@@ -328,7 +343,7 @@ class AppGraph(val app: Application) {
         val spec = videoModel(job) ?: return false
         val s = videoChoice(job)?.let { settings.current.withDevice(UseCase.VIDEO_SUBTITLE, it.device) } ?: settings.current
         val now = llmBackend.npuPower ?: return false
-        return now != s.npuPower(video = true).mode && !llmBackend.npuCanReopen && plannedDevice(UseCase.VIDEO_SUBTITLE, spec, s).wantsNpu
+        return now != s.npuPower(video = true, warm = false).mode && !llmBackend.npuCanReopen && plannedDevice(UseCase.VIDEO_SUBTITLE, spec, s).wantsNpu
     }
 
     /** 這次開 App 不能翻 [job] 了：NPU 沒有回應，卡住的大模型還佔著記憶體。 */
@@ -400,9 +415,20 @@ class AppGraph(val app: Application) {
         scope.launch {
             settings.state.collect { tw.jptranslator.engine.vision.OverlayStyle.set(it.overlayBlur, it.overlayTint, it.overlayCover) }
         }
-        // NPU 供電：影片開始、結束，或改了設定時換
+        // NPU 供電：影片開始、結束，改了設定，或（即時翻譯、自動）手機變熱、降溫時換
         scope.launch {
-            combine(VideoSubtitleBus.running, settings.state) { video, s -> s.npuPower(video) }.distinctUntilChanged().drop(1).collect { fitNpuPower() }
+            var before = false
+            combine(VideoSubtitleBus.running, settings.state, thermal.npuWarm) { video, s, warm -> video to s.npuPower(video, warm) }
+                .distinctUntilChanged().drop(1).collectLatest { (video, power) ->
+                    val live = !video && !before
+                    before = video
+                    if (live && settings.current.npuPowerAuto) waitToSwitch(power)
+                    val closed = fitNpuPower()
+                    if (closed.isEmpty()) return@collectLatest
+                    AppLog.i("NPU", "供電換成「${power.label}」")
+                    // 正在用即時翻譯：馬上載回來，不要等到下一句才載
+                    if (live) llm.prefetch(closed.last())
+                }
         }
         // 溫度的界線改了馬上生效
         scope.launch(Dispatchers.Main) {
@@ -649,3 +675,8 @@ class AppGraph(val app: Application) {
         llm.trimTo(1)
     }
 }
+
+/** 等空檔換 NPU 供電模式，見 AppGraph.waitToSwitch。 */
+private const val SWITCH_WAIT_MS = 30_000L
+private const val GAP_MS = 3_000L
+private const val UNUSED_MS = 60_000L

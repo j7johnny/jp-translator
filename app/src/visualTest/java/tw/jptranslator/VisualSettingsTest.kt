@@ -480,14 +480,14 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
         shot(
             "S9-settings-npu-power",
             before = {
-                rule.onNodeWithText("影片轉字幕").assertExists()
+                rule.onNodeWithText("自動").assertExists()
                 rule.onAllNodesWithText("高效能")[1].performClick()
                 rule.waitForIdle()
             },
         ) {
             val s by g.settings.state.collectAsState()
             Surface {
-                NpuPowerGroup(s.npuPowerVideo, s.npuPowerLive, { p -> g.settings.update { it.copy(npuPowerVideo = p) } }, { p -> g.settings.update { it.copy(npuPowerLive = p) } })
+                NpuPowerGroup(s.npuPowerVideo, s.npuPowerLive, s.heatLimits, { p -> g.settings.update { it.copy(npuPowerVideo = p) } }, { p -> g.settings.update { it.copy(npuPowerLive = p) } })
             }
         }
         assertEquals(NpuPower.HIGH, g.settings.current.npuPowerLive)

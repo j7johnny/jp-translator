@@ -395,6 +395,9 @@ class LocalLlm(
     /** 這個模型已經載入，而且最近 [BUSY_MS] 內翻譯過（例如背景的影片轉字幕、螢幕翻譯正在用它）。 */
     fun isBusy(model: LlmModel): Boolean = usedAt[keyOf(model)]?.let { clock() - it < BUSY_MS } ?: false
 
+    /** 最近 [ms] 內有沒有翻譯過（任何一個模型）。 */
+    fun usedWithin(ms: Long): Boolean = !idle || usedAt.values.any { clock() - it < ms }
+
     /** 可以背景載入（同時用另一個模型翻譯）。用 GPU 時不行：兩條執行緒會搶同一組 GPU 資源。 */
     fun backgroundLoadSupported(): Boolean = config().gpuLayers <= 0
 
@@ -439,18 +442,21 @@ class LocalLlm(
     /**
      * 卸載 NPU 上的全部模型，下次載入時 NPU 的工作區會重開（換供電模式）；CPU 上的留著。
      * 正在背景載入的先等它載完：半路取消的話，等著用它的請求會失敗。
-     * [needed]：輪到的時候再問一次還要不要。
+     * [needed]：輪到的時候再問一次還要不要。@return 卸了哪些（最近用過的在最後）
      */
-    suspend fun reopenNpu(needed: () -> Boolean) {
+    suspend fun reopenNpu(needed: () -> Boolean): List<LlmModel> {
         repeat(REOPEN_TRIES) {
-            val done = control {
-                if (pending.isNotEmpty()) return@control false
-                if (needed()) sessions.filterValues { backend.placement(it.handle) == LlmDevice.NPU }.keys.toList().forEach(::freeSession)
-                true
+            val done = control<List<LlmModel>?> {
+                if (pending.isNotEmpty()) return@control null
+                if (!needed()) return@control emptyList()
+                val onNpu = sessions.filterValues { backend.placement(it.handle) == LlmDevice.NPU }
+                onNpu.keys.toList().forEach(::freeSession)
+                onNpu.values.map { it.model }
             }
-            if (done) return
+            if (done != null) return done
             delay(REOPEN_WAIT_MS)
         }
+        return emptyList()
     }
 
     /** 除了 [file] 以外的都卸載（要載很大的模型之前，先把記憶體讓出來）。 */

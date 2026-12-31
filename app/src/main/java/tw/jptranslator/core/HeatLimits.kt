@@ -36,6 +36,12 @@ data class HeatLimits(
     /** 即時翻譯暫停之後，降到這個溫度才繼續。 */
     val liveResume: Float get() = livePause - 1.5f
 
+    /** 即時翻譯的 NPU 供電「自動」：到這個溫度改用省一點的，在開始放慢之前。 */
+    val npuSaveAt: Float get() = liveSlow - 2f
+
+    /** 降到這個溫度才換回全速。差兩度：換一次要重新載入模型，不能換來換去。 */
+    val npuFullAt: Float get() = liveSlow - 4f
+
     /** 可以調的一項；[range] 是它自己的範圍，停下來的溫度最高就是 [MAX_C]。 */
     enum class Item(val title: String, val body: String?, val range: ClosedFloatingPointRange<Float>) {
         SLOW("開始放慢", "約四分之一的時間在休息", 34f..43f),

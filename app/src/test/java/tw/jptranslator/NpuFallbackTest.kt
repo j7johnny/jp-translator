@@ -114,7 +114,7 @@ class NpuFallbackTest {
         assertTrue("一樣的不用重新載入", llm.isReady(model(LlmDevice.AUTO)))
         // 影片開始：換成平衡
         npu.power = "balanced"
-        fit()
+        assertEquals("換掉的要說是哪一個，才載得回來", listOf(model(LlmDevice.AUTO)), fit())
         assertFalse(llm.isReady(model(LlmDevice.AUTO)))
         assertTrue("CPU 上的留著", llm.isReady(model(LlmDevice.CPU)))
         assertEquals("npu:x", say(LlmDevice.AUTO))
