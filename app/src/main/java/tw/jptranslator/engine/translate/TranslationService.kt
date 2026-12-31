@@ -32,6 +32,7 @@ import tw.jptranslator.models.ModePlan
 import tw.jptranslator.models.ModelChooser
 import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelSlot
+import tw.jptranslator.models.Sampling
 import tw.jptranslator.models.UseCase
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSpec
@@ -557,6 +558,25 @@ class TranslationService(
             prompts = if (videoRounds > 0) List(videoRounds) { videoPrompt(spec, videoFrom + it) } else benchPrompts(spec),
             perfHint = perfHint,
         )
+    }
+
+    /**
+     * 實驗：在 [device] 上把 [lines]（日文）一句一句翻成中文，不給前文，每一步都選機率最高的字，所以同一個模型每次都一樣。
+     * [LlmPerf.texts] 是整理過（台灣用語）的譯文；沒有譯文、或吐出指令的那一句是空的。
+     */
+    suspend fun translateForCompare(spec: ModelSpec, device: LlmDevice, lines: List<String>): LlmPerf {
+        val perf = llm.benchmark(
+            model = LlmModel(models.primaryFile(spec), spec.name, device),
+            // 溫度給 0 的話，GenieX 的編譯版會當成沒有指定、改用模型檔裡的 0.8；topK = 1 才一定是選最高的
+            sampling = Sampling(temperature = 0.1f, topK = 1, topP = 1f, minP = 0f, repeatPenalty = 1f),
+            threads = settings.current.llmThreads,
+            parallel = 1,
+            maxTokens = 128,
+            prompts = lines.map { text ->
+                { template -> Prompts.localPrompt(spec.promptStyle, text, Lang.JA, Lang.ZH, emptyList(), Purpose.SUBTITLE) { system, user -> template(system, user) } }
+            },
+        )
+        return perf.copy(texts = perf.texts.mapIndexed { i, raw -> if (Prompts.leaksInstruction(raw, lines[i])) "" else finish(raw, Lang.ZH) })
     }
 
     /** 實驗：CPU 和 NPU 一起翻同樣那幾句，見 [LocalLlm.benchmarkTogether]。 */

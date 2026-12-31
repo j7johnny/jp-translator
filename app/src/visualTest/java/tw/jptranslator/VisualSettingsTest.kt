@@ -88,7 +88,13 @@ import tw.jptranslator.ui.settings.MemoryUsage
 import tw.jptranslator.core.HeatLimits
 import tw.jptranslator.core.HeatMode
 import tw.jptranslator.core.SettingsStore
+import tw.jptranslator.engine.experiment.QairtCompare
+import tw.jptranslator.models.ModelFile
+import tw.jptranslator.models.ModelKind
+import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.ui.settings.PerformanceScreen
+import tw.jptranslator.ui.settings.QairtContent
+import tw.jptranslator.ui.settings.QairtPageState
 import tw.jptranslator.ui.settings.SelfTestSection
 import tw.jptranslator.ui.settings.SpeechSettingsScreen
 import tw.jptranslator.ui.settings.SpeedTestSection
@@ -451,6 +457,34 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
                 assertEquals(1, opened)
             },
         ) { Surface { HeatReportContent(HeatIssue.draft(heatRuns(), phone), {}, { opened++ }) } }
+    }
+
+    // ── 編譯版模型測試 ───────────────────────────────────────────
+
+    private val bundle = ModelSpec(
+        "qairt-galtransl", ModelKind.LLM, "編譯版 galtransl_v4_4b_2601_q4ksim", "QAIRT 2.51.0.260929・內容長度 4096",
+        listOf(ModelFile("genie_config.json", "", 3_638_916_331)),
+    )
+
+    private fun qairtShot(name: String, state: QairtPageState, before: () -> Unit = {}) =
+        shot(name, before = before, allow = resultsMayNameModels) { SubPage("編譯版模型測試", onBack = {}) { QairtContent(state) } }
+
+    @Test
+    fun qairtEmpty() = qairtShot("S9-qairt-empty", QairtPageState(npuOn = false, hasGguf = false))
+
+    @Test
+    fun qairtImporting() = qairtShot("S9-qairt-importing", QairtPageState(importing = 0.42f))
+
+    @Test
+    fun qairtReady() = qairtShot("S9-qairt-ready", QairtPageState(listOf(bundle), restart = true))
+
+    @Test
+    fun qairtResult() {
+        fun side(label: String, last: String) = QairtCompare.Side(label, listOf("等一下，我還沒做好心理準備。", last), 9_300, 21_000, 3_900, 820, 0)
+        val sides = listOf(side("GGUF・CPU", "只有你沒資格這麼說。"), side("GGUF・NPU", "只有你沒資格這麼說。"), side("編譯版", "我可不想被你這麼說。"))
+        val text = (listOf("翻譯飯糰 ${BuildConfig.VERSION_NAME} 實驗：編譯版模型測試") + sides.map(QairtCompare::summary) +
+            QairtCompare.lines(listOf("ちょっと待って、まだ心の準備ができてないんだけど。", "お前にだけは言われたくないな。"), sides[1], sides)).joinToString("\n")
+        qairtShot("S9-qairt-result", QairtPageState(listOf(bundle), result = text), toBottom)
     }
 
     private fun heatShot(name: String, state: HeatPageState, before: () -> Unit = {}) =

@@ -33,6 +33,7 @@ import tw.jptranslator.core.SettingsStore
 import tw.jptranslator.engine.asr.AsrEngine
 import tw.jptranslator.engine.asr.AudioFormat
 import tw.jptranslator.engine.llm.LlmDevice
+import tw.jptranslator.engine.llm.LlmModel
 import tw.jptranslator.engine.llm.LlmPerf
 import tw.jptranslator.engine.llm.LlmStatus
 import tw.jptranslator.engine.llm.LocalLlm
@@ -55,7 +56,9 @@ import tw.jptranslator.models.ModelKind
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.ModelSlot
 import tw.jptranslator.models.ModelSpec
+import tw.jptranslator.models.QairtStore
 import tw.jptranslator.models.UseCase
+import tw.jptranslator.models.isQairt
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,6 +69,10 @@ enum class Experiment(val title: String, val blurb: String) {
         "溫度比較（哪種跑法最省熱）",
         "用影片字幕那樣的句子，每種跑法都從同一個基準溫度開始，各翻 3 分鐘，比較翻了幾句、升了幾度、用了多少電。中間會等手機回到基準溫度。可以分幾次測，結果會合在一起。" +
             "只量，不會改變平常翻譯的方式；電池到 43°C 會自動停。",
+    ),
+    QAIRT(
+        "編譯版模型測試（和 GGUF 比譯文）",
+        "同一批 40 句日文台詞，GGUF 用 CPU、GGUF 用 NPU、編譯版用 NPU 各翻一次，把譯文放在一起看，順便量載入和翻譯的時間。約 3～5 分鐘。",
     ),
     ASR_SPEED(
         "語音辨識速度（已下載的模型）",
@@ -124,10 +131,12 @@ class Experiments(
     private val setPowerMode: (String?) -> Unit,
     /** NPU 那邊的紀錄裡，最近一次開工作區用的是哪種供電模式；看不到是 null。 */
     private val powerModeSeen: () -> String?,
-    /** NPU 現在不能換供電模式來測的原因；可以是 null。 */
-    private val npuTrouble: () -> String?,
-    /** 重新開啟 App，回到「溫度比較」。 */
-    private val restart: () -> Unit,
+    /** NPU 現在不能換供電模式來測的原因；可以是 null。參數是 true：要載的是編譯版，只因為這次測過編譯版而不能用的不算。 */
+    private val npuTrouble: (Boolean) -> String?,
+    /** 重新開啟 App，回到這一項的頁面。 */
+    private val restart: (Experiment) -> Unit,
+    /** 自己匯入的編譯版模型。 */
+    private val qairt: QairtStore,
 ) {
     private val heatPlans = HeatPlanFile(File(app.filesDir, "experiments/heat-plan.json"))
     private val heatHistory = HeatHistory(File(app.filesDir, "experiments/heat-runs-2.json"))
@@ -152,21 +161,22 @@ class Experiments(
     /** 「溫度比較」可以選的模型：已下載、會日翻中的翻譯模型。沒選過時測第一個，所以影片轉字幕現在用的排最前面。 */
     fun heatModels(): List<ModelSpec> {
         val now = translator.localModel(UseCase.VIDEO_SUBTITLE, Lang.JA)
-        return listOfNotNull(now) + translator.localModels(Lang.JA).filter { it.id != now?.id }
+        // 編譯版一定要在最後面：載過它之後，GGUF 這次開 App 就不能再放上 NPU（見 RoutingLlmBackend）
+        return listOfNotNull(now) + translator.localModels(Lang.JA).filter { it.id != now?.id } + qairt.installed
     }
 
     /** 上次選的模型和跑法。 */
     fun heatPlan(): HeatPlan = heatPlans.read()
 
     /** 測 [plan] 之前要先重新開啟 App 的原因（[startHeat] 會自己處理）；不用是 null。 */
-    fun heatNeedsRestart(plan: HeatPlan): String? = npuTrouble().takeIf { plan.ways.any { it.npu } }
+    fun heatNeedsRestart(plan: HeatPlan): String? = npuTrouble(false).takeIf { plan.ways.any { it.npu } }
 
     /** 開始「溫度比較」。NPU 要從乾淨的狀態開始的話，先重新開啟 App，打開後自動接著測（見 [resumeHeat]）。 */
     fun startHeat(plan: HeatPlan) {
         if (job?.isActive == true) return
         if (heatNeedsRestart(plan) != null) {
             heatPlans.write(plan.copy(restartedAt = System.currentTimeMillis()))
-            restart()
+            restart(Experiment.HEAT)
         } else {
             runHeat(plan)
         }
@@ -181,6 +191,30 @@ class Experiments(
         if (go) runHeat(plan)
     }
 
+    /** 為了比較譯文重新開啟 App 的時間；沒有這個檔案就是沒有在等。 */
+    private val qairtRestart = File(app.filesDir, "experiments/qairt-restart")
+
+    /** 測之前要先重新開啟 App。 */
+    fun qairtNeedsRestart(): Boolean = npuTrouble(false) != null
+
+    /** 開始比較譯文。和 [startHeat] 一樣，NPU 不乾淨時先重新開啟 App，打開後接著測（見 [resumeQairt]）。 */
+    fun startQairt() {
+        if (job?.isActive == true) return
+        if (qairtNeedsRestart()) {
+            qairtRestart.parentFile?.mkdirs()
+            qairtRestart.writeText("${System.currentTimeMillis()}")
+            restart(Experiment.QAIRT)
+        } else {
+            start(Experiment.QAIRT)
+        }
+    }
+
+    fun resumeQairt() {
+        val at = runCatching { qairtRestart.readText().toLong() }.getOrNull() ?: return
+        qairtRestart.delete()
+        if (System.currentTimeMillis() - at in 0..HeatPlan.RESTART_MS) start(Experiment.QAIRT)
+    }
+
     private fun runHeat(plan: HeatPlan) {
         heatPlans.write(plan.copy(restartedAt = 0))
         start(Experiment.HEAT) { out -> heat(out, plan) }
@@ -189,6 +223,7 @@ class Experiments(
     fun start(e: Experiment) = start(e) { out ->
         when (e) {
             Experiment.HEAT -> heat(out, heatPlan())
+            Experiment.QAIRT -> qairtCompare(out)
             Experiment.ASR_SPEED -> asrSpeed(out)
             Experiment.BUSY -> busy(out)
             Experiment.PERF_HINT -> perfHint(out)
@@ -362,13 +397,27 @@ class Experiments(
             }
             try {
                 for ((i, spec) in specs.withIndex()) {
-                    if (!heat(out, spec, ways, base, plan.env, trace, if (specs.size > 1) "模型 ${i + 1}／${specs.size}・" else "")) break
+                    val usable = waysFor(spec, ways)
+                    if (usable.isEmpty()) {
+                        out.line("═ ${spec.name} ═")
+                        out.line("編譯版只能在 NPU 上跑，選的跑法都不適用，跳過")
+                        continue
+                    }
+                    if (!heat(out, spec, usable, base, plan.env, trace, if (specs.size > 1) "模型 ${i + 1}／${specs.size}・" else "")) break
+                }
+                val runs = specs.flatMap { heatHistory.of(it.id, plan.env) }.filter { it.way in ways }
+                HeatReport.acrossModels(runs).takeIf { it.isNotEmpty() }?.let { lines ->
+                    out.line("═ 同一種跑法，各模型比較 ═")
+                    lines.forEach(out::line)
                 }
             } finally {
                 meter.cancel()
             }
         }
     }
+
+    /** [spec] 能測的跑法：編譯版只能放 NPU。 */
+    private fun waysFor(spec: ModelSpec, ways: List<HeatWay>) = if (spec.isQairt) ways.filter { !it.cpu } else ways
 
     /** @return false：手機到不了基準溫度，後面的模型也不用測了 */
     private suspend fun heat(out: Report, spec: ModelSpec, ways: List<HeatWay>, base: Base, env: HeatEnv, trace: HeatTrace, prefix: String): Boolean {
@@ -389,7 +438,7 @@ class Experiments(
                 val name = "$prefix${way.label}（${i + 1}／${ways.size}）"
                 out.line("── ${way.label} ──")
                 try {
-                    if (way.npu) npuTrouble()?.let { error(it) }
+                    if (way.npu) npuTrouble(spec.isQairt)?.let { error(it) }
                     if (way == HeatWay.BOTH) check(!big) { "這個模型太大，CPU 和 NPU 各放一份記憶體不夠" }
                     val run = heatRun(out, trial, spec, way, name, if (way == HeatWay.CPU_FEW) few else threads, base, env, trace)
                     heatHistory.put(run)
@@ -408,6 +457,7 @@ class Experiments(
                     break
                 } catch (t: Throwable) {
                     out.line("失敗：${t.message ?: t.javaClass.simpleName}")
+                    if (spec.isQairt) logQairtFailure(out)
                 }
             }
         } finally {
@@ -467,7 +517,10 @@ class Experiments(
             var asked = 0
             round(0) { asked++ >= 2 }
             // 確認真的換了：看 NPU 那邊自己的紀錄
-            if (way.npu) powerModeSeen().let {
+            if (spec.isQairt) {
+                // 編譯版的紀錄寫法不同；上面看到的可能是之前 GGUF 留下的，不能拿來核對
+                out.line("　要求的供電模式：${way.powerMode}（有沒有生效請比較速度和耗電）")
+            } else if (way.npu) powerModeSeen().let {
                 check(it == null || it == way.powerMode) { "NPU 紀錄的供電模式是 $it，不是要測的 ${way.powerMode}，不算" }
                 out.line(if (it != null) "　NPU 紀錄的供電模式：$it" else "　要求的供電模式：${way.powerMode}（手機的紀錄裡看不到有沒有生效，請比較速度和耗電）")
             }
@@ -521,6 +574,69 @@ class Experiments(
         val at = SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())
         val settled = trial.settle()
         return HeatTrial.summarize(spec.id, way, at, checkNotNull(base.c), m, settled, idleWatts).copy(env = env, name = spec.shortName, points = trace.points(), reported = false)
+    }
+
+    // ── 編譯版模型測試 ───────────────────────────────────────────
+
+    /** 手機上看不到原因時唯一的線索：把 NPU 相關的系統紀錄附在結果裡。 */
+    private fun logQairtFailure(out: Report) {
+        out.line("── NPU 相關紀錄 ──")
+        out.line(npuLog())
+    }
+
+    private suspend fun qairtCompare(out: Report) {
+        val bundles = qairt.installed
+        check(bundles.isNotEmpty()) { "還沒有匯入編譯版模型" }
+        // 對照組：同一個模型的 GGUF。沒下載就只測編譯版
+        val gguf = models.spec(QAIRT_BASE)?.takeIf { s -> models.isInstalled(s) && bundles.any { it.promptStyle == s.promptStyle } }
+        if (gguf == null) out.line("沒有下載 GalTransl v4 4B（GGUF），這次只測編譯版，沒有東西可以對照")
+        if (gguf != null) {
+            out.line("對照的 GGUF：${models.primaryFile(gguf).name}")
+            out.line("壓縮程度和編譯版不同的話（例如 5-bit 和 4-bit），譯文不一樣有一部分是壓縮造成的，不全是編譯的影響")
+        }
+        // GGUF 要在編譯版前面，原因見 heatModels
+        val plan = listOfNotNull(gguf?.let { Triple("GGUF・CPU", it, LlmDevice.CPU) }, gguf?.let { Triple("GGUF・NPU", it, LlmDevice.NPU) }) +
+            bundles.map { Triple(if (bundles.size > 1) it.shortName else QairtStore.NAME, it, LlmDevice.NPU) }
+        val sides = ArrayList<QairtCompare.Side>()
+        try {
+            setPowerMode(HeatWay.NPU_BURST.powerMode)
+            for ((i, p) in plan.withIndex()) {
+                val (label, spec, device) = p
+                val name = "$label（${i + 1}／${plan.size}）"
+                out.line("── $label：${spec.name} ──")
+                try {
+                    if (device == LlmDevice.NPU) npuTrouble(spec.isQairt)?.let { error(it) }
+                    step("$name：載入模型")
+                    llm.unload()
+                    val t0 = System.nanoTime()
+                    llm.ensureLoaded(LlmModel(models.primaryFile(spec), spec.name, device))
+                    val loadMs = (System.nanoTime() - t0) / 1_000_000
+                    // 第一句比較慢，不算
+                    translator.translateForCompare(spec, device, QairtCompare.LINES.take(1))
+                    currentJob()?.ensureActive()
+                    step("$name：翻 ${QairtCompare.LINES.size} 句")
+                    val perf = translator.translateForCompare(spec, device, QairtCompare.LINES)
+                    currentJob()?.ensureActive()
+                    check(perf.device == device) { "沒有在 ${device.label} 上跑" }
+                    val side = QairtCompare.Side(label, perf.texts, loadMs, perf.wallMs, perf.promptTokens, perf.genTokens, perf.texts.count { it.isBlank() })
+                    sides += side
+                    out.line(QairtCompare.summary(side))
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    out.line("失敗：${t.message ?: t.javaClass.simpleName}")
+                    if (spec.isQairt) logQairtFailure(out)
+                }
+            }
+        } finally {
+            setPowerMode(null)
+            withContext(NonCancellable) { llm.unload() }
+        }
+        if (sides.isEmpty()) return
+        out.line("── 譯文 ──")
+        // 編譯版和同樣在 NPU 上的 GGUF 比；NPU 那次失敗就和 CPU 的比
+        val base = sides.firstOrNull { it.label == "GGUF・NPU" } ?: sides.first()
+        QairtCompare.lines(QairtCompare.LINES, base, sides).forEach(out::line)
     }
 
     // ── 語音辨識速度 ─────────────────────────────────────────────
@@ -929,6 +1045,8 @@ class Experiments(
         private const val WAV_HEADER = 44
 
         /** 測速一次翻幾句（TranslationService 裡固定的那幾句）。 */
+        /** 編譯版模型的對照組：同一個模型的 GGUF。 */
+        const val QAIRT_BASE = "galtransl-v4-4b"
         private const val BENCH_LINES = 8
         private const val VIDEO_ROUNDS = 3
 

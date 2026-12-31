@@ -62,6 +62,7 @@ import tw.jptranslator.engine.llm.LlamaNative
 import tw.jptranslator.engine.llm.LlmBudget
 import tw.jptranslator.engine.llm.LlmConfig
 import tw.jptranslator.engine.llm.LocalLlm
+import tw.jptranslator.engine.experiment.Experiment
 import tw.jptranslator.engine.experiment.Experiments
 import tw.jptranslator.engine.experiment.HeatTrial
 import tw.jptranslator.engine.npu.NpuCheck
@@ -87,6 +88,7 @@ import tw.jptranslator.models.ModelSpec
 import tw.jptranslator.models.CatalogUpdater
 import tw.jptranslator.models.ModelManager
 import tw.jptranslator.models.UseCase
+import tw.jptranslator.models.QairtStore
 import tw.jptranslator.service.QuickTiles
 import tw.jptranslator.service.ScreenTranslateBus
 import tw.jptranslator.service.ScreenTranslateService
@@ -249,7 +251,7 @@ class AppGraph(val app: Application) {
 
     /** [npuCrashedLastTime] 時 [spec] 要不要避開 NPU：大模型出的事不影響其他模型，順利用了很久才出事的也不避開。 */
     fun avoidNpu(spec: ModelSpec): Boolean = npuCrashedLastTime &&
-        NpuPlan.avoid(NativeGuard.interrupted, LocalLlm.NPU_MARK, spec.name, ModelCatalog.llm.filter { NpuPlan.isBig(it.totalBytes) }.map { it.name })
+        NpuPlan.avoid(NativeGuard.interrupted, LocalLlm.NPU_MARK, spec.name, ModelCatalog.llm.filter { NpuPlan.isBig(it.totalBytes) }.map { it.name } + QairtStore.NAME)
 
     /**
      * [useCase] 用 [spec] 翻譯時要在哪裡算（交給 LocalLlm）。使用者指定的照指定；沒指定就照建議用 NPU
@@ -553,25 +555,28 @@ class AppGraph(val app: Application) {
     )
     val selfTest = SelfTest(app, scope, ocr, translator, settings)
     val speaker = Speaker(app, settings)
+    /** 自己匯入的編譯版模型，只有「編譯版模型測試」和「溫度比較」會用。 */
+    val qairt = QairtStore(models.rootDir, models::freeBytes)
     val experiments = Experiments(app, scope, translator, llm, settings, ocr, chooser, accelOcr, { npuBusyWaitTest = it }, ::npuLog, { llmBackend.npuError.value }, npuGate, asr, models,
         setPowerMode = { npuPowerModeTest = it },
         powerModeSeen = { runCatching { HeatTrial.powerModeIn(logcat(5000)) }.getOrNull() },
-        npuTrouble = {
+        npuTrouble = { forQairt ->
             when {
-                llmBackend.npuNeedsRestart -> "NPU 這次開 App 已經不能用了"
+                llmBackend.npuHung || (llmBackend.npuNeedsRestart && !forQairt) -> "NPU 這次開 App 已經不能用了"
                 // 這時翻譯模型會先留在 NPU 上不關，工作區沒有重開，換供電模式不會生效（見 RoutingLlmBackend）
                 npuGate.usedByOcr || speechUsesNpu() -> "這次開 App 已經用 NPU 做過文字或語音辨識，換 NPU 模式不會生效"
                 else -> null
             }
         },
-        restart = {
+        restart = { what ->
             scope.launch(Dispatchers.Main) {
                 if (ScreenTranslateBus.running.value) runCatching { ScreenTranslateService.stop(app) }
                 if (SubtitleBus.running.value) runCatching { SubtitleService.stop(app) }
                 delay(500)
-                restartApp(tab = HomeActivity.TAB_HEAT)
+                restartApp(tab = if (what == Experiment.QAIRT) HomeActivity.TAB_QAIRT else HomeActivity.TAB_HEAT)
             }
         },
+        qairt = qairt,
     )
 
     /**
@@ -600,7 +605,7 @@ class AppGraph(val app: Application) {
 
     /** 這個 App 最近和 NPU 有關的 logcat（測速發現 NPU 失敗時附在報告裡）。 */
     private fun npuLog(): String = runCatching {
-        val want = Regex("geniex|RoutingLlm|QnnSenseVoice|NpuOcr|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
+        val want = Regex("geniex|qairt|RoutingLlm|QnnSenseVoice|NpuOcr|ggml|hexagon|htp|qnn|adsprpc|fastrpc|linker", RegexOption.IGNORE_CASE)
         logcat(3000).lineSequence().filter { want.containsMatchIn(it) }.toList()
             .let(NpuGate::collapse).takeLast(60).joinToString("\n") { it.take(300) }
     }.getOrElse { "讀不到 logcat：$it" }

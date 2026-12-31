@@ -160,9 +160,16 @@ internal fun ExperimentSection() {
             body = if (ex.running == Experiment.HEAT) "正在測：${ex.step}" else "影片翻譯太熱、一直在休息時，找出最省熱的跑法",
             onClick = { nav.open(Route(Page.HEAT)) },
         )
+        if (g.npuMaybe) {
+            SettingsItem(
+                Experiment.QAIRT.title,
+                body = if (ex.running == Experiment.QAIRT) "正在測：${ex.step}" else "匯入事先編譯給 NPU 的模型，和一般的 GGUF 比譯文、速度",
+                onClick = { nav.open(Route(Page.QAIRT)) },
+            )
+        }
         for (e in Experiment.entries) {
             // 有自己的頁面
-            if (e == Experiment.HEAT) continue
+            if (e == Experiment.HEAT || e == Experiment.QAIRT) continue
             // 其他幾項都會把模型放上 NPU：沒有打包 NPU 的版本、NPU 加速沒開（還沒通過檢測）時不列，只剩語音辨識速度、效能提示可以測。
             // 沒做過檢測的手機，任何地方都不該碰到 NPU（設計規格 S10 的驗收）
             val usesNpu = e != Experiment.PERF_HINT && e != Experiment.ASR_SPEED

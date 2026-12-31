@@ -127,6 +127,9 @@ class HomeActivity : ComponentActivity() {
         /** [EXTRA_TAB] 的值：實驗「溫度比較」（為了它重新開啟 App 之後，直接回到那一頁）。 */
         const val TAB_HEAT = "heat"
 
+        /** 同上，實驗「編譯版模型測試」。 */
+        const val TAB_QAIRT = "qairt"
+
         /** 值是分頁的 key（「screen」或「subtitles」）：打開那個分頁並直接開始。 */
         const val EXTRA_START = "start"
 

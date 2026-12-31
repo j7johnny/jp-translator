@@ -51,7 +51,7 @@ class GenieXLlmBackend(
     private val onHung: (String) -> Unit = {},
 ) : NpuLlmBackend {
 
-    private class Session(val llm: LlmWrapper, val path: String, val nCtx: Int, val bytes: Long, val loaded: String) {
+    private class Session(val llm: LlmWrapper, val path: String, val nCtx: Int, val bytes: Long, val loaded: String, val qairt: Boolean = false) {
         /** 套 chat template 失敗過就不再試（直接回傳 null，讓呼叫端用自己的格式）。 */
         @Volatile
         var templateBroken = false
@@ -141,6 +141,7 @@ class GenieXLlmBackend(
             lastError = it
             return 0L
         }
+        if (QairtBundle.isBundle(path)) return loadBundle(path, threads)
         val file = path.substringAfterLast('/')
         val bytes = File(path).length()
         val trouble = NpuPlan.unsupportedFormat(file)?.let { "$file 的壓縮格式（$it）NPU 不支援，要用 Q4_K_M 這類的檔案" }
@@ -180,32 +181,68 @@ class GenieXLlmBackend(
         return 0L
     }
 
+    /**
+     * 編譯版模型（見 [QairtBundle]）：交給 GenieX 的 qairt 外掛。內容長度、放幾層在編譯時就決定了，
+     * 這兩個給 0 以外的數字外掛會直接拒絕；供電模式和 llama.cpp 用同一套名稱。
+     */
+    private fun loadBundle(path: String, threads: Int): Long {
+        val name = QairtBundle.label(path)
+        val bytes = QairtBundle.bytes(path)
+        val info = try {
+            QairtBundle.read(File(path).parentFile!!)
+        } catch (t: Throwable) {
+            lastError = "$name：${t.message ?: t}"
+            return 0L
+        }
+        NpuPlan.memoryTrouble(bytes, availableBytes())?.let {
+            lastError = it
+            return 0L
+        }
+        val power = powerMode()
+        val config = ModelConfig(nCtx = 0, nThreads = threads, nThreadsBatch = threads, nGpuLayers = 0, power_mode = power)
+        val t0 = System.nanoTime()
+        var error: String? = null
+        val llm = loadOn(NPU, path, config, QAIRT_LOAD_MS, GenieXSdk.PLUGIN_ID_QAIRT) { error = it }
+        if (hung) return 0L
+        if (llm == null) {
+            lastError = "無法載入 $name：$error"
+            return 0L
+        }
+        val loaded = "載入 ${"%.1f".format((System.nanoTime() - t0) / 1e9)} 秒"
+        Log.i(TAG, "NPU $name（QAIRT ${info.qairt}）：$loaded")
+        lastError = null
+        val h = nextHandle.getAndIncrement()
+        if (sessions.isEmpty()) opened = power.ifEmpty { "burst" }
+        sessions[h] = Session(llm, path, info.nCtx, bytes, loaded, qairt = true)
+        return h
+    }
+
     private fun availableBytes(): Long = runCatching {
         ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.availMem
     }.getOrDefault(Long.MAX_VALUE / 2)
 
     /** 在 [device] 上載入；失敗呼叫 [failed] 並回傳 null，沒有回應時 [hung] 會變成 true。 */
-    private fun loadOn(device: String, path: String, config: ModelConfig, limitMs: Long, failed: (String) -> Unit): LlmWrapper? =
+    private fun loadOn(device: String, path: String, config: ModelConfig, limitMs: Long, plugin: String = GenieXSdk.PLUGIN_ID_LLAMA_CPP, failed: (String) -> Unit): LlmWrapper? =
         try {
             // 載入也可能沒有回應：放在另一條執行緒，最多等 [limitMs]
             val result = runBlocking {
                 withTimeoutOrNull(limitMs) {
                     generating.async {
                         LlmWrapper.builder()
-                            .llmCreateInput(LlmCreateInput(path, null, config, GenieXSdk.PLUGIN_ID_LLAMA_CPP, device))
+                            .llmCreateInput(LlmCreateInput(path, null, config, plugin, device))
                             .dispatcher(Dispatchers.IO)
                             .build()
                     }.await()
                 }
             }
             if (result == null) {
-                giveUp("載入 ${path.substringAfterLast('/')} 等了 ${limitMs / 1000} 秒")
+                giveUp("載入 ${QairtBundle.label(path)} 等了 ${limitMs / 1000} 秒")
                 null
             } else {
                 result.getOrThrow()
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "在 $device 上載入 ${path.substringAfterLast('/')} 失敗", t)
+            Log.w(TAG, "在 $device 上載入 ${QairtBundle.label(path)} 失敗", t)
             failed(t.message ?: t.toString())
             null
         }
@@ -222,7 +259,7 @@ class GenieXLlmBackend(
 
     override fun modelInfo(handle: Long): String {
         val s = sessions[handle] ?: return ""
-        return "NPU（Hexagon，GenieX llama.cpp）・${s.loaded}・內容長度 ${s.nCtx}・一次一句"
+        return "NPU（Hexagon，GenieX ${if (s.qairt) "QAIRT 編譯版" else "llama.cpp"}）・${s.loaded}・內容長度 ${s.nCtx}・一次一句"
     }
 
     // GenieX 沒有「有沒有內建 template」的查詢：一律當作有，套不上時 applyTemplate 回傳 null
@@ -303,7 +340,7 @@ class GenieXLlmBackend(
             val tokens = outcome.tokens
             if (outcome is WatchedStream.Outcome.Hung) {
                 giveUp(
-                    "${s.path.substringAfterLast('/')}，第 $requests 句，提示 ${prompt.size} 位元組，已經產生 $tokens 個 token，" +
+                    "${QairtBundle.label(s.path)}，第 $requests 句，提示 ${prompt.size} 位元組，已經產生 $tokens 個 token，" +
                         "${if (stopped) "叫停之後 " else ""}等了 ${outcome.waitedMs / 1000} 秒",
                 )
                 callback.onDone(0, ERR_GENERIC)
@@ -343,6 +380,11 @@ class GenieXLlmBackend(
     companion object {
         private const val TAG = "GenieX"
         private const val ERR_GENERIC = -1
+
+        private const val NPU = "npu"
+
+        /** 編譯版第一次載入要把 3～5 GB 讀進來，多等一下再當作沒有回應。 */
+        private const val QAIRT_LOAD_MS = 150_000L
 
         /** 分區載入失敗時，前面總共花不到這麼久才換一種分法再試。 */
         private const val RETRY_WITHIN_MS = 90_000L

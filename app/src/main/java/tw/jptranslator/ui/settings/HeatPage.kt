@@ -57,6 +57,7 @@ import tw.jptranslator.engine.experiment.HeatTrace
 import tw.jptranslator.engine.experiment.HeatTrial
 import tw.jptranslator.engine.experiment.HeatWay
 import tw.jptranslator.engine.llm.NpuPlan
+import tw.jptranslator.models.isQairt
 import tw.jptranslator.service.VideoSubtitleBus
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.CheckItem
@@ -71,7 +72,7 @@ import tw.jptranslator.ui.components.findActivity
 import tw.jptranslator.ui.nav.LocalAppNav
 
 /** 一個可以測的翻譯模型。[big]：7B 以上，CPU 和 NPU 各放一份記憶體不夠。 */
-internal data class HeatModel(val id: String, val name: String, val big: Boolean)
+internal data class HeatModel(val id: String, val name: String, val big: Boolean, /** 編譯版：只能測 NPU 的跑法。 */ val qairt: Boolean = false)
 
 /** 「溫度比較」整頁的狀態（不碰 App.graph，所以每一種都可以拿假資料畫出來檢查）。 */
 internal data class HeatPageState(
@@ -98,7 +99,7 @@ internal data class HeatPageState(
     val usable: List<HeatWay> get() = ways.filter { !it.npu || npuOn }.sorted()
 
     /** 總共要跑幾次。 */
-    val runs: Int get() = models.filter { it.id in chosen }.sumOf { m -> usable.count { it != HeatWay.BOTH || !m.big } }
+    val runs: Int get() = models.filter { it.id in chosen }.sumOf { m -> usable.count { if (m.qairt) !it.cpu else it != HeatWay.BOTH || !m.big } }
 }
 
 internal class HeatPageActions(
@@ -128,7 +129,7 @@ fun HeatScreen() {
     val installed by g.models.states.collectAsState()
 
     val models = remember(installed, s) {
-        g.experiments.heatModels().map { HeatModel(it.id, it.shortName, NpuPlan.isBig(it.totalBytes)) }
+        g.experiments.heatModels().map { HeatModel(it.id, it.shortName, NpuPlan.isBig(it.totalBytes), it.isQairt) }
     }
     val saved = remember { g.experiments.heatPlan() }
     var chosen by rememberSaveable { mutableStateOf(saved.models) }
@@ -247,7 +248,7 @@ internal fun ColumnScope.HeatContent(state: HeatPageState, actions: HeatPageActi
     } else {
         SettingsGroup("翻譯模型", footer = "可以選好幾個，會一個接一個測。這裡的選擇只用在測試，不會改到其他功能的設定。") {
             if (state.models.isEmpty()) GroupIntro("還沒有下載會日翻中的翻譯模型")
-            for (m in state.models) CheckItem(m.name, m.id in state.chosen, { actions.onModel(m.id) })
+            for (m in state.models) CheckItem(m.name, m.id in state.chosen, { actions.onModel(m.id) }, body = if (m.qairt) "只測 NPU 的跑法" else null)
         }
         SettingsGroup("跑法") {
             if (state.npuPossible && !state.npuOn) {

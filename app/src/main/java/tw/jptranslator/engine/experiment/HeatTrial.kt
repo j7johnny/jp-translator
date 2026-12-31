@@ -428,4 +428,14 @@ object HeatReport {
             "${r.way.label}：" + listOfNotNull(speed, heat, degree).joinToString("，")
         }
     }
+
+    /** 測了好幾個模型時，同一種跑法放在一起比（例如 GGUF 和編譯版）。只有一個模型測過的跑法不列。 */
+    fun acrossModels(runs: List<HeatRun>): List<String> = runs.groupBy { it.way }.toSortedMap().flatMap { (way, all) ->
+        if (all.size < 2) return@flatMap emptyList()
+        listOf("${way.label}：") + all.map { r ->
+            "　${r.name}：一句 ${f2(r.perSentence)} 秒" +
+                (r.joules?.let { "、${f1(it)} 焦耳，平均 ${f1(r.watts!!)} W" } ?: "，耗電讀不到") +
+                (r.rise?.let { "，升 ${f1(it)}°C（從 ${r.baseC}°C 開始）" } ?: "")
+        }
+    }
 }

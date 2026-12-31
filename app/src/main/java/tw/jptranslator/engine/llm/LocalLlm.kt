@@ -378,7 +378,7 @@ class LocalLlm(
 
     private fun deviceOf(model: LlmModel, cfg: LlmConfig): LlmDevice = model.device ?: cfg.device
 
-    private fun sizeOf(model: LlmModel): Long = runCatching { model.file.length() }.getOrDefault(0L)
+    private fun sizeOf(model: LlmModel): Long = runCatching { QairtBundle.bytes(model.file.path) }.getOrDefault(0L)
 
     /** 這個模型已經載入、可以馬上用（任何執行緒都可以呼叫）。 */
     fun isReady(model: LlmModel): Boolean = keyOf(model) in readyKeys

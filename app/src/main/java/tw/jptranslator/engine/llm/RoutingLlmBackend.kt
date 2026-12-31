@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import tw.jptranslator.core.NpuGate
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -26,7 +25,7 @@ class RoutingLlmBackend(
     private val npu: NpuLlmBackend?,
     /** 和文字辨識輪流用 NPU。等太久（不應該發生）就照樣進行。 */
     private val gate: NpuGate = NpuGate(),
-    private val sizeOf: (String) -> Long = { File(it).length() },
+    private val sizeOf: (String) -> Long = QairtBundle::bytes,
     /** NPU 上還有別的程式（文字辨識、語音辨識的 QNN）開著。 */
     private val shared: () -> Boolean = { gate.usedByOcr },
 ) : LlmBackend {
@@ -46,8 +45,15 @@ class RoutingLlmBackend(
     @Volatile
     private var closedAll = false
 
+    /**
+     * 這次開 App 載入過編譯版模型（[QairtBundle]，只有測試會用）。它走 QNN，和文字辨識一樣會讓 NPU 那端的程式一直開著，
+     * 之後 GGUF 的工作區不能重開；所以測過之後 GGUF 都先用 CPU，重新開啟 App 才恢復。編譯版自己可以一直換。
+     */
+    @Volatile
+    private var qairtUsed = false
+
     /** 工作區已經收掉、又不能重開：再載入會卡住，要重新開啟 App 才能再用 NPU。 */
-    val npuStale: Boolean get() = closedAll && npuHandles.isEmpty() && parked.isEmpty()
+    val npuStale: Boolean get() = qairtUsed || (closedAll && npuHandles.isEmpty() && parked.isEmpty())
 
     /** 這次開 App 都不能再用 NPU 翻譯了（沒有回應過，或 [npuStale]）。 */
     val npuNeedsRestart: Boolean get() = npuHung || npuStale
@@ -104,6 +110,12 @@ class RoutingLlmBackend(
         cpu.load(path, nCtx, threads, threadsBatch, slots, gpuLayers)
 
     override fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int, device: LlmDevice): Long {
+        val qairt = QairtBundle.isBundle(path)
+        if (qairt) {
+            // 編譯版只能在 NPU 上跑，沒有 CPU 可以退
+            if (device != LlmDevice.NPU) return 0L
+            qairtUsed = true
+        }
         if (device.wantsNpu) {
             if (npu == null) {
                 _npuError.value = "這個版本沒有 NPU 執行環境"
@@ -113,7 +125,7 @@ class RoutingLlmBackend(
                     _npuError.value = null
                     return it
                 }
-                val h = if (npuStale) 0L else loadOnNpu(npu, path, nCtx, threads, threadsBatch, slots, gpuLayers)
+                val h = if (npuStale && !qairt) 0L else loadOnNpu(npu, path, nCtx, threads, threadsBatch, slots, gpuLayers)
                 if (h != 0L) {
                     val old = synchronized(npuHandles) {
                         npuPaths[h] = path
@@ -126,7 +138,7 @@ class RoutingLlmBackend(
                     old.forEach(::closeOnNpu)
                     return h
                 }
-                if (npuStale) {
+                if (npuStale && !qairt) {
                     _npuError.value = STALE
                 } else {
                     failedPaths += path
@@ -153,7 +165,7 @@ class RoutingLlmBackend(
             return
         }
         val path = npuPaths[handle]
-        val keep = path != null && !npuHung && shared() && synchronized(npuHandles) {
+        val keep = path != null && !npuHung && !QairtBundle.isBundle(path) && shared() && synchronized(npuHandles) {
             (npuHandles.size == 1).also {
                 if (!it) return@also
                 parked[handle] = Parked(path, contexts[handle] ?: 0)
