@@ -481,6 +481,7 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
             "S9-settings-npu-power",
             before = {
                 rule.onNodeWithText("自動").assertExists()
+                rule.onNodeWithText("省電").performClick()
                 rule.onAllNodesWithText("高效能")[1].performClick()
                 rule.waitForIdle()
             },
@@ -491,7 +492,7 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
             }
         }
         assertEquals(NpuPower.HIGH, g.settings.current.npuPowerLive)
-        assertEquals(NpuPower.BALANCED, g.settings.current.npuPowerVideo)
+        assertEquals(NpuPower.SAVER, g.settings.current.npuPowerVideo)
         val context = RuntimeEnvironment.getApplication()
         g.settings.flush()
         assertEquals(NpuPower.HIGH, SettingsStore(context).current.npuPowerLive)

@@ -263,6 +263,24 @@ object Prompts {
     /** 拿掉思考區塊（<think>…</think>，或還沒結束的 <think>…）。 */
     fun stripThink(raw: String): String = raw.replace(THINK, "")
 
+    /**
+     * 我們給模型的指令裡特有的句子（一般文章幾乎不會出現的寫法）。原文沒有意義時（文字辨識把線條讀成一個假名），
+     * 模型會把指令吐出來，開頭還會自己改幾個字，所以比對的是中間的片段。
+     */
+    private val INSTRUCTIONS = listOf(
+        "术语表的对应关系", "结合历史剧情和上下文", "从日文翻译成简体中文", "参考以下术语表", "根据以下术语表", "我来翻译这段文本", "视觉小说翻译模型",
+        "日文文本翻译成中文", "日文文本根据对应关系", "只需要输出翻译后的结果", "保持行数和编号不变",
+        // 轉成正體之後的樣子（記住的譯文是轉過的）
+        "術語表的對應關係", "結合歷史劇情和上下文", "從日文翻譯成簡體中文", "參考以下術語表", "日文文本翻譯成中文",
+        "Reply with the translation only", "for context only, do not translate", "Produce only the",
+    )
+
+    /** 模型輸出的是我們的指令，不是 [source] 的譯文。只中一句、原文又不短的，可能真的在講這件事，不算。 */
+    fun leaksInstruction(raw: String, source: String): Boolean {
+        val found = INSTRUCTIONS.filter { raw.contains(it, ignoreCase = true) }
+        return found.size >= 2 || found.any { source.length < it.length * 2 }
+    }
+
     /** 拿掉模型偶爾多輸出的思考內容、標籤與成對引號。 */
     fun clean(raw: String): String {
         var s = stripThink(raw).trim()

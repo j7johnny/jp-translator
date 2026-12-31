@@ -92,7 +92,7 @@ class SettingsPagesTest {
         assertEquals(NpuPower.HIGH to NpuPower.BALANCED, pro.npuPower(true, warm = false) to pro.npuPower(false, warm = false))
         assertEquals("自己選的不管溫度", NpuPower.BALANCED, pro.npuPower(false, warm = true))
         // 和「溫度比較」測的是同一組模式
-        assertEquals(NpuPower.entries.map { it.mode }, listOf(HeatWay.NPU_BURST, HeatWay.NPU_HIGH, HeatWay.NPU_BALANCED).map { it.powerMode })
+        assertEquals(NpuPower.entries.map { it.mode }, listOf(HeatWay.NPU_BURST, HeatWay.NPU_HIGH, HeatWay.NPU_BALANCED, HeatWay.NPU_SAVER).map { it.powerMode })
     }
 
     /** 即時翻譯照溫度換供電：38 度換、36 度才換回來，中間不動；系統說熱了也換。 */

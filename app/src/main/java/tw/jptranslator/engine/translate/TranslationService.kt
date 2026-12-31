@@ -279,6 +279,8 @@ class TranslationService(
         purpose: Purpose = Purpose.CONVERSATION,
         /** 哪一種用法（決定用哪個本機模型）。 */
         useCase: UseCase = UseCase.CONVERSATION,
+        /** 畫面上是漫畫（有直排的字）：「ガチャ」是開門聲，不是抽卡，見 [SoundWords]。 */
+        comic: Boolean = false,
         /**
          * 要不要用「記住翻過的句子」（照設定的那一段）：預設只有相機、螢幕、即時字幕用。
          * 翻譯頁每一句都重新翻；影片轉字幕有自己的工作檔。
@@ -314,11 +316,17 @@ class TranslationService(
             EngineMode.CLOUD_ONLY -> listOf(false)
         }.filter { useLocal -> if (useLocal) localCan else canCloud && early == null }
 
+        // 畫面上的狀聲詞：模型不準，常見的查表；看起來是把線條讀成字的不翻（譯文和原文一樣，畫面上就不會蓋東西）
+        if (from == Lang.JA && terms.isEmpty() && (useCase == UseCase.SCREEN || useCase == UseCase.CAMERA)) {
+            val known = if (SoundWords.isNoise(input)) input else SoundWords.find(input, comic)
+            if (known != null) return Translation(known, "狀聲詞對照表", local = true, info = TranslationInfo("狀聲詞對照表", null))
+        }
         // 以前（這一次使用中、或跨次）是不是用同一個引擎翻過
         if (remember && order.isNotEmpty()) {
             val key = memoryKey(if (order[0]) localId(bestLocal!!) else cloudId(s), input, from, to, terms, s)
             val hit = if (s.memoryMode == MemoryMode.KEEP) withContext(Dispatchers.IO) { memory.get(useCase, key) } else memory.get(useCase, key)
-            if (hit != null) return hit
+            // 舊版記下來的有些是模型吐出來的指令：不用，重翻一次蓋掉
+            if (hit != null && !Prompts.leaksInstruction(hit.text, input)) return hit
         }
         val pick = if (bestLocal == null) null else pickLocal(useCase, from, choice)
         val local = pick?.spec
@@ -440,6 +448,7 @@ class TranslationService(
             // 一句一句翻的那條路會自己改用 CPU 或雲端重試
             return null
         }
+        if (Prompts.leaksInstruction(raw, texts.minBy { it.length })) return null
         val text = Prompts.stripThink(raw)
         val lines = (if (plain) SubtitleBatch.parsePlain(text, texts) else SubtitleBatch.parse(text, texts)) ?: return null
         val where = if (llm.lastDevice == LlmDevice.NPU) "（NPU）" else ""
@@ -486,9 +495,9 @@ class TranslationService(
             model = on,
             sampling = spec.sampling,
             maxTokens = maxTokens,
-            onText = { partial -> onPartial(Glossaries.enforce(finish(partial, to), terms)) },
-            // 已經翻完一段又開始寫說明時就停
-            stop = Prompts::localStop,
+            onText = { partial -> if (!Prompts.leaksInstruction(partial, text)) onPartial(Glossaries.enforce(finish(partial, to), terms)) },
+            // 已經翻完一段又開始寫說明、或把指令吐出來時就停
+            stop = { Prompts.localStop(it) || Prompts.leaksInstruction(it, text) },
             early = early,
         ) { template ->
             // 輪到這一句時才組提示（在翻譯執行緒上，用當時載入的模型的 chat template）
@@ -509,7 +518,10 @@ class TranslationService(
             run(retry)
         }
         // 小模型有時把人名照抄成原文：換成名詞表的譯文
-        val out = Glossaries.enforce(finish(raw, to), terms)
+        // 把指令吐出來了：原文多半沒有意義，當作沒有翻（留著原文）
+        val leaked = Prompts.leaksInstruction(raw, text)
+        if (leaked) AppLog.i("翻譯", "${spec.name} 輸出的是指令，不是譯文，保留原文（${useCase.label}，${AppLog.text(text)}）")
+        val out = if (leaked) text else Glossaries.enforce(finish(raw, to), terms).let { if (from == Lang.JA) SoundWords.tidy(text, it) else it }
         if (out.isBlank()) throw TranslateException("本機模型沒有產生譯文")
         val placed = llm.lastDevice
         val where = if (placed == LlmDevice.NPU) "（NPU）" else ""

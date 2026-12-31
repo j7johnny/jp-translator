@@ -217,6 +217,10 @@ class ScreenTranslateService : LifecycleService() {
 
     @Volatile
     private var lastError: String? = null
+
+    /** 現在的畫面是漫畫（有直排的字）。 */
+    @Volatile
+    private var comic = false
     private var lastErrorToastAt = 0L
 
     // ── 找問題用的資訊（專業模式才顯示；紀錄檔照樣記）──
@@ -324,7 +328,7 @@ class ScreenTranslateService : LifecycleService() {
             forget = { g.settings.current.memoryMode == MemoryMode.OFF },
         ) { text, from ->
             // 翻譯失敗的完整原因 TranslationService 已經記進紀錄檔了（畫面上顯示的就是同一句話），這裡不用再記一次
-            val t = g.translator.translate(text, from, from.other, purpose = Purpose.SCREEN, useCase = UseCase.SCREEN)
+            val t = g.translator.translate(text, from, from.other, purpose = Purpose.SCREEN, useCase = UseCase.SCREEN, comic = comic)
             // 這一句是誰翻的、在哪裡算、新翻還是拿紀錄
             translator?.note(text, t.info)
             t.info?.let { info -> if (!info.origin.remembered || roundInfo == null) roundInfo = info }
@@ -787,6 +791,7 @@ class ScreenTranslateService : LifecycleService() {
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
             .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it, masked, live = true)) }
+        noteComic(texts)
         frame.recycle()
         progress.update { it.copy(ocr = false) }
         val t2 = SystemClock.elapsedRealtime()
@@ -936,6 +941,7 @@ class ScreenTranslateService : LifecycleService() {
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
             .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it, ignore, live = true)) }
+        noteComic(texts)
         frame.recycle()
         // 點一下翻譯沒有「看畫面」這一步（不用等畫面停下來）
         noteOcr(lookMs = 0, ocrMs = SystemClock.elapsedRealtime() - t1, blocks = texts.size)
@@ -1087,6 +1093,7 @@ class ScreenTranslateService : LifecycleService() {
                 // 由上而下、由左而右翻譯
                 val sorted = blocks.sortedWith(compareBy({ it.block.box.top / 40 }, { it.block.box.left }))
                 holdBlocks = sorted
+                comic = sorted.any { it.ink?.vertical == true }
                 // 之前翻譯失敗的文字，這次按下去要再試
                 tr.retryFailed()
                 tr.want(sorted.map { it.block.text })
@@ -1118,16 +1125,18 @@ class ScreenTranslateService : LifecycleService() {
         val frame = frozenBitmap ?: return
         val blocks = holdBlocks
         val translations = translator?.translations?.value.orEmpty()
-        val items = blocks.orEmpty().mapNotNull { (b, ink) ->
-            translations[b.text]?.let { OverlayItem(drawBox(b.box, frame.width, frame.height).toRect(), it, ink) }
+        val done = blocks.orEmpty().filter { (b, _) -> b.text in translations }
+        // 譯文和原文一樣（沒有翻的狀聲詞、本來就是中文）：留著原本的字，不蓋一塊一樣的上去
+        val items = done.mapNotNull { (b, ink) ->
+            translations[b.text]?.takeIf { it.trim() != b.text.trim() }?.let { OverlayItem(drawBox(b.box, frame.width, frame.height).toRect(), it, ink) }
         }
         val error = lastError
         val hint = when {
             blocks == null -> "辨識文字中…"
             blocks.isEmpty() -> error ?: "沒有找到可以翻譯的文字"
-            items.size == blocks.size -> "翻譯完成，放開按鈕回到畫面"
-            error != null -> "已翻譯 ${items.size}/${blocks.size}（$error）"
-            else -> "翻譯中 ${items.size}/${blocks.size}…"
+            done.size == blocks.size -> "翻譯完成，放開按鈕回到畫面"
+            error != null -> "已翻譯 ${done.size}/${blocks.size}（$error）"
+            else -> "翻譯中 ${done.size}/${blocks.size}…"
         }
         val win = frozenWindow ?: return
         // 還沒有譯文時只是把暫停的畫面和提示畫上去，不算疊圖
@@ -1223,6 +1232,11 @@ class ScreenTranslateService : LifecycleService() {
     }
 
     // ── 影像處理的小工具 ─────────────────────────────────────────
+
+    /** 看到的字、或已經貼上去的譯文裡有直排的，就是漫畫。 */
+    private fun noteComic(texts: List<ScreenText>) {
+        comic = texts.any { it.ink?.vertical == true } || tracker.shown.any { it.ink?.vertical == true }
+    }
 
     /** 這塊文字要不要翻：要有日文或中文字（英數、時間、電量之類的不翻）。 */
     private fun wantsTranslation(block: OcrBlock, source: Lang): Boolean {

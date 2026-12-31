@@ -442,17 +442,19 @@ fun PerformanceScreen() {
 /** 溫度：整數就不寫小數（自訂的界線一格是半度）。 */
 private fun short(c: Float): String = String.format(java.util.Locale.US, "%.1f", c).removeSuffix(".0")
 
-/** NPU 供電（專業模式）：影片和即時翻譯各選一個。 */
+/** NPU 供電（專業模式）：影片和即時翻譯各選一個。即時翻譯不列「省電」：和平衡差不多，選項太多字會被截斷。 */
 @Composable
 internal fun NpuPowerGroup(video: NpuPower, live: NpuPower?, limits: HeatLimits, onVideo: (NpuPower) -> Unit, onLive: (NpuPower?) -> Unit) {
     val choices = NpuPower.entries.map { it to it.label }
     SettingsGroup(
         "NPU 供電",
         footer = "只影響在 NPU 上翻譯的速度和發熱，譯文不變。和全速比：高效能慢約 7%、一句省約 18% 的電；平衡慢約 13%、省約 25%" +
-            "（GalTransl 4B 實測，其他模型可能不同）。換模式時要重新載入一次翻譯模型；文字辨識也放在 NPU 上時不能中途換。",
+            "（GalTransl 4B 實測）；省電和平衡差不多快，再省一點點（Sakura 14B 實測）。換模式時要重新載入一次翻譯模型；文字辨識也放在 NPU 上時不能中途換。",
     ) {
-        ChoiceItem("影片轉字幕", choices, video, onVideo, body = "建議「${NpuPower.VIDEO.label}」：連續翻很久，越省電越不容易熱到要休息")
-        ChoiceItem("即時翻譯", listOf<Pair<NpuPower?, String>>(null to "自動") + choices, live, onLive,
+        ChoiceItem("影片轉字幕", choices, video, onVideo, body = "整部影片都用選的這個，不會中途換。建議「${NpuPower.VIDEO.label}」：越省電，越慢熱到要休息\n" +
+                "不管選哪個，都會照電池溫度自動休息：${short(limits.slow)}°C 放慢、${short(limits.half)}°C 做一半休息一半、" +
+                "${short(limits.stop)}°C 停下來，降到 ${short(limits.resume)}°C 自動繼續（在上面「發熱」調整）")
+        ChoiceItem("即時翻譯", listOf<Pair<NpuPower?, String>>(null to "自動") + choices.filter { it.first != NpuPower.SAVER }, live, onLive,
             body = "螢幕、相機、對話、即時字幕。建議「自動」：平常全速，電池到 ${short(limits.npuSaveAt)}°C 改用高效能，降到 ${short(limits.npuFullAt)}°C 再換回來")
     }
 }
