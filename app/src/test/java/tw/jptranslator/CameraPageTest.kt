@@ -1,5 +1,6 @@
 package tw.jptranslator
 
+import tw.jptranslator.engine.vision.ScreenText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -77,10 +78,10 @@ class CameraPageTest {
         assertEquals(37.7f, a, 0.5f)
         assertEquals(37.95f, b, 0.5f)
         // 字距拉開的大標題：不會估得比框還高
-        assertEquals(123f, TextInk.emSize("開催中止", listOf(line(532, 123)), 123), 0f)
-        // 幾乎都是英文數字的、太短的不估
-        assertEquals(0f, TextInk.emSize("CHITOSE JAL MARATHON 2026", listOf(line(500, 38)), 38), 0f)
-        assertEquals(0f, TextInk.emSize("検索", listOf(line(76, 38)), 38), 0f)
+        assertEquals(123f, TextInk.emSize("開催中止", listOf(line(532, 123)), 123), 10f)
+        // 英文也估得出來（實際 42）；太短的不估
+        assertEquals(42f, TextInk.emSize("This guide explains how to install the application", listOf(line(949, 49)), 49), 2.5f)
+        assertEquals(0f, TextInk.emSize("行", listOf(line(38, 38)), 38), 0f)
         assertEquals(0f, TextInk.emSize("マラソンについて", emptyList(), 38), 0f)
         assertEquals(38f, OverlayGeometry.maxTextSize(33, 3f, 37.8f), 0f)
     }
@@ -93,11 +94,68 @@ class CameraPageTest {
         assertEquals("同一行左右兩段", 0f, TextInk.linePitch(listOf(Box(0, 0, 100, 38), Box(200, 3, 300, 41)), 38), 0f)
     }
 
-    /** 差不多大的字用同一個大小，標題不受影響；行數多的說了算。 */
+    /** 一樣大的字用同一個大小；真的不一樣大的（13 和 15）不混在一起；字很少、量不準的跟著最接近的。 */
     @Test
     fun similarSizesBecomeOne() {
-        assertEquals(listOf(38f, 38f, 38f, 38f, 51f), OverlayGeometry.evenSizes(listOf(37f, 38f, 42f, 38f, 51f), listOf(1, 10, 1, 1, 1)))
-        assertEquals(emptyList<Float>(), OverlayGeometry.evenSizes(emptyList(), emptyList()))
+        fun even(vararg s: OverlayGeometry.Sized) = OverlayGeometry.evenSizes(s.toList())
+        val z = OverlayGeometry::Sized
+        assertEquals(listOf(38f, 38f, 38f, 51f), even(z(37f, 1, 1f, 0f), z(38f, 10, 1f, 0f), z(39.5f, 1, 1f, 0f), z(51f, 1, 1f, 0f)))
+        assertEquals(listOf(34f, 34f, 38.5f, 38.5f), even(z(33.5f, 1, 1f, 0f), z(34f, 2, 1f, 0f), z(38.5f, 1, 1f, 0f), z(42f, 1, 1.15f, 0f)))
+        // 18 級的四個字標題不會被拉成和 16 級的內文一樣大；兩三個字的表格欄位會跟著旁邊的
+        assertEquals(listOf(41f, 46.75f), even(z(41f, 5, 1f, 0f), z(46.75f, 1, TextInk.emSlack(4f), 0f)))
+        assertEquals(listOf(36f, 36f), even(z(36f, 1, 1f, 0f), z(41f, 1, TextInk.emSlack(3f), 0f)))
+        assertEquals("差太多就自己一個", listOf(38f, 60f), even(z(38f, 1, 1f, 0f), z(60f, 1, 1.15f, 0f)))
+        assertEquals(emptyList<Float>(), even())
+    }
+
+    /** 即時翻譯一句一句貼上去：已經在畫面上的不會因為多了一句就變大變小，新的跟著它們。 */
+    @Test
+    fun sizesDoNotJumpWhenMoreTextArrives() {
+        val first = OverlayGeometry.evenSizes(listOf(OverlayGeometry.Sized(37f)))
+        val then = OverlayGeometry.evenSizes(listOf(OverlayGeometry.Sized(37f, before = first[0]), OverlayGeometry.Sized(39f, 5), OverlayGeometry.Sized(39f, 5)))
+        assertEquals(listOf(37f, 37f, 37f), then)
+    }
+
+    /** 譯文比較長：往旁邊的空白長；兩邊一樣空（按鈕）就兩邊一起；沒有空白就不動。 */
+    @Test
+    fun longerTranslationBorrowsEmptySpace() {
+        val box = Box(100, 10, 214, 50)
+        val ink = TextInk(white, black, 40, em = 38f)
+        assertEquals(box, OverlayGeometry.textArea(box, "舉辦日期", ink))
+        assertEquals(Box(100, 10, 257, 50), OverlayGeometry.textArea(box, "舉辦日期", ink.copy(freeRight = 190)))
+        assertEquals(Box(100, 10, 230, 50), OverlayGeometry.textArea(box, "舉辦日期", ink.copy(freeRight = 16)))
+        assertEquals(Box(78, 10, 235, 50), OverlayGeometry.textArea(box, "舉辦日期", ink.copy(freeLeft = 60, freeRight = 60)))
+        assertEquals("短的不用借", box, OverlayGeometry.textArea(box, "日期", ink.copy(freeRight = 190)))
+        assertEquals("好幾行的不用借", box, OverlayGeometry.textArea(box, "舉辦日期", ink.copy(freeRight = 190, pitch = 60f)))
+    }
+
+    @Test
+    fun freeSpaceStopsAtAnythingThatIsNotBackground() {
+        val row = IntArray(10) { white }.also { it[6] = black }
+        assertEquals(6, TextInk.freeColumns(row, 10, white, fromLeft = true))
+        assertEquals(3, TextInk.freeColumns(row, 10, white, fromLeft = false))
+        row[2] = 0 // 遮掉的地方不知道有什麼
+        assertEquals(2, TextInk.freeColumns(row, 10, white, fromLeft = true))
+    }
+
+    /** 即時翻譯記住的範圍要包含借來的地方，不然會辨識到自己畫上去的字；霧還是只蓋原文。 */
+    @Test
+    fun trackerRemembersTheBorrowedSpace() {
+        val box = Box(100, 10, 214, 50)
+        val ink = TextInk(white, black, 40, em = 38f, freeRight = 190)
+        val t = ScreenLiveTracker()
+        t.onOcr(listOf(ScreenText(box, "開催日", ink))) { true }
+        t.place(mapOf("開催日" to "舉辦日期"))
+        val s = t.shown.single()
+        assertEquals(box, s.source)
+        assertEquals(OverlayGeometry.textArea(s.source, s.translation, s.ink), s.box)
+        assertTrue(s.box.right > box.right && t.masks().single().right > s.box.right)
+        // 旁邊已經有別塊譯文：不借，畫的那一邊也算出一樣的
+        t.onOcr(listOf(ScreenText(Box(60, 10, 96, 50), "会場", ink.copy(freeRight = 120)))) { true }
+        t.place(mapOf("会場" to "活動會場地點"))
+        val second = t.shown.last()
+        assertEquals(second.source, second.box)
+        assertEquals(second.box, OverlayGeometry.textArea(second.source, second.translation, second.ink))
     }
 
     /** 行距照原文；放不下就加到剛好放得下，不會變成負的。 */

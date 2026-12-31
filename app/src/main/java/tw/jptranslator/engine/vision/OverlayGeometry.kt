@@ -40,27 +40,61 @@ object OverlayGeometry {
         if (em > 0f) em.roundToInt().toFloat() else if (glyph > 0) (glyph * ORIGINAL_SIZE_RATIO).toInt().toFloat() else (MAX_SIZE_DP * dp).toInt().toFloat()
 
     /**
-     * 同一個畫面上差不多大的字用同一個大小：原文本來就一樣大的幾段，量起來會差個一兩成，譯文一大一小很明顯。
-     * [sizes] 由小到大，差在 [SAME_SIZE] 以內的算一組，用那一組的中位數。[weights]：每一塊原文有幾行，行數多的量得比較準。
+     * 只有一行的原文，譯文比它長的時候，往旁邊的空白借一點地方（[TextInk.freeLeft]、[TextInk.freeRight]），
+     * 不然「開催日 → 舉辦日期」就得縮小四分之一。左右的空白差不多（按鈕、置中的標題）就兩邊一起長，不然往右長。
+     * 畫的時候和即時翻譯記「自己蓋住哪裡」都用這個，兩邊要一模一樣：不然會去辨識自己畫上去的字。
      */
-    fun evenSizes(sizes: List<Float>, weights: List<Int>): List<Float> {
-        val out = sizes.toMutableList()
-        val order = sizes.indices.sortedBy { sizes[it] }
-        var from = 0
-        while (from < order.size) {
-            var to = from
-            while (to + 1 < order.size && sizes[order[to + 1]] <= sizes[order[from]] * SAME_SIZE) to++
-            val group = order.subList(from, to + 1)
-            val half = group.sumOf { weights[it].coerceAtLeast(1) } / 2f
+    fun textArea(box: Box, text: String, ink: TextInk?): Box {
+        if (ink == null || ink.vertical || ink.em <= 0f || ink.pitch > 0f) return box
+        val need = kotlin.math.ceil(TextInk.advance(text) * ink.em * AREA_MARGIN).toInt() - box.width
+        if (need <= 0) return box
+        val both = minOf(ink.freeLeft, ink.freeRight)
+        val centered = both > 0 && kotlin.math.abs(ink.freeLeft - ink.freeRight) <= ink.em * 0.5f
+        val left = if (centered) minOf((need + 1) / 2, both) else 0
+        return Box(box.left - left, box.top, box.right + minOf(need - left, ink.freeRight), box.bottom)
+    }
+
+    private const val AREA_MARGIN = 1.03f
+
+    /** 要統一大小的一塊字：最大可以多大 [size]、原文幾行 [lines]、[size] 可能差幾倍 [slack]（1 = 很準，見 [TextInk.emSlack]）、上次畫的時候用多大 [before]（0 = 沒有畫過）。 */
+    data class Sized(val size: Float, val lines: Int = 1, val slack: Float = 1f, val before: Float = 0f)
+
+    /**
+     * 同一個畫面上一樣大的字用同一個大小：量起來會差個百分之幾，譯文一大一小很明顯。
+     * 量得準的，差在 [SAME_SIZE] 以內算一組，用行數最多的那個大小（中位數）；13 和 15 這種真的不一樣大的不能混在一起。
+     * 量不準的（字很少）跟著最接近的一組，差超過 [Sized.slack] 就自己一個。
+     * 已經畫在畫面上的維持原本的大小：即時翻譯是一句一句貼上去的，不能每多一句全部就跳一下。
+     */
+    fun evenSizes(items: List<Sized>): List<Float> {
+        val out = items.map { it.size }.toMutableList()
+        val groups = ArrayList<Float>()
+        fun settle(members: List<Int>, limit: Float) {
+            val half = members.sumOf { items[it].lines.coerceAtLeast(1) } / 2f
             var sum = 0
-            val middle = sizes[group.first { sum += weights[it].coerceAtLeast(1); sum >= half }]
-            for (i in group) out[i] = middle
+            val middle = items[members.first { sum += items[it].lines.coerceAtLeast(1); sum >= half }].size
+            val size = members.map { items[it].before }.filter { it > 0f && near(it, middle, limit) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: middle
+            for (i in members) out[i] = size
+            groups += size
+        }
+        val sure = items.indices.filter { items[it].slack <= 1f }.sortedBy { items[it].size }
+        var from = 0
+        while (from < sure.size) {
+            var to = from
+            while (to + 1 < sure.size && near(items[sure[from]].size, items[sure[to + 1]].size, SAME_SIZE)) to++
+            settle(sure.subList(from, to + 1), SAME_SIZE)
             from = to + 1
+        }
+        for (i in items.indices) {
+            if (items[i].slack <= 1f) continue
+            val nearest = groups.minByOrNull { maxOf(it, items[i].size) / minOf(it, items[i].size) }
+            if (nearest != null && near(nearest, items[i].size, items[i].slack)) out[i] = nearest else settle(listOf(i), items[i].slack)
         }
         return out
     }
 
-    private const val SAME_SIZE = 1.18f
+    private fun near(a: Float, b: Float, limit: Float): Boolean = maxOf(a, b) <= minOf(a, b) * limit
+
+    private const val SAME_SIZE = 1.09f
 
     /**
      * 行和行之間要多加多少（像素），讓譯文的行距和原文 [pitch] 一樣。[natural]：沒有加的時候一行多高；

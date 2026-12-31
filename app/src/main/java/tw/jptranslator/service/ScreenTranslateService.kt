@@ -833,7 +833,7 @@ class ScreenTranslateService : LifecycleService() {
      * [owner] 回傳現在負責畫的工作：已經換人（被停掉、換了方式）的話就不畫。
      */
     private suspend fun pushOverlay(shown: List<ScreenLiveTracker.Shown>, owner: () -> Job?) {
-        val items = shown.map { OverlayItem(it.box.toRect(), it.translation, it.ink) }
+        val items = shown.map { OverlayItem(it.source.toRect(), it.translation, it.ink) }
         val me = currentCoroutineContext()[Job]
         val added = withContext(Dispatchers.Main) {
             val win = liveWindow ?: return@withContext false

@@ -9,6 +9,7 @@ import kotlin.math.pow
  * 是不是直排 [vertical]（漫畫的對話框）。[fog] 是模糊過的原畫面，純色的沒有。
  * [veil] 是畫在半透明視窗上時用的底（螢幕即時翻譯），把會透出來的原文先扣掉。
  * [em]：原文的字級（像素，0 = 不知道），比 [size]（辨識框的高度）準；[pitch]：原文的行距（像素，0 = 只有一行或不知道）。
+ * [advance]：原文一共幾個字寬，越多 [em] 越準。[freeLeft]、[freeRight]：框的左右有多寬是空的（像素，只有底色），譯文比原文長時可以用。
  * 譯文照這些畫在原文的位置，看起來就像把原文直接換成中文（和系統「畫圈搜尋」的翻譯一樣），不用另外框起來。
  */
 data class TextInk(
@@ -20,6 +21,9 @@ data class TextInk(
     val veil: Veil? = null,
     val em: Float = 0f,
     val pitch: Float = 0f,
+    val advance: Float = 0f,
+    val freeLeft: Int = 0,
+    val freeRight: Int = 0,
 ) {
     companion object {
         /** 字和底色至少要有這麼大的對比（WCAG 的對比值），不夠就改用黑字或白字。 */
@@ -107,27 +111,39 @@ data class TextInk(
         /**
          * 橫排的字級（像素）：幾行加起來多寬 ÷ 有幾個字寬。漢字、假名一個字剛好是一個字級寬，所以很準；
          * 框的高度會跟著那一行剛好有哪些字變（全是假名就矮，有括號就高），同樣大的字會差到兩三成。
-         * 字太少、大多是英文數字的估不準，回傳 0。和框的高度 [size] 差太多（字距拉得很開、漏讀了幾個字）時，以框為準限制住。
+         * 字太少的估不準，回傳 0。和框的高度 [size] 差太多（字距拉得很開、漏讀了幾個字）時，以框為準限制住。
          */
         fun emSize(text: String, lines: List<Box>, size: Int): Float {
-            if (size <= 0 || lines.isEmpty()) return 0f
-            var advance = 0f
-            var wide = 0
-            for (c in text) {
-                val a = advance(c)
-                advance += a
-                if (a == 1f) wide++
-            }
-            if (wide < MIN_WIDE_CHARS || wide * 2 < advance) return 0f
-            return (lines.sumOf { it.width } / advance).coerceIn(size * MIN_EM, size * if (wide < SURE_WIDE_CHARS) 1f else MAX_EM)
+            val advance = advance(text)
+            if (size <= 0 || lines.isEmpty() || advance < MIN_ADVANCE) return 0f
+            return (lines.sumOf { it.width } / advance).coerceIn(size * MIN_EM, size * if (advance >= SURE_ADVANCE) MAX_EM else MAX_EM_SHORT)
         }
 
-        /** 一個字大約幾個字級寬：全形是 1，英文、數字、半形假名照一般無襯線字體。 */
+        /** 字夠多，[emSize] 才準。字少的常是標題、招牌、按鈕：字距可能特別開，框也常把外框算進去。 */
+        fun emSure(text: String): Boolean = advance(text) >= SURE_ADVANCE
+
+        /** 有 [advance] 個字寬的字，量到的字級可能差幾倍以內：框的邊大約會差半個字，字越少差越多。 */
+        fun emSlack(advance: Float): Float = if (advance >= SURE_ADVANCE) 1f else 1f + 0.45f / advance.coerceAtLeast(1f)
+
+        /** 一段字大約幾個字級寬：全形是 1，英文、數字、半形假名照一般無襯線字體。 */
+        fun advance(text: String): Float {
+            var sum = 0f
+            var prev = ' '
+            for (c in text) {
+                // 日文裡的「！」「？」常被讀成半形，不知道原本是哪一種：取中間
+                sum += if (c in "!?" && prev.code >= 0x2E80) 0.7f else advance(c)
+                if (c !in "!?") prev = c
+            }
+            return sum
+        }
+
         private fun advance(c: Char): Float = when {
             c in '\uFF61'..'\uFF9F' -> 0.5f
             c.code >= 0x2E80 || c in "※→←↑↓…―○●◎◇◆□■△▲▽▼☆★" -> 1f
-            c == ' ' || c in ".,:;'!|ilj" -> 0.28f
-            c in 'A'..'Z' || c in "&%@mw" -> 0.7f
+            c in " .,:;'!|iljI・" -> 0.27f
+            c in "ftr()[]-\"/" -> 0.36f
+            c in "mwMW%@" -> 0.86f
+            c in 'A'..'Z' || c == '&' -> 0.66f
             else -> 0.55f
         }
 
@@ -139,15 +155,33 @@ data class TextInk(
             return if (gaps.isEmpty()) 0f else gaps[gaps.size / 2]
         }
 
-        /** 至少有幾個全形字才用寬度估字級。 */
-        private const val MIN_WIDE_CHARS = 4
+        /** 至少幾個字級寬才用寬度估；到幾個字級寬就算準。 */
+        private const val MIN_ADVANCE = 2f
+        private const val SURE_ADVANCE = 6f
 
-        /** 字比這少的常是標題、招牌，字距可能特別開：不能估得比框還高。 */
-        private const val SURE_WIDE_CHARS = 8
-
-        /** 字級最少、最多是框高的幾倍。 */
-        private const val MIN_EM = 0.75f
+        /** 字級最少、最多是框高的幾倍。字歪著的時候框會高很多，所以下限放得很低。 */
+        private const val MIN_EM = 0.4f
         private const val MAX_EM = 1.15f
+        private const val MAX_EM_SHORT = 1.08f
+
+        /**
+         * 字的框旁邊有多寬是空的：從靠著框的那一邊往外，一欄一欄看，整欄都是底色 [bg] 才算。
+         * [px] 是框旁邊那一塊的像素（寬 [width]）；[fromLeft]：靠著框的是左邊。透明的（不知道）不算空的。
+         */
+        fun freeColumns(px: IntArray, width: Int, bg: Int, fromLeft: Boolean): Int {
+            if (width <= 0) return 0
+            val height = px.size / width
+            for (i in 0 until width) {
+                val x = if (fromLeft) i else width - 1 - i
+                for (y in 0 until height) {
+                    val c = px[y * width + x]
+                    if (!known(c) || delta(c, bg) > FREE_DELTA) return i
+                }
+            }
+            return width
+        }
+
+        private const val FREE_DELTA = 12
 
         /** 在 [bg] 上看得清楚的黑字或白字。 */
         fun readableOn(bg: Int): Int =

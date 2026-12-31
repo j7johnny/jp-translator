@@ -292,6 +292,26 @@ class PaddleOcrTest {
         assertFalse(TextLayout.sameParagraph(h("本日の営業は終了しました", 120, 300, 560, 340), h("またのご来店をお待ちしております", 120, 370, 760, 410)))
     }
 
+    /** 分段看寬度量的字級，不看框的高度（框的數字照實際辨識結果）。 */
+    @Test
+    fun paragraphsAreGroupedByMeasuredSize() {
+        // 行距 2.3 倍框高，其實是字級的 1.8 倍：同一段
+        val body = listOf(
+            h("鉄道各社は計画運休を検討しており、利用者に最新", 42, 700, 995, 733),
+            h("の情報を確認するよう求めている。空の便にも影響", 42, 773, 1001, 811),
+        )
+        assertEquals(1, TextLayout.arrangeLoose(body).size)
+        // 18 級的標題和 14 級的說明：不是同一段
+        val item = listOf(h("文字サイズと表示サイズ", 52, 480, 571, 522), h("テキストを読みやすくします", 52, 540, 530, 583))
+        assertEquals(2, TextLayout.arrangeLoose(item).size)
+        // 內文 15 級、下面的按鈕 13 級
+        val post = listOf(h("うちの猫、また箱に入ってる", 189, 560, 694, 603), h("返信をさらに表示する", 189, 643, 528, 680))
+        assertEquals(2, TextLayout.arrangeLoose(post).size)
+        // 最後一行只剩一兩個字
+        val tail = listOf(h("営業時間は午前十時から午後八時までとなっておりま", 51, 726, 990, 759), h("す。", 45, 782, 104, 832))
+        assertEquals(1, TextLayout.arrangeLoose(tail).size)
+    }
+
     @Test
     fun quoteFollowedByAParticleContinuesTheSentence() {
         // 置中的三行標題：第二行在引號結束，第三行從助詞開始，是同一句

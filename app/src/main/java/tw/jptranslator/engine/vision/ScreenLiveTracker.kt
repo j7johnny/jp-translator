@@ -31,6 +31,8 @@ class ScreenLiveTracker(
         val moving: Boolean = false,
         val placedAt: Long = 0,
         val ink: TextInk? = null,
+        /** 原文的範圍（要用霧蓋住的）；譯文比較長時 [box] 會比它寬，見 [OverlayGeometry.textArea]。 */
+        val source: Box = box,
     ) {
         var ref: IntArray? = null
 
@@ -181,7 +183,11 @@ class ScreenLiveTracker(
                 // 譯文和原文一樣（例如手機介面本來就是中文）：不用蓋一塊一樣的字上去
                 t.trim() == c.text.trim() -> {}
                 else -> {
-                    _shown += Shown(c.box, c.text, t, moving = c in seenTwice, placedAt = now, ink = c.ink)
+                    val area = OverlayGeometry.textArea(c.box, t, c.ink)
+                    // 借來的地方剛好有別塊譯文：不借了，畫的時候也不能借
+                    val free = area == c.box || _shown.none { it.box.intersects(area) }
+                    val ink = if (free) c.ink else c.ink?.copy(freeLeft = 0, freeRight = 0)
+                    _shown += Shown(if (free) area else c.box, c.text, t, moving = c in seenTwice, placedAt = now, ink = ink, source = c.box)
                     changed = true
                 }
             }

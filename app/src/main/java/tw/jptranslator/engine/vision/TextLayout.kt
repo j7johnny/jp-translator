@@ -163,8 +163,8 @@ object TextLayout {
      */
     internal fun sameParagraph(a: LooseLine, b: LooseLine): Boolean {
         if (a.vertical || b.vertical) return false
-        val small = min(a.size, b.size).toFloat()
-        if (small <= 0 || max(a.size, b.size) * 10 > small * 14) return false
+        val small = sharedSize(a, b)
+        if (small <= 0f) return false
         // 沿著 a 的走向量：u 是走向，n 是垂直走向往下的方向
         val ux = a.dirX
         val uy = a.dirY
@@ -192,6 +192,31 @@ object TextLayout {
         val overlap = min(upLen / 2, shift + downLen / 2) - max(upLeft, downLeft)
         return overlap * 2 >= min(upLen, downLen) && downLen <= upLen * 1.5f
     }
+
+    /**
+     * 兩行如果是一樣大的字，大約多大（像素）；大小不一樣回傳 0。盡量用寬度量的字級（見 [TextInk.emSize]）：
+     * 框的高度會差兩三成，內文會被切開，15 和 13 這種標題和說明又會黏在一起。
+     */
+    private fun sharedSize(a: LooseLine, b: LooseLine): Float {
+        val ea = emOf(a)
+        val eb = emOf(b)
+        // 一段的最後剩一兩個字（「す。」）：量不準，框可能很小也可能高一截，不要差太多就算
+        val short = if (a.text.length <= b.text.length) a else b
+        val long = if (short === a) eb else ea
+        if (short.text.length <= 2 && long > 0f && short.size <= long * 1.4f && short.size >= long * 0.5f) return long
+        if (ea > 0f && eb > 0f) {
+            val sureA = TextInk.emSure(a.text)
+            val sureB = TextInk.emSure(b.text)
+            if (max(ea, eb) <= min(ea, eb) * if (sureA && sureB) 1.12f else 1.25f) return min(ea, eb)
+            // 字少、夾著英文的那行寬度量不準：框差不多高的話也算，照量得準的那行
+            val alike = max(a.size, b.size) * 100 <= min(a.size, b.size) * 115
+            return if (alike && sureA != sureB) (if (sureA) ea else eb) else 0f
+        }
+        val small = min(a.size, b.size)
+        return if (max(a.size, b.size) * 10 > small * 14) 0f else small.toFloat()
+    }
+
+    private fun emOf(l: LooseLine): Float = TextInk.emSize(l.text, listOf(Box(0, 0, l.length.toInt(), l.size)), l.size)
 
     /**
      * [upper] 和下一行 [lower] 看起來是一句話折成兩行（不是清單裡的兩項）。

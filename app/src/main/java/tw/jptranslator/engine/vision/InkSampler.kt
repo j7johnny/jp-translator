@@ -24,7 +24,7 @@ object InkSampler {
         val lines = block.lineBoxes.map { Box(it.left, it.top, it.right, it.bottom) }
         val ink = TextInk.sample(px, region.width, inner)
             ?.copy(size = TextInk.glyphSize(lines, box), vertical = VerticalText.isVertical(lines, box))
-            ?.let { if (it.vertical) it else it.copy(em = TextInk.emSize(block.text, lines, it.size), pitch = TextInk.linePitch(lines, it.size)) }
+            ?.let { if (it.vertical) it else measured(frame, it, block.text, lines, box, masked) }
             ?: return@runCatching null
         // 霧要連淡出的邊緣一起蓋到，看的範圍比取底色時大一點
         val wide = box.inflate(ScreenLiveTracker.edge(ink)).clip(frame.width, frame.height)
@@ -33,6 +33,28 @@ object InkSampler {
         val veil = Veil.make(around, wide, windowAlpha, fog, ink.background)
         ink.copy(fog = fog, veil = veil)
     }.getOrNull()
+
+    /** 橫排的字級、行距、旁邊有多少空白。 */
+    private fun measured(frame: Bitmap, ink: TextInk, text: String, lines: List<Box>, box: Box, masked: List<Box>): TextInk {
+        val em = TextInk.emSize(text, lines, ink.size)
+        val pitch = TextInk.linePitch(lines, ink.size)
+        // 只有一行的才需要：好幾行的放不下就多折一行
+        val reach = if (em > 0f && pitch == 0f) (em * FREE_REACH).toInt() else 0
+        fun free(side: Box, fromLeft: Boolean): Int {
+            val c = side.clip(frame.width, frame.height)
+            return if (c.isEmpty) 0 else (TextInk.freeColumns(pixels(frame, c, masked), c.width, ink.background, fromLeft) - (em * FREE_KEEP).toInt()).coerceAtLeast(0)
+        }
+        // 緊貼著框的幾個像素可能是字的邊緣，不看
+        return ink.copy(
+            em = em, pitch = pitch, advance = TextInk.advance(text),
+            freeLeft = free(Box(box.left - 2 - reach, box.top, box.left - 2, box.bottom), false),
+            freeRight = free(Box(box.right + 2, box.top, box.right + 2 + reach, box.bottom), true),
+        )
+    }
+
+    /** 旁邊最多看幾個字寬的空白；離別的東西至少留幾個字寬。 */
+    private const val FREE_REACH = 5f
+    private const val FREE_KEEP = 0.35f
 
     /** [region] 的像素；[masked] 的地方是透明的（不知道）。 */
     private fun pixels(frame: Bitmap, region: Box, masked: List<Box>): IntArray {
