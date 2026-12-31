@@ -24,6 +24,7 @@ object InkSampler {
         val lines = block.lineBoxes.map { Box(it.left, it.top, it.right, it.bottom) }
         val ink = TextInk.sample(px, region.width, inner)
             ?.copy(size = TextInk.glyphSize(lines, box), vertical = VerticalText.isVertical(lines, box))
+            ?.let { if (it.vertical) it else it.copy(em = TextInk.emSize(block.text, lines, it.size), pitch = TextInk.linePitch(lines, it.size)) }
             ?: return@runCatching null
         // 霧要連淡出的邊緣一起蓋到，看的範圍比取底色時大一點
         val wide = box.inflate(ScreenLiveTracker.edge(ink)).clip(frame.width, frame.height)

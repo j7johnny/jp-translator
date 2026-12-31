@@ -183,8 +183,15 @@ class AppGraph(val app: Application) {
     @Volatile
     var npuBusyWaitTest: Boolean? = null
 
+    /** 手機偏熱（[ThermalWatch.npuWarm]）。測速、實驗進行中先不跟著變：測到一半換模式，前後就不能比了。 */
+    private val npuWarm = MutableStateFlow(false)
+
+    /** 正在測速、做實驗或檢測 NPU。 */
+    private val measuring: Boolean
+        get() = benchmark.state.value.running || experiments.state.value.running != null || npuCheck.running
+
     /** 現在該用的 NPU 供電模式：處理影片時和平常不一樣。 */
-    private val npuPowerWanted: NpuPower get() = settings.current.npuPower(VideoSubtitleBus.running.value, thermal.npuWarm.value)
+    private val npuPowerWanted: NpuPower get() = settings.current.npuPower(VideoSubtitleBus.running.value, npuWarm.value)
 
     /** 實驗進行中：NPU 用這種供電模式（null 是照設定）。下次載入翻譯模型時才會生效。 */
     @Volatile
@@ -327,6 +334,7 @@ class AppGraph(val app: Application) {
         } else {
             withTimeoutOrNull(SWITCH_WAIT_MS) { while (llm.usedWithin(GAP_MS)) delay(500) }
         }
+        while (measuring) delay(1_000)
     }
 
     /** 供電模式和現在該用的不一樣，就把 NPU 上的翻譯模型卸掉，下次載入時換過來。換不了的話照原本的用。 */
@@ -418,16 +426,17 @@ class AppGraph(val app: Application) {
         // NPU 供電：影片開始、結束，改了設定，或（即時翻譯、自動）手機變熱、降溫時換
         scope.launch {
             var before = false
-            combine(VideoSubtitleBus.running, settings.state, thermal.npuWarm) { video, s, warm -> video to s.npuPower(video, warm) }
+            combine(VideoSubtitleBus.running, settings.state, npuWarm) { video, s, warm -> video to s.npuPower(video, warm) }
                 .distinctUntilChanged().drop(1).collectLatest { (video, power) ->
                     val live = !video && !before
                     before = video
                     if (live && settings.current.npuPowerAuto) waitToSwitch(power)
+                    val recent = llm.usedWithin(RECENT_MS)
                     val closed = fitNpuPower()
                     if (closed.isEmpty()) return@collectLatest
                     AppLog.i("NPU", "供電換成「${power.label}」")
-                    // 正在用即時翻譯：馬上載回來，不要等到下一句才載
-                    if (live) llm.prefetch(closed.last())
+                    // 剛剛還在用即時翻譯：馬上載回來，不要等到下一句才載。很久沒用的就等要用時再載，手機已經熱了
+                    if (live && recent) llm.prefetch(closed.last())
                 }
         }
         // 溫度的界線改了馬上生效
@@ -576,6 +585,14 @@ class AppGraph(val app: Application) {
         version = BuildConfig.VERSION_NAME,
     )
 
+    // 要排在 benchmark、experiments、npuCheck 後面
+    init {
+        scope.launch {
+            combine(thermal.npuWarm, benchmark.state, experiments.state, npuCheck.progress) { warm, _, _, _ -> warm }
+                .collect { if (!measuring) npuWarm.value = it }
+        }
+    }
+
     /** 這個 App 最近 [lines] 行 logcat。 */
     private fun logcat(lines: Int): String =
         ProcessBuilder("logcat", "-d", "-v", "time", "-t", "$lines").redirectErrorStream(true).start()
@@ -680,3 +697,4 @@ class AppGraph(val app: Application) {
 private const val SWITCH_WAIT_MS = 30_000L
 private const val GAP_MS = 3_000L
 private const val UNUSED_MS = 60_000L
+private const val RECENT_MS = 5 * 60_000L

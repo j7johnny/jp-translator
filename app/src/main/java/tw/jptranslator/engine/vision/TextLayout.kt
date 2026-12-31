@@ -186,7 +186,7 @@ object TextLayout {
         val centered = kotlin.math.abs(shift) <= small
         // 上面那行排滿了（靠左對齊，而且不比下面短）：內文折行
         val full = leftAligned && upLen >= downLen * FULL_LINE
-        if (far && !full) return false
+        if (far && !full && !continuesQuote(up.text.trim(), down.text.trim())) return false
         if (!looksWrapped(up.text, down.text, full)) return false
         if (leftAligned || centered) return true
         val overlap = min(upLen / 2, shift + downLen / 2) - max(upLeft, downLeft)
@@ -204,12 +204,16 @@ object TextLayout {
         // 短短幾個字的一行是清單裡的一項（菜名、價錢、按鈕）
         if (up.length < MIN_WRAPPED_CHARS) return false
         // 上面已經是完整的一句。例外：引號後面接助詞，句子還沒完（「…マラソン」／の中止について）
-        if (up.last() in SENTENCE_END && !(up.last() in QUOTE_END && low.first() in PARTICLES)) return false
+        if (up.last() in SENTENCE_END && !continuesQuote(up, low)) return false
         // 下面從編號、記號開始：新的一項。例外：上面那行排滿了、自己又不是從編號記號開始的，是剛好折在那裡
         if (startsItem(low) && !(full && up.length >= FULL_LINE_CHARS && !startsItem(up))) return false
         // 上面比下面短很多：不是折行（折行時上面那行會排滿）
         return up.length * 10 >= low.length * 8
     }
+
+    /** 上面在引號結束、下面從助詞開始：一定是同一句（「…マラソン」／の中止について），行距大一點也算。 */
+    private fun continuesQuote(up: String, low: String): Boolean =
+        up.isNotEmpty() && low.isNotEmpty() && up.last() in QUOTE_END && low.first() in PARTICLES
 
     private fun startsItem(line: String): Boolean = line.first() in LIST_MARK || line.first().isDigit()
 

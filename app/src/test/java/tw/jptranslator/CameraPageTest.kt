@@ -68,6 +68,48 @@ class CameraPageTest {
         assertEquals(OverlayGeometry.Fit(), OverlayGeometry.fit(100, 100, 0f, 0f))
     }
 
+    /** 字級用寬度量：框高差很多（全是假名、有括號），同樣大的字量出來還是一樣（實際網頁的數字，原文 37.8）。 */
+    @Test
+    fun emComesFromTheWidthOfTheLine() {
+        fun line(w: Int, h: Int) = Box(0, 0, w, h)
+        val a = TextInk.emSize("クマの生息域を走る以上リスクをゼロにするこ", listOf(line(791, 38)), 38)
+        val b = TextInk.emSize("マラソンアンケートについて", listOf(line(495, 33)), 33)
+        assertEquals(37.7f, a, 0.5f)
+        assertEquals(37.95f, b, 0.5f)
+        // 字距拉開的大標題：不會估得比框還高
+        assertEquals(123f, TextInk.emSize("開催中止", listOf(line(532, 123)), 123), 0f)
+        // 幾乎都是英文數字的、太短的不估
+        assertEquals(0f, TextInk.emSize("CHITOSE JAL MARATHON 2026", listOf(line(500, 38)), 38), 0f)
+        assertEquals(0f, TextInk.emSize("検索", listOf(line(76, 38)), 38), 0f)
+        assertEquals(0f, TextInk.emSize("マラソンについて", emptyList(), 38), 0f)
+        assertEquals(38f, OverlayGeometry.maxTextSize(33, 3f, 37.8f), 0f)
+    }
+
+    @Test
+    fun linePitchIsTheMedianDistance() {
+        val lines = listOf(Box(0, 0, 100, 38), Box(0, 62, 100, 100), Box(0, 125, 100, 163))
+        assertEquals(62.5f, TextInk.linePitch(lines, 38), 0.6f)
+        assertEquals(0f, TextInk.linePitch(lines.take(1), 38), 0f)
+        assertEquals("同一行左右兩段", 0f, TextInk.linePitch(listOf(Box(0, 0, 100, 38), Box(200, 3, 300, 41)), 38), 0f)
+    }
+
+    /** 差不多大的字用同一個大小，標題不受影響；行數多的說了算。 */
+    @Test
+    fun similarSizesBecomeOne() {
+        assertEquals(listOf(38f, 38f, 38f, 38f, 51f), OverlayGeometry.evenSizes(listOf(37f, 38f, 42f, 38f, 51f), listOf(1, 10, 1, 1, 1)))
+        assertEquals(emptyList<Float>(), OverlayGeometry.evenSizes(emptyList(), emptyList()))
+    }
+
+    /** 行距照原文；放不下就加到剛好放得下，不會變成負的。 */
+    @Test
+    fun leadingFollowsTheOriginal() {
+        assertEquals(19f, OverlayGeometry.extraLeading(63f, 44f, 3, 98f), 0f)
+        assertEquals(10f, OverlayGeometry.extraLeading(63f, 44f, 3, 20f), 0f)
+        assertEquals(0f, OverlayGeometry.extraLeading(63f, 44f, 3, -4f), 0f)
+        assertEquals(0f, OverlayGeometry.extraLeading(0f, 44f, 3, 98f), 0f)
+        assertEquals(0f, OverlayGeometry.extraLeading(63f, 44f, 1, 98f), 0f)
+    }
+
     @Test
     fun translationIsNeverMuchBiggerThanTheOriginal() {
         // 知道原文多大：最大到原文那一行的九成（框比字大一點點，這樣看起來差不多大）

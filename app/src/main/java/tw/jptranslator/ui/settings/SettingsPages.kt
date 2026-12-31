@@ -439,6 +439,9 @@ fun PerformanceScreen() {
     }
 }
 
+/** 溫度：整數就不寫小數（自訂的界線一格是半度）。 */
+private fun short(c: Float): String = String.format(java.util.Locale.US, "%.1f", c).removeSuffix(".0")
+
 /** NPU 供電（專業模式）：影片和即時翻譯各選一個。 */
 @Composable
 internal fun NpuPowerGroup(video: NpuPower, live: NpuPower?, limits: HeatLimits, onVideo: (NpuPower) -> Unit, onLive: (NpuPower?) -> Unit) {
@@ -450,7 +453,7 @@ internal fun NpuPowerGroup(video: NpuPower, live: NpuPower?, limits: HeatLimits,
     ) {
         ChoiceItem("影片轉字幕", choices, video, onVideo, body = "建議「${NpuPower.VIDEO.label}」：連續翻很久，越省電越不容易熱到要休息")
         ChoiceItem("即時翻譯", listOf<Pair<NpuPower?, String>>(null to "自動") + choices, live, onLive,
-            body = "螢幕、相機、對話、即時字幕。建議「自動」：平常全速，電池到 ${"%.0f".format(limits.npuSaveAt)}°C 改用高效能，降到 ${"%.0f".format(limits.npuFullAt)}°C 再換回來")
+            body = "螢幕、相機、對話、即時字幕。建議「自動」：平常全速，電池到 ${short(limits.npuSaveAt)}°C 改用高效能，降到 ${short(limits.npuFullAt)}°C 再換回來")
     }
 }
 

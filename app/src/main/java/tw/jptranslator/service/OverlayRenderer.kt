@@ -60,7 +60,7 @@ class OverlayRenderer(private val dp: Float) {
     }
 
     /** 排版結果的快取：每翻好一塊就會重畫一次，已經排過的不用重排。 */
-    private data class FitKey(val text: String, val width: Int, val height: Int, val maxSize: Int)
+    private data class FitKey(val text: String, val width: Int, val height: Int, val maxSize: Int, val pitch: Int)
 
     private var fitted: Map<FitKey, StaticLayout> = emptyMap()
 
@@ -87,19 +87,41 @@ class OverlayRenderer(private val dp: Float) {
     /** 把 [items] 排好：每一塊找出放得進框裡的最大字級；原文直排的排成直排。 */
     fun lay(items: List<OverlayItem>): Sheet {
         val next = HashMap<FitKey, StaticLayout>()
-        val laid = items.map { item ->
-            val w = (item.box.width() - pad * 2).coerceAtLeast(8)
-            val maxSize = OverlayGeometry.maxTextSize(item.ink?.size ?: 0, dp)
+        val sizes = evenSizes(items)
+        val laid = items.mapIndexed { i, item ->
+            val w = textWidth(item)
+            val maxSize = sizes[i]
             // 原文直排（漫畫的對話框）：譯文也直排，由右往左
-            if (item.ink?.vertical == true) return@map layVertical(item, maxSize)
-            val key = FitKey(item.text, w, item.box.height(), maxSize.toInt())
-            val layout = fitted[key] ?: fit(item.text, w, item.box.height(), maxSize)
+            if (item.ink?.vertical == true) return@mapIndexed layVertical(item, maxSize)
+            val height = item.box.height()
+            val glyph = item.ink?.size ?: 0
+            val pitch = item.ink?.pitch ?: 0f
+            val key = FitKey(item.text, w, height, maxSize.toInt(), pitch.toInt())
+            val layout = fitted[key] ?: space(fit(item.text, w, height, maxSize), item.text, w, height, pitch)
             next[key] = layout
-            Laid(item.box, layout, OverlayGeometry.textTop(item.box.height(), layout.height, item.ink?.size ?: 0), item.ink)
+            Laid(item.box, layout, OverlayGeometry.textTop(height, layout.height, glyph), item.ink)
         }
         fitted = next
         shaders = items.mapNotNull { base(it.ink, it.box) }.associateWith { shaders[it] ?: if (it is Veil) shaderOf(it) else shaderOf(it as Fog) }
         return Sheet(laid, shaders)
+    }
+
+    /**
+     * 譯文可以排多寬。知道原文字級的，框剛好就是原文那幾個字的寬度，左右不再留白，還多給一點點：
+     * 不然譯文和原文一樣多字（標題、按鈕很常見）就會被縮小。多出來的在霧淡出的邊緣裡。
+     */
+    private fun textWidth(item: OverlayItem): Int {
+        val em = item.ink?.em ?: 0f
+        return (if (em > 0f) item.box.width() + (em * WIDER).toInt() else item.box.width() - pad * 2).coerceAtLeast(8)
+    }
+
+    /** 每一塊譯文最大用多大的字；橫排的、原文差不多大的幾塊用同一個大小。 */
+    private fun evenSizes(items: List<OverlayItem>): List<Float> {
+        val out = items.map { OverlayGeometry.maxTextSize(it.ink?.size ?: 0, dp, it.ink?.em ?: 0f) }.toMutableList()
+        val known = items.indices.filter { i -> items[i].ink.let { it != null && it.size > 0 && !it.vertical } }
+        val even = OverlayGeometry.evenSizes(known.map { out[it] }, known.map { items[it].box.height() / items[it].ink!!.size })
+        known.forEachIndexed { k, i -> out[i] = even[k] }
+        return out
     }
 
     /** 這一塊用哪一種底：[Veil]（半透明的視窗）或 [Fog]；純色是 null。框已經移到別的位置的話，扣原文的那一份就對不上了，不用。 */
@@ -140,18 +162,19 @@ class OverlayRenderer(private val dp: Float) {
     /**
      * 找出放得進框裡、又不超過 [maxSize] 的最大字級。
      * 一行字的行高比字本身高（上下各有一點留白），那些留白超出框沒關係：
-     * 不然只有一行的框，譯文一定會比原文小一號。
+     * 不然只有一行的框，譯文一定會比原文小一號。字本身也可以超出一點點（[OVERFLOW]）：框的高度量得不準，
+     * 差一兩個像素就縮小的話，同樣大的幾行會有大有小；超出的地方還在霧的範圍裡。
      */
     private fun fit(text: String, width: Int, height: Int, maxSize: Float): StaticLayout {
         var lo = minSize
-        var hi = maxSize.coerceAtMost(height.toFloat()).coerceAtLeast(lo)
+        var hi = maxSize.coerceAtMost(height * (1 + OVERFLOW)).coerceAtLeast(lo)
         // 先試最大的：放得下就不用找了（短的譯文、一整段的框都是這樣）
-        build(text, width, hi).let { if (it.height - leading(it) <= height) return it }
+        build(text, width, hi).let { if (fits(it, height)) return it }
         var best = build(text, width, lo)
         repeat(6) {
             val mid = (lo + hi) / 2
             val l = build(text, width, mid)
-            if (l.height - leading(l) <= height) {
+            if (fits(l, height)) {
                 best = l
                 lo = mid
             } else {
@@ -161,16 +184,26 @@ class OverlayRenderer(private val dp: Float) {
         return best
     }
 
+    private fun fits(l: StaticLayout, height: Int): Boolean = l.height - leading(l) <= height + l.paint.textSize * OVERFLOW
+
+    /** 放得下的話，行距照原文的（[pitch]）：不然一整段會擠在框的上半部，下面空一大片。 */
+    private fun space(l: StaticLayout, text: String, width: Int, height: Int, pitch: Float): StaticLayout {
+        if (l.lineCount < 2) return l
+        val extra = OverlayGeometry.extraLeading(pitch, l.height.toFloat() / l.lineCount, l.lineCount, height - (l.height - leading(l)))
+        return if (extra < 1f) l else build(text, width, l.paint.textSize, extra)
+    }
+
     /** 排好的字上下的留白一共多高：第一行的行高減掉字的大小。 */
     private fun leading(l: StaticLayout): Float =
         if (l.lineCount == 0) 0f else (l.getLineBottom(0) - l.getLineTop(0) - l.paint.textSize).coerceAtLeast(0f)
 
-    private fun build(text: String, width: Int, size: Float): StaticLayout {
+    private fun build(text: String, width: Int, size: Float, extra: Float = 0f): StaticLayout {
         // StaticLayout 畫的時候會用建立時的 TextPaint，所以每個字級各用一份
         val paint = TextPaint(textPaint).apply { textSize = size }
         return StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setIncludePad(false)
+            .setLineSpacing(extra, 1f)
             .build()
     }
 
@@ -195,7 +228,7 @@ class OverlayRenderer(private val dp: Float) {
             layout.paint.color = l.ink?.text ?: OverlayPalette.ON_SURFACE
             canvas.save()
             canvas.clipRect(boxRect)
-            canvas.translate(l.box.left + pad.toFloat(), l.box.top + l.dy)
+            canvas.translate(l.box.left + if ((l.ink?.em ?: 0f) > 0f) 0f else pad.toFloat(), l.box.top + l.dy)
             layout.draw(canvas)
             canvas.restore()
         }
@@ -259,6 +292,12 @@ class OverlayRenderer(private val dp: Float) {
 
     companion object {
         private const val COVER_PX = OverlayGeometry.COVER.toFloat()
+
+        /** 一行可以比框寬多少（字級的幾倍）。 */
+        private const val WIDER = 0.12f
+
+        /** 最後一行可以超出框多少（字級的幾倍）。 */
+        private const val OVERFLOW = 0.12f
 
         /**
          * 把 [photo] 和疊好的譯文畫成一張新的圖（相機「存成圖片」）：和畫面上是同一套畫法、同一個 [dp]，

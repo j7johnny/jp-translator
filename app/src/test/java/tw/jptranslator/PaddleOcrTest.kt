@@ -304,6 +304,9 @@ class PaddleOcrTest {
         assertEquals(listOf(1, 2), groups.map { it.lines.size })
         assertEquals(listOf("「第47回千歳JAL国際マラソン」", "の中止について"), groups[1].lines.map { it.text })
         assertTrue(TextLayout.looksWrapped("「第47回千歳JAL国際マラソン」", "の中止について"))
+        // 手機上實際量到的：框比字矮一點，行距剛好超過 1.6 倍，還是同一句
+        val real = TextLayout.arrangeLoose(listOf(h("「第47回千歳JAL国際マラソン」", 152, 792, 928, 845), h("の中止について", 340, 875, 726, 931)))
+        assertEquals(1, real.size)
         assertFalse("引號後面不是助詞：另一句", TextLayout.looksWrapped("「第47回千歳JAL国際マラソン」", "大会結果はこちら"))
     }
 
