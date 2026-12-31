@@ -1,0 +1,90 @@
+翻譯飯糰 2.0.0-preview8-beta8-qairt2 實驗：溫度比較（哪種跑法最省熱）
+12-31 23:49，開始時 電池 36.6°C、發熱指數 0.58（1 開始降速）
+散熱條件：裝著手機殼・沒有風扇
+═ 編譯版 galtransl_v4_4b_2601_q4ksim ═
+一組 8 句、帶前文；CPU 用 6 條執行緒，「少用幾顆核心」用 3 條
+── NPU 省電 ──
+　要求的供電模式：power_saver（有沒有生效請比較速度和耗電）
+　基準溫度自動定為 37°C（載好模型時 36.6°C），這一輪都從這裡開始量
+NPU 省電：3.2 分鐘翻 64 句，一句 2.97 秒（前半 2.95、後半 2.98）
+　37.4 → 37.8°C（+0.4），升得太少，算不出每度幾句
+　平均 4.2 W（沒在翻時 1.5 W），一句 12.6 焦耳
+　準備：降溫 10 秒（36.6 → 36.6°C）、載入 28 秒（36.6 → 36.6°C）、回到基準 165 秒（36.6 → 37.4°C）
+│ 秒　電池°C　耗電W　發熱指數　翻了幾句
+│ 0　37.4　4.4　0.63　0
+│ 15　37.4　4.4　0.63　0
+│ 30　37.4　4.6　0.63　8
+│ 45　37.4　4.1　0.63　8
+│ 60　37.4　4.1　0.63　16
+│ 75　37.4　4.4　0.64　24
+│ 90　37.4　4.2　0.64　24
+│ 105　37.7　4.3　0.64　32
+│ 120　37.8　4.3　0.64　40
+│ 135　37.8　4.1　0.64　40
+│ 150　37.8　4.2　0.64　48
+│ 165　37.8　4.0　0.64　56
+│ 180　37.8　3.3　0.64　56
+│ 195　37.8　1.2　0.64　64
+│ 210　37.8　1.1　0.63　64
+│ 225　37.8　1.1　0.62　64
+── NPU 平衡 ──
+　要求的供電模式：balanced（有沒有生效請比較速度和耗電）
+NPU 平衡：3.2 分鐘翻 104 句，一句 1.86 秒（前半 1.86、後半 1.87）
+　37.8 → 39.7°C（+1.9），每升 1°C 翻 55 句
+　平均 6.2 W（沒在翻時 1.1 W），一句 11.6 焦耳
+　準備：降溫 108 秒（37.8 → 36.4°C）、載入 18 秒（36.4 → 36.4°C）、回到基準 88 秒（36.4 → 37.8°C）
+│ 秒　電池°C　耗電W　發熱指數　翻了幾句
+│ 0　37.8　6.4　0.67　0
+│ 15　37.8　6.4　0.68　8
+│ 30　37.8　6.3　0.68　16
+│ 45　37.8　6.3　0.69　24
+│ 60　37.8　6.3　0.69　32
+│ 75　38.9　6.3　0.69　40
+│ 90　38.9　6.1　0.70　48
+│ 105　38.9　6.0　0.70　56
+│ 120　38.9　6.0　0.70　64
+│ 135　38.9　6.1　0.71　72
+│ 150　38.9　6.1　0.71　80
+│ 165　38.9　6.1　0.71　88
+│ 180　39.7　6.1　0.72　96
+│ 195　39.7　1.5　0.72　104
+│ 210　39.7　1.2　0.71　104
+│ 225　39.7　1.4　0.70　104
+── NPU 高效能 ──
+失敗：接著電源時量不準（充電本身會發熱）。請拔掉充電線再測
+── NPU 相關紀錄 ──
+12-31 23:52:52.484 E/GenieXSdk(10759): prefill_speed=130.578615 tok/s, decoding_speed=3.971907 tok/s
+12-31 23:53:16.414 E/GenieXSdk(10759): prefill_speed=130.176111 tok/s, decoding_speed=3.976875 tok/s
+12-31 23:53:39.351 E/GenieXSdk(10759): prefill_speed=130.245435 tok/s, decoding_speed=3.974700 tok/s
+12-31 23:54:03.582 E/GenieXSdk(10759): prefill_speed=129.620380 tok/s, decoding_speed=3.969453 tok/s
+12-31 23:54:27.532 E/GenieXSdk(10759): prefill_speed=130.823604 tok/s, decoding_speed=3.971452 tok/s
+12-31 23:54:50.906 E/GenieXSdk(10759): prefill_speed=130.290321 tok/s, decoding_speed=3.990622 tok/s
+12-31 23:55:15.120 E/GenieXSdk(10759): prefill_speed=129.950078 tok/s, decoding_speed=3.972185 tok/s
+12-31 23:55:38.436 E/GenieXSdk(10759): prefill_speed=134.483249 tok/s, decoding_speed=3.984376 tok/s
+12-31 23:56:02.391 E/GenieXSdk(10759): prefill_speed=130.412799 tok/s, decoding_speed=3.975544 tok/s
+12-31 23:56:26.345 E/GenieXSdk(10759): prefill_speed=129.637769 tok/s, decoding_speed=3.972102 tok/s
+12-31 23:59:17.830 E/GenieXSdk(10759): prefill_speed=201.855411 tok/s, decoding_speed=6.381110 tok/s
+12-31 23:59:32.212 E/GenieXSdk(10759): prefill_speed=208.039410 tok/s, decoding_speed=6.363836 tok/s
+12-31 23:59:47.321 E/GenieXSdk(10759): prefill_speed=208.610116 tok/s, decoding_speed=6.384284 tok/s
+01-01 00:00:02.255 E/GenieXSdk(10759): prefill_speed=211.780488 tok/s, decoding_speed=6.383771 tok/s
+01-01 00:00:16.972 E/GenieXSdk(10759): prefill_speed=206.497991 tok/s, decoding_speed=6.359292 tok/s
+01-01 00:00:32.081 E/GenieXSdk(10759): prefill_speed=210.756948 tok/s, decoding_speed=6.378428 tok/s
+01-01 00:00:46.804 E/GenieXSdk(10759): prefill_speed=204.281546 tok/s, decoding_speed=6.357221 tok/s
+01-01 00:01:01.223 E/GenieXSdk(10759): prefill_speed=198.969028 tok/s, decoding_speed=6.365153 tok/s
+01-01 00:01:16.419 E/GenieXSdk(10759): prefill_speed=198.263536 tok/s, decoding_speed=6.366573 tok/s
+01-01 00:01:31.442 E/GenieXSdk(10759): prefill_speed=198.750382 tok/s, decoding_speed=6.367862 tok/s
+01-01 00:01:46.161 E/GenieXSdk(10759): prefill_speed=199.371537 tok/s, decoding_speed=6.366324 tok/s
+01-01 00:02:01.344 E/GenieXSdk(10759): prefill_speed=197.952241 tok/s, decoding_speed=6.374301 tok/s
+01-01 00:02:16.065 E/GenieXSdk(10759): prefill_speed=199.247619 tok/s, decoding_speed=6.369207 tok/s
+01-01 00:02:31.090 E/GenieXSdk(10759): prefill_speed=198.343258 tok/s, decoding_speed=6.374215 tok/s
+01-01 00:02:46.113 E/GenieXSdk(10759): prefill_speed=198.626890 tok/s, decoding_speed=6.378106 tok/s
+01-01 00:03:00.530 E/GenieXSdk(10759): prefill_speed=198.993352 tok/s, decoding_speed=6.370151 tok/s
+01-01 00:03:15.730 E/GenieXSdk(10759): prefill_speed=199.205490 tok/s, decoding_speed=6.370434 tok/s
+01-01 00:03:30.796 E/GenieXSdk(10759): prefill_speed=198.926611 tok/s, decoding_speed=6.360039 tok/s
+01-01 00:03:45.519 E/GenieXSdk(10759): prefill_speed=199.050401 tok/s, decoding_speed=6.367255 tok/s
+01-01 00:04:00.765 E/GenieXSdk(10759): prefill_speed=197.562230 tok/s, decoding_speed=6.355772 tok/s
+── 比較 ──
+和「NPU 省電」比：
+NPU 平衡：一開始的速度 +59%，同樣的電量（熱量）能翻的句數 +9%
+結束時 電池 37.0°C、發熱指數 0.60（1 開始降速）
+（完成）

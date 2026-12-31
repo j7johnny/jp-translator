@@ -1,0 +1,138 @@
+（系統紀錄只留 GenieX 的錯誤；FastRPC 收尾訊息和 Java 堆疊已刪）
+翻譯飯糰 2.0.0-preview8-beta8-qairt1 實驗：編譯版模型測試（和 GGUF 比譯文）
+12-31 22:42，開始時 電池 34.3°C、發熱指數 0.52（1 開始降速）
+對照的 GGUF：Galtransl-v4-4B-2601-Q5_K_S.gguf
+壓縮程度和編譯版不同的話（例如 5-bit 和 4-bit），譯文不一樣有一部分是壓縮造成的，不全是編譯的影響
+── GGUF・CPU：GalTransl v4 4B（漫畫、遊戲・只會日翻中） ──
+GGUF・CPU：載入 4.2 秒，40 句共 60.3 秒（一句 1.51 秒），讀入 1044、產生 462 個 token
+── GGUF・NPU：GalTransl v4 4B（漫畫、遊戲・只會日翻中） ──
+GGUF・NPU：載入 3.4 秒，40 句共 37.4 秒（一句 0.94 秒），讀入 5946、產生 466 個 token
+── 編譯版：編譯版 galtransl_v4_4b_2601_q4ksim ──
+失敗：編譯版 galtransl_v4_4b_2601_q4ksim 不能放上 NPU：無法載入 qairt-galtransl_v4_4b_2601_q4ksim：Llm create failed: Model loading failed
+── NPU 相關紀錄 ──
+12-31 22:44:40.531 E/GenieXSdk(11728): [plugins/qairt/src/llm.cpp:113:create] Failed to create QAIRT LLM pipeline from bundle: /storage/emulated/0/Android/data/tw.jptranslator.beta/files/models/qairt-galtransl_v4_4b_2601_q4ksim
+12-31 22:44:40.531 E/GenieXSdk(11728): [JNI] create() failed, error code: -100201
+12-31 22:44:40.534 W/GenieX  (11728): 在 npu 上載入 qairt-galtransl_v4_4b_2601_q4ksim 失敗
+12-31 22:44:40.534 W/GenieX  (11728): java.lang.RuntimeException: Llm create failed: Model loading failed
+── 譯文 ──
+和「GGUF・NPU」一模一樣：GGUF・CPU 33／40 句
+不一樣不代表翻錯，請看下面的內容判斷
+1. ちょっと待って、まだ心の準備ができてないんだけど。
+　都一樣：等一下，我還沒做好心理準備呢。
+2. 部長に無理やり飲まされて、昨日のことは何も覚えていません。
+　GGUF・CPU：被社長硬灌了一杯，昨天的事情我什麼都不記得了。
+　GGUF・NPU：被社長硬灌了一杯，昨天的事我什麼都不記得了。
+3. お前にだけは言われたくないな。
+　都一樣：唯獨你沒資格對我說這種話吧。
+4. 雨、やみそうにないね。もう少しここにいようか。
+　都一樣：雨，看來是不會停了呢。要不要再待一會兒呢？
+5. 母に買い物を頼まれたのに、すっかり忘れてた。
+　都一樣：明明是媽媽拜託我買東西，我卻完全忘了。
+6. 別に、あんたのために作ったわけじゃないんだからね。
+　GGUF・CPU：我可沒是為了你才做的哦。
+　GGUF・NPU：我又不是為了你才做的。
+7. 三日前から連絡が取れないんです。警察には届けました。
+　GGUF・CPU：從三天前就聯絡不上了。我已經報警了。
+　GGUF・NPU：從三天前就聯絡不上了。我已經向警方報案了。
+8. これ以上近づいたら、本当に撃つぞ。
+　都一樣：要是再靠近的話，我真的會開槍哦。
+9. 弟に先に結婚されてしまって、親戚の集まりが気まずいんだ。
+　都一樣：弟弟先一步結婚了，親戚聚會時氣氛可尷尬了。
+10. 申し訳ございませんが、当店は本日をもちまして閉店いたします。
+　GGUF・CPU：非常抱歉，本店將於今日正式歇業。
+　GGUF・NPU：非常抱歉，本店從今天起正式歇業。
+11. あの時、手を離さなければよかった。
+　都一樣：那時候，要是沒有鬆開手就好了。
+12. え、うそ、マジで？それ、いつの話？
+　都一樣：咦，不會吧，真的假的？那是什麼時候的事啊？
+13. 犯人はこの中にいる。誰も部屋を出ないでください。
+　都一樣：兇手就在我們之中。請大家不要離開房間。
+14. 俺がいなくても、ちゃんと飯食えよ。
+　都一樣：就算我不在，你也得好好吃飯啊。
+15. 彼女が笑ったところなんて、一度も見たことがない。
+　都一樣：我從未見過她笑的樣子。
+16. 先生、もう隠さないでください。僕はあとどれくらい生きられるんですか。
+　都一樣：先生，請不要再隱瞞了。我還能活多久呢？
+17. 終電逃しちゃったから、今夜泊めてくれない？
+　都一樣：錯過了末班車，今晚能讓我住一晚嗎？
+18. そんなつもりで言ったんじゃない。誤解しないでくれ。
+　都一樣：我可沒那個意思。別誤會了。
+19. この借りは必ず返す。覚えておけ。
+　都一樣：這筆賬我一定會還。給我記好了。
+20. 猫の手も借りたいくらい忙しいんだよ、こっちは。
+　都一樣：我這邊可是忙得連貓手都想借來用呢。
+21. お言葉ですが社長、その計画には反対です。
+　都一樣：恕我直言，社長，我反對這個計劃。
+22. 子供の頃、よく祖父に川へ連れて行ってもらいました。
+　都一樣：小時候，祖父經常帶我去河邊玩。
+23. だから言ったじゃない、あの人は信用できないって。
+　都一樣：所以我不是說了嗎，那個人根本不可信。
+24. 静かに。足音が聞こえる。二人、いや三人だ。
+　都一樣：安靜下來。腳步聲傳來了。是兩個人，不，是三個人。
+25. 気のせいかな、最近誰かに見られてる気がするんだよね。
+　都一樣：大概是錯覺吧，總覺得最近好像有人在盯著我看呢。
+26. 佐藤さんなら、さっき田中さんと一緒に出て行きましたよ。
+　GGUF・CPU：佐藤小姐的話，剛才和田中小姐一起出去了哦。
+　GGUF・NPU：如果是佐藤小姐的話，剛才已經和田中小姐一起出去了哦。
+27. もしもし、聞こえる？電波が悪いみたい。
+　都一樣：喂喂，聽得到嗎？好像訊號不太好呢。
+28. 謝って済む問題なら、警察はいらないんだよ。
+　都一樣：如果道歉就能解決，那根本不需要警察啊。
+29. ずっと前から好きでした。付き合ってください。
+　GGUF・CPU：從很久以前我就喜歡你了。請和我交往。
+　GGUF・NPU：從很久以前就喜歡你了。請和我交往。
+30. あれ？鍵が開いてる。ちゃんと閉めたはずなのに。
+　都一樣：咦？門沒鎖。我明明有好好鎖上的啊。
+31. 泣くなよ。俺まで泣きたくなるだろ。
+　都一樣：別哭啊。連我都想哭了。
+32. 午後三時までに五百万円用意しろ。さもないと娘の命はない。
+　GGUF・CPU：在下午三點前準備好五百萬日元。否則我女兒就沒命了。
+　GGUF・NPU：在下午三點前準備好五百萬日元。否則，我女兒就沒命了。
+33. 彼に行かせたのは私です。責任は私が取ります。
+　都一樣：是我讓他去的。責任由我來承擔。
+34. お腹ぺこぺこ。何か食べるものない？
+　都一樣：肚子餓扁了。有沒有什麼能吃的東西？
+35. この薬は一日二回、食後に飲んでください。
+　都一樣：這個藥一天要服用兩次，飯後服用。
+36. まさか君が裏切るとは思わなかったよ。
+　都一樣：真沒想到你會背叛我啊。
+37. いい加減にしろ！何度同じことを言わせるんだ。
+　都一樣：給我適可而止！到底要我重複多少遍啊。
+38. 故郷に帰っても、もう誰も待っていないんです。
+　都一樣：就算回到故鄉，也沒有人會等著我了。
+39. 明日の試合、負けるわけにはいかない。
+　都一樣：明天的比賽，絕不能輸。
+40. ありがとう。あなたに会えて、本当によかった。
+　都一樣：謝謝你。能遇見你，真是太好了。
+結束時 電池 38.5°C、發熱指數 0.72（1 開始降速）
+（完成）
+
+
+翻譯飯糰 2.0.0-preview8-beta8-qairt1 實驗：溫度比較（哪種跑法最省熱）
+12-31 22:46，開始時 電池 38.3°C、發熱指數 0.62（1 開始降速）
+散熱條件：裝著手機殼・沒有風扇
+═ 編譯版 galtransl_v4_4b_2601_q4ksim ═
+一組 8 句、帶前文；CPU 用 6 條執行緒，「少用幾顆核心」用 3 條
+── NPU 省電 ──
+失敗：編譯版 galtransl_v4_4b_2601_q4ksim 不能放上 NPU：無法載入 qairt-galtransl_v4_4b_2601_q4ksim：Llm create failed: Model loading failed
+── NPU 相關紀錄 ──
+12-31 22:46:16.699 E/GenieXSdk(15714): [plugins/qairt/src/llm.cpp:113:create] Failed to create QAIRT LLM pipeline from bundle: /storage/emulated/0/Android/data/tw.jptranslator.beta/files/models/qairt-galtransl_v4_4b_2601_q4ksim
+12-31 22:46:16.699 E/GenieXSdk(15714): [JNI] create() failed, error code: -100201
+12-31 22:46:16.700 W/GenieX  (15714): 在 npu 上載入 qairt-galtransl_v4_4b_2601_q4ksim 失敗
+12-31 22:46:16.700 W/GenieX  (15714): java.lang.RuntimeException: Llm create failed: Model loading failed
+── NPU 平衡 ──
+失敗：編譯版 galtransl_v4_4b_2601_q4ksim 不能放上 NPU：無法載入 qairt-galtransl_v4_4b_2601_q4ksim：Llm create failed: Model loading failed
+── NPU 相關紀錄 ──
+12-31 22:46:30.007 E/GenieXSdk(15714): [plugins/qairt/src/llm.cpp:113:create] Failed to create QAIRT LLM pipeline from bundle: /storage/emulated/0/Android/data/tw.jptranslator.beta/files/models/qairt-galtransl_v4_4b_2601_q4ksim
+12-31 22:46:30.007 E/GenieXSdk(15714): [JNI] create() failed, error code: -100201
+12-31 22:46:30.008 W/GenieX  (15714): 在 npu 上載入 qairt-galtransl_v4_4b_2601_q4ksim 失敗
+12-31 22:46:30.008 W/GenieX  (15714): java.lang.RuntimeException: Llm create failed: Model loading failed
+── NPU 高效能 ──
+失敗：編譯版 galtransl_v4_4b_2601_q4ksim 不能放上 NPU：無法載入 qairt-galtransl_v4_4b_2601_q4ksim：Llm create failed: Model loading failed
+── NPU 相關紀錄 ──
+12-31 22:46:43.319 E/GenieXSdk(15714): [plugins/qairt/src/llm.cpp:113:create] Failed to create QAIRT LLM pipeline from bundle: /storage/emulated/0/Android/data/tw.jptranslator.beta/files/models/qairt-galtransl_v4_4b_2601_q4ksim
+12-31 22:46:43.319 E/GenieXSdk(15714): [JNI] create() failed, error code: -100201
+12-31 22:46:43.320 W/GenieX  (15714): 在 npu 上載入 qairt-galtransl_v4_4b_2601_q4ksim 失敗
+12-31 22:46:43.320 W/GenieX  (15714): java.lang.RuntimeException: Llm create failed: Model loading failed
+結束時 電池 38.3°C
+（完成）
