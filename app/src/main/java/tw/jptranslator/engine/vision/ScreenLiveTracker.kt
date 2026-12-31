@@ -1,7 +1,13 @@
 package tw.jptranslator.engine.vision
 
-/** 畫面上辨識到的一塊文字；[ink] 是原本的底色和字色（譯文照這個顏色畫），不知道就是 null。 */
-data class ScreenText(val box: Box, val text: String, val ink: TextInk? = null)
+/**
+ * 畫面上辨識到的一塊文字；[ink] 是原本的底色和字色（譯文照這個顏色畫），不知道就是 null。
+ * [note]：漫畫的狀聲詞，不用翻，直接在 [box] 放這幾個小字；原文在旁邊的 [source]，不蓋掉（見 [SoundNotes]）。
+ */
+data class ScreenText(val box: Box, val text: String, val ink: TextInk? = null, val note: String? = null, val source: Box = box) {
+    /** 這塊字算不算數要看哪裡：小字連旁邊的原文一起看，不然換頁時小字的位置剛好一樣是白的，就會貼到新的一頁上。 */
+    val watch: Box get() = if (note != null) box.union(source) else box
+}
 
 /**
  * 螢幕「即時翻譯」的狀態：哪些譯文已經貼在螢幕上、哪些文字在等翻譯。
@@ -33,8 +39,13 @@ class ScreenLiveTracker(
         val ink: TextInk? = null,
         /** 原文的範圍（要用霧蓋住的）；譯文比較長時 [box] 會比它寬，見 [OverlayGeometry.textArea]。 */
         val source: Box = box,
+        /** 狀聲詞旁邊的小字：[source] 的原文還看得到。 */
+        val note: Boolean = false,
     ) {
         var ref: IntArray? = null
+
+        /** 看哪裡有沒有變，見 [ScreenText.watch]。 */
+        val watch: Box = if (note) box.union(source) else box
 
         /** 畫到的範圍，連淡出的邊緣。 */
         val drawn: Box get() = box.inflate(edge(ink))
@@ -74,7 +85,7 @@ class ScreenLiveTracker(
         val it = _shown.iterator()
         while (it.hasNext()) {
             val s = it.next()
-            val cur = crop(s.box)
+            val cur = crop(s.watch)
             val ref = s.ref
             if (ref == null) {
                 s.ref = cur
@@ -101,7 +112,7 @@ class ScreenLiveTracker(
         // 一直動的背景上的字幕例外：下次辨識在同一個地方又看到一樣的字，就馬上貼回去（譯文已經有了），不用再等第二次
         candidates = candidates.filter { c -> removed.none { it.box.intersects(c.box) } }
         lastBlocks = lastBlocks.filter { c -> removed.none { it.box.intersects(c.box) } } +
-            removed.filter { it.moving }.map { ScreenText(it.box, it.text, it.ink) }
+            removed.filter { it.moving }.map { if (it.note) ScreenText(it.box, it.text, it.ink, it.translation, it.source) else ScreenText(it.box, it.text, it.ink) }
     }
 
     /** 我們自己蓋住、辨識時要遮掉的區域（譯文＋呼叫端給的 [extra]，例如浮動按鈕）。 */
@@ -120,13 +131,15 @@ class ScreenLiveTracker(
     fun onOcr(blocks: List<ScreenText>, extra: List<Box> = emptyList(), settled: (Box) -> Boolean): Found {
         val covered = masks(extra)
         val fresh = blocks.filter { b -> !b.box.isEmpty && covered.none { it.intersects(b.box) } }
+            // 旁邊已經有小字的狀聲詞：原文沒有蓋住，每次都會再讀到
+            .filter { b -> _shown.none { it.note && it.source.intersects(b.source) } }
         val prev = lastBlocks
-        val quiet = fresh.filter { settled(it.box) }.toHashSet()
+        val quiet = fresh.filter { settled(it.watch) }.toHashSet()
         val twice = fresh.filter { b -> b !in quiet && prev.any { seenAgain(it, b) } }.toHashSet()
         candidates = fresh.filter { it in quiet || it in twice }
         seenTwice = twice
         lastBlocks = fresh
-        val changed = fresh.filter { b -> prev.none { it.box.intersects(b.box) && similar(it.text, b.text) } }
+        val changed = fresh.filter { b -> prev.none { it.source.intersects(b.source) && similar(it.text, b.text) } }
         val found = when {
             changed.isEmpty() -> Found.NOTHING_NEW
             changed.all { it.text in recentTexts } -> Found.SEEN_BEFORE
@@ -161,12 +174,12 @@ class ScreenLiveTracker(
     fun refresh(changed: (Box) -> Boolean, stable: (Box) -> Boolean, quiet: (Box) -> Boolean) {
         if (candidates.isNotEmpty()) {
             candidates = candidates.filter { c ->
-                !changed(c.box) || (c in seenTwice && !quiet(c.box))
+                !changed(c.watch) || (c in seenTwice && !quiet(c.watch))
             }
         }
         if (lastBlocks.isEmpty()) return
         val more = lastBlocks.filter { b ->
-            b !in candidates && stable(b.box) && _shown.none { it.box.intersects(b.box) }
+            b !in candidates && stable(b.watch) && _shown.none { it.box.intersects(b.box) }
         }
         if (more.isNotEmpty()) candidates = candidates + more
     }
@@ -176,18 +189,22 @@ class ScreenLiveTracker(
         var changed = false
         val waiting = ArrayList<ScreenText>()
         for (c in candidates) {
-            val t = translations[c.text]
+            val t = c.note ?: translations[c.text]
             when {
                 _shown.any { it.box.intersects(c.box) } -> {} // 已經被別塊譯文蓋住
                 t == null -> waiting += c
                 // 譯文和原文一樣（例如手機介面本來就是中文）：不用蓋一塊一樣的字上去
                 t.trim() == c.text.trim() -> {}
+                c.note != null -> {
+                    add(Shown(c.box, c.text, t, moving = c in seenTwice, placedAt = now, ink = c.ink, source = c.source, note = true))
+                    changed = true
+                }
                 else -> {
                     val area = OverlayGeometry.textArea(c.box, t, c.ink)
                     // 借來的地方剛好有別塊譯文：不借了，畫的時候也不能借
                     val free = area == c.box || _shown.none { it.box.intersects(area) }
                     val ink = if (free) c.ink else c.ink?.copy(freeLeft = 0, freeRight = 0)
-                    _shown += Shown(if (free) area else c.box, c.text, t, moving = c in seenTwice, placedAt = now, ink = ink, source = c.box)
+                    add(Shown(if (free) area else c.box, c.text, t, moving = c in seenTwice, placedAt = now, ink = ink, source = c.box))
                     changed = true
                 }
             }
@@ -196,13 +213,19 @@ class ScreenLiveTracker(
         return changed
     }
 
+    /** 貼上去的東西蓋到小字看著的地方：那裡的樣子要重新記，不然會被當成畫面變了。 */
+    private fun add(s: Shown) {
+        for (n in _shown) if (n.note && n.watch.intersects(s.drawn)) n.ref = null
+        _shown += s
+    }
+
     /**
      * 要排隊翻譯的文字：大的（通常是標題、對話）先翻。
      * [skip] 是剛剛翻譯失敗的文字：先讓給其他文字，不要一直佔著名額。
      */
     fun wanted(translations: Map<String, String>, skip: Set<String> = emptySet()): List<String> =
         candidates.asSequence()
-            .filter { it.text !in translations && it.text !in skip }
+            .filter { it.note == null && it.text !in translations && it.text !in skip }
             .sortedByDescending { it.box.area }
             .map { it.text }
             .distinct()
@@ -231,6 +254,6 @@ class ScreenLiveTracker(
 
         /** 上次也看到了：一樣的字（位置可以稍微移動），或差不多的位置差不多的字。 */
         private fun seenAgain(prev: ScreenText, cur: ScreenText): Boolean =
-            prev.text == cur.text || (prev.box.intersects(cur.box) && similar(prev.text, cur.text))
+            prev.text == cur.text || (prev.source.intersects(cur.source) && similar(prev.text, cur.text))
     }
 }

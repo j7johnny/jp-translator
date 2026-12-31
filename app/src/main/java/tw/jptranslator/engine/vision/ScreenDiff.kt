@@ -18,6 +18,9 @@ data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     /** 四邊各往外擴 [d] 像素。 */
     fun inflate(d: Int): Box = Box(left - d, top - d, right + d, bottom + d)
 
+    /** 剛好包住兩個的範圍。 */
+    fun union(o: Box): Box = Box(minOf(left, o.left), minOf(top, o.top), maxOf(right, o.right), maxOf(bottom, o.bottom))
+
     /** 限制在 [w]×[h] 的畫面裡。 */
     fun clip(w: Int, h: Int): Box = Box(max(0, left), max(0, top), min(w, right), min(h, bottom))
 

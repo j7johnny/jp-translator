@@ -64,6 +64,7 @@ import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.engine.ocr.OcrBlock
 import tw.jptranslator.engine.translate.BlockTranslator
 import tw.jptranslator.engine.translate.Purpose
+import tw.jptranslator.engine.translate.SoundWords
 import tw.jptranslator.engine.translate.TranslationInfo
 import tw.jptranslator.engine.translate.TranslationMemory
 import tw.jptranslator.engine.vision.Box
@@ -72,6 +73,7 @@ import tw.jptranslator.engine.vision.ScreenLiveTracker
 import tw.jptranslator.engine.vision.ScreenSettle
 import tw.jptranslator.engine.vision.ScreenTapSession
 import tw.jptranslator.engine.vision.ScreenText
+import tw.jptranslator.engine.vision.SoundNotes
 import tw.jptranslator.engine.vision.InkSampler
 import tw.jptranslator.engine.vision.TextInk
 import tw.jptranslator.ui.HomeActivity
@@ -197,10 +199,7 @@ class ScreenTranslateService : LifecycleService() {
     private var holdJob: Job? = null
     private var holdTimeout: Job? = null
     private var frozenBitmap: Bitmap? = null
-    private var holdBlocks: List<HoldBlock>? = null
-
-    /** 按住翻譯辨識到的一塊字，和它原本的顏色。 */
-    private data class HoldBlock(val block: OcrBlock, val ink: TextInk?)
+    private var holdBlocks: List<ScreenText>? = null
     private var bubbleDown = false
     private var lastFrozenTouchAt = 0L
 
@@ -218,9 +217,12 @@ class ScreenTranslateService : LifecycleService() {
     @Volatile
     private var lastError: String? = null
 
-    /** 現在的畫面是漫畫（有直排的字）。 */
+    /** 最近一次看到直排的字是什麼時候：漫畫翻到只有狀聲詞的一頁，還是漫畫。 */
     @Volatile
-    private var comic = false
+    private var verticalAt = Long.MIN_VALUE / 2
+
+    /** 現在的畫面是漫畫。 */
+    private val comic: Boolean get() = SystemClock.elapsedRealtime() - verticalAt < COMIC_MS
     private var lastErrorToastAt = 0L
 
     // ── 找問題用的資訊（專業模式才顯示；紀錄檔照樣記）──
@@ -791,7 +793,7 @@ class ScreenTranslateService : LifecycleService() {
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
             .map { ScreenText(drawBox(it.box, width, height), it.text, inkOf(frame, it, masked, live = true)) }
-        noteComic(texts)
+            .let { sounds(frame, it, blocks, masked, source, tracker.shown) }
         frame.recycle()
         progress.update { it.copy(ocr = false) }
         val t2 = SystemClock.elapsedRealtime()
@@ -805,7 +807,7 @@ class ScreenTranslateService : LifecycleService() {
      * 途中又出現新的字就加進這一輪（只要大概知道還要多久就好）。
      */
     private fun liveProgress(translations: Map<String, String>, failed: Set<String>): BubbleProgress {
-        val pending = tracker.candidates.asSequence().map { it.text }
+        val pending = tracker.candidates.asSequence().filter { it.note == null }.map { it.text }
             .filter { it !in translations && it !in failed }.distinct().count()
         if (pending == 0) roundTotal = 0 else if (pending > lastPending) roundTotal += pending - lastPending
         lastPending = pending
@@ -838,7 +840,7 @@ class ScreenTranslateService : LifecycleService() {
      * [owner] 回傳現在負責畫的工作：已經換人（被停掉、換了方式）的話就不畫。
      */
     private suspend fun pushOverlay(shown: List<ScreenLiveTracker.Shown>, owner: () -> Job?) {
-        val items = shown.map { OverlayItem(it.source.toRect(), it.translation, it.ink) }
+        val items = shown.map { if (it.note) OverlayItem(it.box.toRect(), it.translation, it.ink, note = true) else OverlayItem(it.source.toRect(), it.translation, it.ink) }
         val me = currentCoroutineContext()[Job]
         val added = withContext(Dispatchers.Main) {
             val win = liveWindow ?: return@withContext false
@@ -941,7 +943,7 @@ class ScreenTranslateService : LifecycleService() {
         }
         val texts = blocks.filter { wantsTranslation(it, source) }
             .map { ScreenText(drawBox(it.box, frame.width, frame.height), it.text, inkOf(frame, it, ignore, live = true)) }
-        noteComic(texts)
+            .let { sounds(frame, it, blocks, ignore, source, tracker.shown) }
         frame.recycle()
         // 點一下翻譯沒有「看畫面」這一步（不用等畫面停下來）
         noteOcr(lookMs = 0, ocrMs = SystemClock.elapsedRealtime() - t1, blocks = texts.size)
@@ -998,7 +1000,7 @@ class ScreenTranslateService : LifecycleService() {
                 if (!placedAny) toast("這個畫面上的字不用翻譯")
                 return
             }
-            val pending = tracker.candidates.asSequence().map { it.text }
+            val pending = tracker.candidates.asSequence().filter { it.note == null }.map { it.text }
                 .filter { it !in translations && it !in tr.failedTexts }.distinct().count()
             publish(
                 { tapJob },
@@ -1076,7 +1078,8 @@ class ScreenTranslateService : LifecycleService() {
                         val found = g.ocr.recognize(forOcr, source, UseCase.SCREEN, g.settings.current.mergeVertical, thorough = true)
                         // 原文的底色和字色，趁複本還在時取
                         found.filter { wantsTranslation(it, source) }
-                            .map { HoldBlock(it, inkOf(forOcr, it, masked)) }
+                            .map { ScreenText(drawBox(it.box, forOcr.width, forOcr.height), it.text, inkOf(forOcr, it, masked)) }
+                            .let { sounds(forOcr, it, found, masked, source, emptyList()) }
                             .also {
                                 forOcr.recycle()
                                 noteOcr(lookMs = 0, ocrMs = SystemClock.elapsedRealtime() - t1, blocks = it.size)
@@ -1091,12 +1094,11 @@ class ScreenTranslateService : LifecycleService() {
                 }
                 if (frozenBitmap !== frame) return@launch
                 // 由上而下、由左而右翻譯
-                val sorted = blocks.sortedWith(compareBy({ it.block.box.top / 40 }, { it.block.box.left }))
+                val sorted = blocks.sortedWith(compareBy({ it.box.top / 40 }, { it.box.left }))
                 holdBlocks = sorted
-                comic = sorted.any { it.ink?.vertical == true }
                 // 之前翻譯失敗的文字，這次按下去要再試
                 tr.retryFailed()
-                tr.want(sorted.map { it.block.text })
+                tr.want(sorted.filter { it.note == null }.map { it.text })
                 renderHold()
                 // 按著的時候，翻譯失敗的隔一段時間自動再試
                 while (true) {
@@ -1125,10 +1127,11 @@ class ScreenTranslateService : LifecycleService() {
         val frame = frozenBitmap ?: return
         val blocks = holdBlocks
         val translations = translator?.translations?.value.orEmpty()
-        val done = blocks.orEmpty().filter { (b, _) -> b.text in translations }
+        val done = blocks.orEmpty().filter { it.note != null || it.text in translations }
         // 譯文和原文一樣（沒有翻的狀聲詞、本來就是中文）：留著原本的字，不蓋一塊一樣的上去
-        val items = done.mapNotNull { (b, ink) ->
-            translations[b.text]?.takeIf { it.trim() != b.text.trim() }?.let { OverlayItem(drawBox(b.box, frame.width, frame.height).toRect(), it, ink) }
+        val items = done.mapNotNull { b ->
+            val t = b.note ?: translations.getValue(b.text)
+            if (t.trim() == b.text.trim()) null else OverlayItem(b.box.toRect(), t, b.ink, note = b.note != null)
         }
         val error = lastError
         val hint = when {
@@ -1233,9 +1236,16 @@ class ScreenTranslateService : LifecycleService() {
 
     // ── 影像處理的小工具 ─────────────────────────────────────────
 
-    /** 看到的字、或已經貼上去的譯文裡有直排的，就是漫畫。 */
-    private fun noteComic(texts: List<ScreenText>) {
-        comic = texts.any { it.ink?.vertical == true } || tracker.shown.any { it.ink?.vertical == true }
+    /**
+     * 漫畫（有直排的字）裡畫在圖上的狀聲詞：不蓋掉，旁邊放小字，見 [SoundNotes]。
+     * [shown]：已經貼在這張畫面上的譯文（按住翻譯在別的執行緒辨識，不能去讀 tracker）。
+     */
+    private fun sounds(frame: Bitmap, texts: List<ScreenText>, blocks: List<OcrBlock>, masked: List<Box>, source: Lang, shown: List<ScreenLiveTracker.Shown>): List<ScreenText> {
+        if (texts.any { it.ink?.vertical == true } || shown.any { it.ink?.vertical == true }) verticalAt = SystemClock.elapsedRealtime()
+        if (!comic || source != Lang.JA) return texts
+        val others = blocks.filter { !wantsTranslation(it, source) }.map { Box(it.box.left, it.box.top, it.box.right, it.box.bottom) }
+        val dialogue = shown.filter { !it.note && !SoundWords.isShortKana(it.text) }.map { it.ink?.size ?: 0 }
+        return SoundNotes.apply(frame, texts, masked + others, NOTE_DP * resources.displayMetrics.density, dialogue)
     }
 
     /** 這塊文字要不要翻：要有日文或中文字（英數、時間、電量之類的不翻）。 */
@@ -1417,6 +1427,12 @@ class ScreenTranslateService : LifecycleService() {
         private const val MAX_REF_PIXELS = 160_000
         private const val MIN_BOX_W = 24
         private const val MIN_BOX_H = 16
+
+        /** 看到直排的字之後，這段時間都當作在看漫畫。 */
+        private const val COMIC_MS = 30_000L
+
+        /** 狀聲詞旁邊的小字多大。 */
+        private const val NOTE_DP = 11f
 
         private val HAN = Regex("\\p{IsHan}")
         private val JA_OR_HAN = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}]")

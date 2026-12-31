@@ -60,6 +60,29 @@ object SoundWords {
 
     private fun core(text: String): String = text.replace(MARKS, "").replace(Regex("[―—－\\-ー]+"), "ー")
 
+    /** 只有假名的短句：可能是狀聲詞，也可能是「はい」「えっ？」。 */
+    fun isShortKana(text: String): Boolean = core(text).let { kanaOnly(it) && it.length <= SHORT }
+
+    /** 只有片假名的短句。平假名的大字常常是旁白（「そして」），不能當成狀聲詞。 */
+    fun isShortKatakana(text: String): Boolean = isShortKana(text) && core(text).none { it in '\u3041'..'\u3096' }
+
+    /** 對照表沒有、但寫法像狀聲詞：片假名，而且結尾是促音、拉長的小字（「ギャァ」），或同一段一直重複。 */
+    fun soundsLike(text: String): Boolean {
+        val s = core(text)
+        if (!isShortKatakana(text)) return false
+        val end = s.trimEnd('ー')
+        if (end.length < 2) return false
+        val before = end[end.length - 2]
+        val stretched = when (end.last()) {
+            'ッ' -> true
+            'ァ' -> before in "アカサタナハマヤラワガザダバパャァ"
+            'ゥ' -> before in "ウクスツヌフムユルグズヅブプュゥ"
+            'ォ' -> before in "オコソトノホモヨロゴゾドボポョォ"
+            else -> false
+        }
+        return stretched || (1..end.length / 2).any { n -> end.length % n == 0 && (n > 1 || end.length > 2) && end == end.take(n).repeat(end.length / n) }
+    }
+
     /** 平假名換成片假名。 */
     private fun katakana(s: String): String = s.map { if (it in '\u3041'..'\u3096') it + 0x60 else it }.joinToString("")
 
@@ -119,4 +142,5 @@ object SoundWords {
     }
 
     private const val MAX_LENGTH = 12
+    private const val SHORT = 8
 }

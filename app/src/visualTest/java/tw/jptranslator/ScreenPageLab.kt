@@ -19,7 +19,10 @@ import tw.jptranslator.engine.ocr.paddle.PaddleLayout
 import tw.jptranslator.engine.ocr.paddle.PaddleOcr
 import tw.jptranslator.engine.ocr.paddle.PaddleParams
 import tw.jptranslator.engine.ocr.paddle.Pixels
+import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.InkSampler
+import tw.jptranslator.engine.vision.ScreenText
+import tw.jptranslator.engine.vision.SoundNotes
 import tw.jptranslator.service.OverlayItem
 import tw.jptranslator.service.OverlayRenderer
 
@@ -41,9 +44,31 @@ class ScreenPageLab {
         OrtModel(File(dir, "det.onnx").path, 4).use { det ->
             OrtModel(File(dir, "rec.onnx").path, 4).use { rec ->
                 val ocr = PaddleOcr(det, rec, keys, PaddleParams.MANGA)
-                for (f in dir.listFiles().orEmpty().filter { it.extension == "png" }.sorted()) page(ocr, f)
+                for (f in dir.listFiles().orEmpty().filter { it.extension == "png" }.sorted()) if (f.name.startsWith("comic-")) comic(ocr, f) else page(ocr, f)
             }
         }
+    }
+
+    /** 檔名是 comic- 開頭的：看狀聲詞有沒有認對、小字放在哪裡（對話不翻，照抄原文）。 */
+    private fun comic(ocr: PaddleOcr, file: File) {
+        val bmp = BitmapFactory.decodeFile(file.path).copy(Bitmap.Config.ARGB_8888, true)
+        val px = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        println("== ${file.name}")
+        val texts = PaddleLayout.arrange(ocr.recognize(Pixels(bmp.width, bmp.height, px))).map { b ->
+            val lines = b.lines.map { Rect(it.box.left.toInt(), it.box.top.toInt(), it.box.right.toInt(), it.box.bottom.toInt()) }
+            val box = Rect(lines[0]).apply { lines.forEach { union(it) } }
+            val text = OcrEngine.joinLines(b.lines.map { it.text })
+            ScreenText(Box(box.left, box.top, box.right, box.bottom), text, InkSampler.sample(bmp, OcrBlock(text, box, lines, true)))
+        }
+        val out = SoundNotes.apply(bmp, texts, emptyList(), 11 * DP)
+        for (t in texts) {
+            val r = out.firstOrNull { it.source == t.box }
+            println("聲 ${if (r == null) "留原圖" else r.note?.let { "小字 $it ${r.box}" } ?: "照常翻"}　${t.text}　大小 ${t.ink?.size} ${t.box}")
+        }
+        val items = out.filter { it.note != null }.map { OverlayItem(Rect(it.box.left, it.box.top, it.box.right, it.box.bottom), it.note!!, it.ink, note = true) }
+        val dir = File("build/visual").apply { mkdirs() }
+        File(dir, "lab-${file.name}").outputStream().use { OverlayRenderer.flatten(bmp, items, DP, 0.8f).compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun page(ocr: PaddleOcr, file: File) {

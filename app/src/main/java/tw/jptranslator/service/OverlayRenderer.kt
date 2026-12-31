@@ -23,8 +23,9 @@ import tw.jptranslator.engine.vision.VerticalText
  * 畫在畫面上的一塊譯文。座標是影像的像素座標（螢幕翻譯是整個螢幕，相機是那一格畫面或那張照片）。
  * [ink] 是原文的樣子：譯文用模糊過的原背景（純色的就用同樣的底色）蓋住原文、用同樣顏色的字寫上去，原文直排的話譯文也直排；
  * 不知道就用淺色底、深色字橫排（[OverlayPalette] 淺色的面）。
+ * [note]：漫畫狀聲詞旁邊的小字，不起霧，字外面描一圈底色。
  */
-data class OverlayItem(val box: Rect, val text: String, val ink: TextInk? = null)
+data class OverlayItem(val box: Rect, val text: String, val ink: TextInk? = null, val note: Boolean = false)
 
 /**
  * 譯文疊圖的畫法（設計規格 §9）：**螢幕翻譯和相機共用這一份**，兩邊看起來一樣，要調整也只調這裡。
@@ -43,7 +44,7 @@ data class OverlayItem(val box: Rect, val text: String, val ink: TextInk? = null
 class OverlayRenderer(private val dp: Float) {
 
     /** 排好的一塊譯文：橫排用 [layout]（往下移 [dy] 置中），直排用 [vertical]。 */
-    internal class Laid(val box: Rect, /** 譯文排在哪裡，見 [OverlayGeometry.textArea]。 */ val area: Rect, val layout: StaticLayout?, val dy: Float, val ink: TextInk?, val vertical: Vertical? = null)
+    internal class Laid(val box: Rect, /** 譯文排在哪裡，見 [OverlayGeometry.textArea]。 */ val area: Rect, val layout: StaticLayout?, val dy: Float, val ink: TextInk?, val vertical: Vertical? = null, val note: Boolean = false)
 
     /** 直排：每一格的字和位置（第幾欄、第幾格），整組欄的右上角在 [right]、[top]。 */
     internal class Vertical(
@@ -92,6 +93,7 @@ class OverlayRenderer(private val dp: Float) {
         val next = HashMap<FitKey, StaticLayout>()
         val sizes = evenSizes(items)
         val laid = items.mapIndexed { i, item ->
+            if (item.note) return@mapIndexed layNote(item)
             val area = OverlayGeometry.textArea(item.box.toBox(), item.text, item.ink).let { Rect(it.left, it.top, it.right, it.bottom) }
             val w = textWidth(area, item.ink)
             val maxSize = sizes[i]
@@ -106,7 +108,7 @@ class OverlayRenderer(private val dp: Float) {
             Laid(item.box, area, layout, OverlayGeometry.textTop(height, layout.height, glyph), item.ink)
         }
         fitted = next
-        shaders = items.mapNotNull { base(it.ink, it.box) }.associateWith { shaders[it] ?: if (it is Veil) shaderOf(it) else shaderOf(it as Fog) }
+        shaders = items.filter { !it.note }.mapNotNull { base(it.ink, it.box) }.associateWith { shaders[it] ?: if (it is Veil) shaderOf(it) else shaderOf(it as Fog) }
         return Sheet(laid, shaders)
     }
 
@@ -122,7 +124,7 @@ class OverlayRenderer(private val dp: Float) {
     /** 每一塊譯文最大用多大的字；橫排的、原文差不多大的幾塊用同一個大小。 */
     private fun evenSizes(items: List<OverlayItem>): List<Float> {
         val out = items.map { OverlayGeometry.maxTextSize(it.ink?.size ?: 0, dp, it.ink?.em ?: 0f) }.toMutableList()
-        val known = items.indices.filter { i -> items[i].ink.let { it != null && it.size > 0 && !it.vertical } }
+        val known = items.indices.filter { i -> items[i].ink.let { it != null && it.size > 0 && !it.vertical && !items[i].note } }
         val even = OverlayGeometry.evenSizes(known.map { i ->
             val ink = items[i].ink!!
             OverlayGeometry.Sized(out[i], items[i].box.height() / ink.size, if (ink.em > 0f) TextInk.emSlack(ink.advance) else BOX_SLACK, sizesBefore[items[i].text] ?: 0f)
@@ -154,6 +156,28 @@ class OverlayRenderer(private val dp: Float) {
                 postTranslate(fog.box.left.toFloat(), fog.box.top.toFloat())
             })
         }
+    }
+
+    /** 小字：一行，字級就是 [TextInk.size]。 */
+    private fun layNote(item: OverlayItem): Laid {
+        val layout = build(item.text, item.box.width() * 2, (item.ink?.size ?: 0).toFloat().coerceAtLeast(minSize))
+        return Laid(item.box, item.box, layout, (item.box.height() - layout.height) / 2f, item.ink, note = true)
+    }
+
+    private fun drawNote(canvas: Canvas, l: Laid) {
+        val layout = l.layout ?: return
+        val paint = layout.paint
+        canvas.save()
+        canvas.translate(l.area.left + (l.area.width() - layout.getLineWidth(0)) / 2f, l.box.top + l.dy)
+        paint.style = Paint.Style.STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeWidth = paint.textSize * 0.22f
+        paint.color = l.ink?.background ?: OverlayPalette.SURFACE
+        layout.draw(canvas)
+        paint.style = Paint.Style.FILL
+        paint.color = l.ink?.text ?: OverlayPalette.ON_SURFACE
+        layout.draw(canvas)
+        canvas.restore()
     }
 
     private fun layVertical(item: OverlayItem, maxSize: Float): Laid {
@@ -218,6 +242,10 @@ class OverlayRenderer(private val dp: Float) {
     /** 把排好的 [sheet] 畫出來：每一塊先起霧蓋住原文，再寫上譯文。 */
     fun draw(canvas: Canvas, sheet: Sheet) {
         for (l in sheet.laid) {
+            if (l.note) {
+                drawNote(canvas, l)
+                continue
+            }
             drawFog(canvas, l, sheet)
             // 字可以畫到淡出的邊緣上（一行字上下的留白、逗號的尾巴），再外面才切掉
             val spill = COVER_PX + OverlayGeometry.fade(l.ink)
