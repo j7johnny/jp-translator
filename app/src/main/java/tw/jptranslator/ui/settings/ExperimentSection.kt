@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.settings
 
+import tw.jptranslator.ui.components.display
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,16 +15,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import tw.jptranslator.ui.components.FilledTonalButton
+import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.components.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -315,7 +316,7 @@ internal fun ExperimentResultContent(e: Experiment, result: String, onCopy: (() 
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(e.title, style = MaterialTheme.typography.titleLarge)
+        Text(e.title, style = MaterialTheme.typography.titleLarge.display(e.title))
         OldVersionNote(result)
         SelectionContainer {
             Text(resultBody(result), style = MaterialTheme.typography.bodySmall.tabular)

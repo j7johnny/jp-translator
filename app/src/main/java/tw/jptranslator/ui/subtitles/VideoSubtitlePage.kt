@@ -1,5 +1,7 @@
 package tw.jptranslator.ui.subtitles
 
+import tw.jptranslator.ui.components.ActionText
+import tw.jptranslator.ui.components.FilledTonalIconButton
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -35,15 +37,14 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -722,7 +723,7 @@ private fun VideoStartButton(ready: VideoReadiness, label: String, icon: ImageVe
         }
         Icon(mark, null, Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text(
+        ActionText(
             when (blocker) {
                 VideoBlocker.QUICK_ASR ->
                     if (ready.quickProgress != null) {

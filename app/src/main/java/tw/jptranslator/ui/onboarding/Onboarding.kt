@@ -29,12 +29,12 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -348,6 +348,7 @@ internal fun WhatsNewContent(canCheckNpu: Boolean, onCheckNpu: () -> Unit = {}, 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NewPoint("改名叫「${stringResource(R.string.app_name)}」", "已經下載的內容和原本的設定都還在。桌面圖示也換成飯糰，還有六種口味可以選，在「更多 → 設定 → 換個口味」。")
+                NewPoint("App 裡面的樣子可以換", "漫畫、藍染、水墨、花磚，在「更多 → 設定 → 換個包裝」，點了馬上換。")
                 NewPoint("底下變成五個分頁", "文字和對話合成「翻譯」；設定搬到「更多」。")
                 NewPoint("預設是簡易模式", "畫面上不再出現模型名稱。要自己選模型，到設定最下面開「專業模式」；之前指定過的模型照樣有效。")
                 NewPoint("NPU 加速預設關閉", "之前用 NPU 的話，要到「更多 → 設定 → NPU 加速」跑一次檢測，通過了才會再用。")

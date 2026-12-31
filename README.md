@@ -129,13 +129,40 @@ https://github.com/user-attachments/assets/f63481a5-e114-4845-a4d4-7ff1a4b0a815
 
 <p align="center"><img src="docs/images/flavors.png" alt="七款圖示：櫻粉梅子、夜藍鮭魚、原版朱紅、墨綠醬烤、綠豆糕、小籠包、碗粿" width="100%"></p>
 
+### 換個包裝：五種介面風格
+
+在「更多 → 設定 → 換個包裝」，點了馬上換。只換樣子，按鈕的位置和功能都不變。
+
+| 包裝 | 樣子 | 深色 |
+|---|---|:---:|
+| 原味 | 原本的樣子，乾淨耐看 | 有 |
+| 漫畫 | 墨線、網點、對話框 | 有 |
+| 藍染 | 暖簾、青海波、白色縫線 | 只有淺色 |
+| 水墨 | 遠山、墨塊、朱印；濃墨是定稿，淡墨是草稿 | 有 |
+| 花磚 | 老屋的磁磚和鐵窗花 | 只有淺色 |
+
+<table>
+  <tr>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-manga-translate.png" alt="漫畫包裝的翻譯頁：桃紅色對話泡泡、黑色墨線、網點標題列"><br><sub><b>漫畫</b><br>墨線、網點、對話框</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-aizome-translate.png" alt="藍染包裝的翻譯頁：深藍色布塊、白色縫線、暖簾標題列"><br><sub><b>藍染</b><br>暖簾、青海波</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-sumi-translate.png" alt="水墨包裝的翻譯頁：墨塊對話框、朱紅印章、遠山標題列"><br><sub><b>水墨</b><br>濃墨定稿、淡墨草稿</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-tile-translate.png" alt="花磚包裝的翻譯頁：花磚標題列、四角內凹的牌子"><br><sub><b>花磚</b><br>磁磚、鐵窗花</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-manga-screen.png" alt="漫畫包裝的螢幕頁：斜切的分鏡格子和集中線按鈕"><br><sub>漫畫的螢幕頁</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-aizome-screen.png" alt="藍染包裝的螢幕頁：深藍色布塊和麻葉紋按鈕"><br><sub>藍染的螢幕頁</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-sumi-screen.png" alt="水墨包裝的螢幕頁：毛筆筆觸的按鈕和遠山標題列"><br><sub>水墨的螢幕頁</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screens/skin-tile-screen.png" alt="花磚包裝的螢幕頁：花磚按鈕和鐵窗花分隔線"><br><sub>花磚的螢幕頁</sub></td>
+  </tr>
+</table>
+
 ### 其他順手的設計
 
 - **名詞表**：角色名、地名、招式名可以固定翻法，也能分作品各開一份。
 - **不用先開 App**：快速設定面板有「螢幕翻譯」和「即時字幕」兩個方塊，長按桌面圖示有四個捷徑。
 - **注意溫度**：手機變熱時會放慢或暫停，電池到 45°C 一定停。
 - **NPU 加速**（預設關閉）：Snapdragon 手機可以先跑約 3 分鐘的檢測，通過後再打開。翻影片用比較省電的供電模式，即時翻譯照溫度自動調整。
-- **深色模式**：可以選淺色、深色或跟隨系統。
+- **深色模式**：可以選淺色、深色或跟隨系統（藍染、花磚兩種包裝只有淺色）。
 
 <table>
   <tr>

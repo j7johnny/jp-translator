@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.engine
 
+import tw.jptranslator.ui.components.display
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,13 +25,13 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import tw.jptranslator.ui.components.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -204,7 +205,7 @@ internal fun EngineHomeView(
     onOpen: (String) -> Unit = {},
     onManage: () -> Unit = {},
 ) {
-    Text(title, Modifier.padding(horizontal = PagePadding + 8.dp), style = MaterialTheme.typography.titleLarge)
+    Text(title, Modifier.padding(horizontal = PagePadding + 8.dp), style = MaterialTheme.typography.titleLarge.display(title))
     HelpText(
         "每個功能各自記住自己的選擇。「自動」會照現在的組合，用已下載的模型裡最適合這個功能的。",
         Modifier.padding(horizontal = PagePadding + 8.dp).padding(top = 4.dp, bottom = 8.dp),
@@ -337,7 +338,7 @@ internal fun loadedRow(name: String, devices: Set<LlmDevice>, spec: ModelSpec?):
 private fun LevelHeader(title: String, onBack: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "回上一層") }
-        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(title, style = MaterialTheme.typography.titleLarge.display(title))
     }
 }
 

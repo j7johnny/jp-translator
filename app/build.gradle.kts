@@ -161,7 +161,7 @@ android {
         // ROG Phone 9 出廠是 Android 15
         minSdk = 33
         targetSdk = 35
-        versionCode = 60
+        versionCode = 61
         versionName = "2.0.0"
         // 只有一個檢查：螢幕翻譯的疊圖在真的 Android 上看不看得到原文（scripts/overlay-test.sh）
         testInstrumentationRunner = "tw.jptranslator.OverlayCheck"
@@ -325,6 +325,9 @@ tasks.withType<Test>().configureEach {
     }
     if (visualCheck) {
         systemProperty("roborazzi.test.record", "true")
+        // 用哪一種包裝畫：-PvisualSkin=MANGA（AIZOME、SUMI、TILE）；不給是原味
+        providers.gradleProperty("visualSkin").orNull?.let { systemProperty("visualSkin", it) }
+        providers.gradleProperty("visualFontScale").orNull?.let { systemProperty("visualFontScale", it) }
         // 一百多張整頁截圖在同一個 JVM 裡畫，預設的 512 MB 不夠
         maxHeapSize = "3g"
         // 截圖測試彼此獨立，分給三個 JVM 同時跑

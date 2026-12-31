@@ -15,12 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -70,6 +66,7 @@ import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.camera.CameraScreen
 import tw.jptranslator.ui.camera.CameraViewModel
 import tw.jptranslator.ui.common.CrashReportDialog
+import tw.jptranslator.ui.components.AppNavigationBar
 import tw.jptranslator.ui.components.LocalMessenger
 import tw.jptranslator.ui.components.Messenger
 import tw.jptranslator.ui.models.ModelDetailScreen
@@ -95,6 +92,7 @@ import tw.jptranslator.ui.settings.FlavorScreen
 import tw.jptranslator.ui.settings.LanguageSettingsScreen
 import tw.jptranslator.ui.settings.PerformanceScreen
 import tw.jptranslator.ui.settings.SettingsHome
+import tw.jptranslator.ui.settings.SkinScreen
 import tw.jptranslator.ui.settings.SpeechSettingsScreen
 import tw.jptranslator.ui.subtitles.SubtitlesScreen
 import tw.jptranslator.ui.translate.TranslateScreen
@@ -273,22 +271,13 @@ internal fun AppRoot(
                         // 每一頁自己處理上面的狀態列
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
-                            NavigationBar {
-                                Tab.entries.forEach { t ->
-                                    // 影片轉字幕在「更多」裡：處理中時那一格有紅點
-                                    val running = (t == Tab.SCREEN && screenRunning) || (t == Tab.SUBTITLES && subtitlesRunning) || (t == Tab.MORE && videoRunning)
-                                    NavigationBarItem(
-                                        selected = t == tab,
-                                        onClick = { go(t) },
-                                        icon = {
-                                            BadgedBox(badge = { if (running) Badge(Modifier.semantics { contentDescription = "執行中" }) }) {
-                                                Icon(if (t == tab) t.selectedIcon else t.icon, null)
-                                            }
-                                        },
-                                        label = { Text(t.label) },
-                                    )
-                                }
+                            // 影片轉字幕在「更多」裡：處理中時那一格有紅點
+                            val busy = buildSet {
+                                if (screenRunning) add(Tab.SCREEN)
+                                if (subtitlesRunning) add(Tab.SUBTITLES)
+                                if (videoRunning) add(Tab.MORE)
                             }
+                            AppNavigationBar(tab, busy, ::go)
                         },
                     ) { padding ->
                         AnimatedContent(
@@ -373,6 +362,7 @@ private fun RoutePage(route: Route, videoRunning: Boolean) {
         Page.SPEECH -> SpeechSettingsScreen()
         Page.APPEARANCE -> AppearanceScreen()
         Page.FLAVOR -> FlavorScreen()
+        Page.SKIN -> SkinScreen()
         Page.PERFORMANCE -> PerformanceScreen()
         Page.DIAGNOSTICS -> DiagnosticsScreen()
         Page.HEAT -> HeatScreen()

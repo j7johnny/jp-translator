@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.settings
 
+import tw.jptranslator.ui.components.ActionText
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,10 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import tw.jptranslator.ui.components.Button
+import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.components.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,7 +38,6 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -111,9 +111,9 @@ internal fun FlavorPage(
         bottomBar = {
             PrimaryActionBar(aboveNavBar = true) {
                 OutlinedButton(onReset, Modifier.weight(1f), enabled = !busy && current != Flavor.DEFAULT) {
-                    Text(stringResource(R.string.bento_reset), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ActionText(stringResource(R.string.bento_reset))
                 }
-                Button(onApply, Modifier.weight(1f), enabled = !busy && picked != current) { Text(stringResource(R.string.bento_apply)) }
+                Button(onApply, Modifier.weight(1f), enabled = !busy && picked != current) { ActionText(stringResource(R.string.bento_apply)) }
             }
         },
     ) {

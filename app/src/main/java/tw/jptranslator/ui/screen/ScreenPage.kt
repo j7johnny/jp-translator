@@ -1,5 +1,11 @@
 package tw.jptranslator.ui.screen
 
+import tw.jptranslator.ui.components.ActionText
+import tw.jptranslator.ui.components.PartSurface
+import tw.jptranslator.ui.components.PartChoice
+import tw.jptranslator.ui.theme.skin.MangaKit
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.heightIn
@@ -32,11 +38,10 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.TextRotateVertical
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import tw.jptranslator.ui.components.FilledTonalButton
+import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -160,14 +165,11 @@ internal fun ScreenPage(
                     FilledTonalButton(
                         onClick = actions.onStop,
                         modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
+                        stop = true,
                     ) {
                         Icon(Icons.Outlined.Stop, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("停止")
+                        ActionText("停止")
                     }
                 } else {
                     Button(onClick = actions.onStart, modifier = Modifier.weight(1f), enabled = !busy && state.canTranslate) {
@@ -177,7 +179,7 @@ internal fun ScreenPage(
                             Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, Modifier.size(18.dp))
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(
+                        ActionText(
                             when (state.step) {
                                 StartStep.ASKING -> "等待授權…"
                                 StartStep.STARTING -> "啟動中…"
@@ -255,7 +257,7 @@ internal fun ScreenPage(
             }
 
             Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("翻譯方式", Modifier.padding(horizontal = 8.dp))
+                SectionHeader("翻譯方式", indent = 8.dp)
                 ModeGrid(state.mode, actions.onMode, inset)
                 // 小卡上只有名稱：選中的那一種是什麼、適合什麼時候用，寫在這裡
                 HelpText(
@@ -327,7 +329,7 @@ private fun StatusCard(
     debug: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = scheme.surfaceContainerHigh) {
+    PartSurface(Part.CARD, modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = scheme.surfaceContainerHigh) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             StatusChip(kind, chip)
             if (title != null) Text(title, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
@@ -348,10 +350,21 @@ private fun StatusCard(
 private fun ModeGrid(selected: ScreenMode, onSelect: (ScreenMode) -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ScreenMode.entries.chunked(2).forEach { pair ->
+        ScreenMode.entries.chunked(2).forEachIndexed { row, pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { m ->
+                pair.forEachIndexed { column, m ->
                     val on = m == selected
+                    val kit = LocalSkin.current
+                    if (kit != null) {
+                        // 漫畫的分格是斜的，每一格的形狀不同
+                        val look = if (kit is MangaKit) kit.panel(row, column == 1, on) else kit.look(if (on) Part.MODE_ON else Part.MODE_OFF)
+                        PartChoice(look, on, { onSelect(m) }, Modifier.weight(1f).heightIn(min = 58.dp)) {
+                            Icon(m.icon, null, Modifier.size(22.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(m.label, style = MaterialTheme.typography.titleSmall)
+                        }
+                        return@forEachIndexed
+                    }
                     Surface(
                         selected = on,
                         onClick = { onSelect(m) },

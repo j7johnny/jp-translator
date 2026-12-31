@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.translate
 
+import tw.jptranslator.ui.components.display
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,11 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.components.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,7 +72,7 @@ private fun SheetColumn(content: @Composable () -> Unit) {
 internal fun SpeechIntroContent(micGranted: Boolean, cloudSpeech: Boolean, onLater: () -> Unit, onStart: () -> Unit) {
     SheetColumn {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("用說的", style = MaterialTheme.typography.titleLarge)
+            Text("用說的", style = MaterialTheme.typography.titleLarge.display("用說的"))
             BetaBadge()
         }
         Text(
@@ -91,7 +92,7 @@ internal fun SpeechIntroContent(micGranted: Boolean, cloudSpeech: Boolean, onLat
 @Composable
 internal fun MicPermissionContent(cloudSpeech: Boolean, onGrant: () -> Unit, onLater: () -> Unit) {
     SheetColumn {
-        Text("用說的需要麥克風", style = MaterialTheme.typography.titleLarge)
+        Text("用說的需要麥克風", style = MaterialTheme.typography.titleLarge.display("用說的需要麥克風"))
         Text(
             "沒有麥克風權限就聽不到說話。打字、貼上和常用句照樣可以用。",
             style = MaterialTheme.typography.bodyMedium,
@@ -108,7 +109,7 @@ internal fun MicPermissionContent(cloudSpeech: Boolean, onGrant: () -> Unit, onL
 @Composable
 internal fun SpeechModelContent(onDownloads: () -> Unit, onClose: () -> Unit) {
     SheetColumn {
-        Text("還缺語音辨識模型", style = MaterialTheme.typography.titleLarge)
+        Text("還缺語音辨識模型", style = MaterialTheme.typography.titleLarge.display("還缺語音辨識模型"))
         Text(
             "用說的要先下載語音辨識模型，下載後不用網路也聽得懂。打字和貼上不受影響。",
             style = MaterialTheme.typography.bodyMedium,

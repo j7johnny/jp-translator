@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import tw.jptranslator.core.CrashReporter
 
 /** 顯示當機紀錄，可以複製或分享給開發者。 */

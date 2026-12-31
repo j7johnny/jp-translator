@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.translate
 
+import tw.jptranslator.ui.components.BottomBarSurface
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -38,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -437,7 +437,7 @@ private fun CardList(state: TranslateUi, actions: CardActions, modifier: Modifie
  */
 @Composable
 private fun BottomArea(state: TranslateUi, actions: TranslateActions) {
-    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+    BottomBarSurface {
         Column(
             Modifier.padding(horizontal = PagePadding, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

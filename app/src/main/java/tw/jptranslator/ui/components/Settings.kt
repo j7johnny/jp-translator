@@ -1,5 +1,8 @@
 package tw.jptranslator.ui.components
 
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
+import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,8 +23,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -40,12 +41,16 @@ import androidx.compose.ui.unit.dp
  * 或 Choices.kt 的 [RadioItem]、[CheckItem]。
  */
 
-/** 小標題（一組設定、清單的一段）。 */
+/** 小標題（一組設定、清單的一段）。[indent]：對齊圓角卡片裡的字再往內縮多少（只有原味需要）。 */
 @Composable
-fun SectionHeader(text: String, modifier: Modifier = Modifier) {
+fun SectionHeader(text: String, modifier: Modifier = Modifier, indent: Dp = 0.dp) {
+    LocalSkin.current?.let { kit ->
+        SkinSectionHeader(kit, text, modifier)
+        return
+    }
     Text(
         text,
-        modifier.padding(horizontal = PagePadding),
+        modifier.padding(horizontal = PagePadding + indent),
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
     )
@@ -69,11 +74,10 @@ fun SettingsGroup(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (title != null) SectionHeader(title, Modifier.padding(horizontal = 8.dp))
-        Surface(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PagePadding),
+        if (title != null) SectionHeader(title, indent = 8.dp)
+        PartSurface(
+            Part.GROUP,
+            Modifier.fillMaxWidth().padding(horizontal = PagePadding),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
@@ -104,7 +108,7 @@ fun SettingsItem(
         headlineContent = { Text(title, color = scheme.onSurface.copy(alpha = alpha)) },
         modifier = modifier.then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier),
         supportingContent = body?.takeIf { it.isNotEmpty() }?.let { { Text(it, color = scheme.onSurfaceVariant.copy(alpha = alpha)) } },
-        leadingContent = icon?.let { { Icon(it, null, tint = scheme.onSurfaceVariant.copy(alpha = alpha)) } },
+        leadingContent = icon?.let { { RowIcon(it, alpha) } },
         trailingContent = when {
             trailing != null -> trailing
             value != null || onClick != null -> {
@@ -191,7 +195,7 @@ fun SwitchItem(
         headlineContent = { Text(title, color = scheme.onSurface.copy(alpha = alpha)) },
         modifier = modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
         supportingContent = body?.takeIf { it.isNotEmpty() }?.let { { Text(it, color = scheme.onSurfaceVariant.copy(alpha = alpha)) } },
-        leadingContent = icon?.let { { Icon(it, null, tint = scheme.onSurfaceVariant.copy(alpha = alpha)) } },
+        leadingContent = icon?.let { { RowIcon(it, alpha) } },
         trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )

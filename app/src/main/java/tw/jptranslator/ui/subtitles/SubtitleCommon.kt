@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.subtitles
 
+import tw.jptranslator.ui.components.display
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -55,7 +56,7 @@ internal fun SheetHeader(title: String, body: String? = null) {
         Modifier.fillMaxWidth().padding(horizontal = PagePadding + 8.dp).padding(bottom = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(title, style = MaterialTheme.typography.titleLarge.display(title))
         if (body != null) HelpText(body)
     }
 }

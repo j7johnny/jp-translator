@@ -1,5 +1,9 @@
 package tw.jptranslator.ui.components
 
+import androidx.compose.ui.draw.alpha
+import tw.jptranslator.ui.theme.skin.LookBox
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
@@ -73,7 +77,8 @@ fun LanguagePair(
             )
         }
         // 目標語言：兩種語言時就是另一邊，不用選
-        Surface(
+        PartSurface(
+            Part.TAG,
             shape = MaterialTheme.shapes.small,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.semantics { contentDescription = "翻成${source?.other?.label ?: "另一種語言"}" },
@@ -89,6 +94,25 @@ fun LanguagePair(
     }
 }
 
+/** 情境列上可以點開的一顆：語言、翻譯方向。 */
+@Composable
+internal fun ChipSurface(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable () -> Unit) {
+    val kit = LocalSkin.current
+    if (kit == null) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = modifier,
+            content = content,
+        )
+    } else {
+        LookBox(kit.look(Part.CHIP), modifier.alpha(if (enabled) 1f else .42f), onClick, enabled = enabled) { content() }
+    }
+}
+
 /** 一顆可以點開選單的語言按鈕。只有一個選項可換時（兩種語言、不能自動）點了直接對調。 */
 @Composable
 private fun <T> LangButton(
@@ -101,14 +125,7 @@ private fun <T> LangButton(
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
-        Surface(
-            onClick = { open = true },
-            enabled = enabled,
-            shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.semantics { contentDescription = description },
-        ) {
+        ChipSurface({ open = true }, Modifier.semantics { contentDescription = description }, enabled) {
             Row(Modifier.heightIn(min = 40.dp).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, style = MaterialTheme.typography.labelLarge)
                 Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(20.dp))

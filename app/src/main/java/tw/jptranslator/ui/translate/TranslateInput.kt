@@ -1,10 +1,16 @@
 package tw.jptranslator.ui.translate
 
+import tw.jptranslator.ui.components.PartButton
+import tw.jptranslator.ui.components.ChipSurface
+import tw.jptranslator.ui.theme.skin.look
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,13 +27,13 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material3.Button
+import tw.jptranslator.ui.components.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
+import tw.jptranslator.ui.components.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -36,7 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import tw.jptranslator.ui.components.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -74,7 +80,14 @@ import tw.jptranslator.ui.theme.forLang
 internal fun DirectionChip(direction: TextDirection, onSelect: (TextDirection) -> Unit, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        FilterChip(
+        if (LocalSkin.current != null) {
+            ChipSurface({ open = true }, Modifier.semantics { contentDescription = "翻譯方向：${direction.label}" }) {
+                Row(Modifier.heightIn(min = 40.dp).padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(direction.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(20.dp))
+                }
+            }
+        } else FilterChip(
             selected = direction != TextDirection.AUTO,
             onClick = { open = true },
             label = { Text(direction.label, maxLines = 1) },
@@ -110,12 +123,15 @@ internal fun InputArea(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val kit = LocalSkin.current
+    val field = kit?.look(Part.FIELD)
+    val fill = if (field != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHighest
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
         TextField(
             value = value,
             onValueChange = onValue,
             // 至少和右邊兩顆按鈕一樣高（兩行多一點），上下才對得齊
-            modifier = Modifier.weight(1f).heightIn(min = 96.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 96.dp).then(if (field != null) Modifier.look(field) else Modifier),
             placeholder = { Text("輸入文字…") },
             textStyle = MaterialTheme.typography.bodyLarge.forLang(lang),
             trailingIcon = if (value.text.isNotEmpty()) {
@@ -126,8 +142,8 @@ internal fun InputArea(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
             shape = MaterialTheme.shapes.medium,
             colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                focusedContainerColor = fill,
+                unfocusedContainerColor = fill,
                 focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent,
             ),
@@ -138,7 +154,11 @@ internal fun InputArea(
                 Spacer(Modifier.width(4.dp))
                 Text("貼上", maxLines = 1)
             }
-            FilledIconButton(onClick = onSend, modifier = Modifier.size(48.dp), enabled = value.text.isNotBlank()) {
+            if (kit != null) {
+                PartButton(Part.SEND, onSend, Modifier.size(48.dp), enabled = value.text.isNotBlank(), contentPadding = PaddingValues(0.dp)) {
+                    Icon(Icons.Outlined.ArrowUpward, "送出")
+                }
+            } else FilledIconButton(onClick = onSend, modifier = Modifier.size(48.dp), enabled = value.text.isNotBlank()) {
                 Icon(Icons.Outlined.ArrowUpward, "送出")
             }
         }
@@ -198,42 +218,52 @@ internal fun MicRow(
             val ready = lang in hearable
             // 顏色和卡片同一邊：我這一方是主色，對方是第二色
             val mine = lang == MY_LANG
-            FilledTonalButton(
-                onClick = { onMic(lang) },
-                modifier = Modifier.weight(1f).height(48.dp).semantics {
-                    contentDescription = "用${lang.label}說"
-                    if (!ready) stateDescription = "還缺語音辨識模型"
-                },
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (!ready) grayContainer else if (mine) scheme.primaryContainer else scheme.secondaryContainer,
-                    contentColor = if (!ready) grayContent else if (mine) scheme.onPrimaryContainer else scheme.onSecondaryContainer,
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp),
-            ) {
+            val label: @Composable RowScope.() -> Unit = {
                 Icon(Icons.Outlined.Mic, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 // 按鈕上的字用那個語言寫：按的人（對方）要看得懂
                 Text(lang.label, style = MaterialTheme.typography.labelLarge.forLang(lang), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            val base = Modifier.weight(1f).height(48.dp).semantics {
+                contentDescription = "用${lang.label}說"
+                if (!ready) stateDescription = "還缺語音辨識模型"
+            }
+            if (LocalSkin.current != null) {
+                PartButton(if (mine) Part.MIC_MINE else Part.MIC_THEIRS, { onMic(lang) }, base, dimmed = !ready, content = label)
+            } else FilledTonalButton(
+                onClick = { onMic(lang) },
+                modifier = base,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (!ready) grayContainer else if (mine) scheme.primaryContainer else scheme.secondaryContainer,
+                    contentColor = if (!ready) grayContent else if (mine) scheme.onPrimaryContainer else scheme.onSecondaryContainer,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                content = label,
+            )
         }
         // 連續對話：一定把名稱寫出來（只有圖示看不出來是什麼）。兩顆麥克風時位置小，寫「自動」
         val auto = langs.size > 1
-        FilledTonalButton(
+        val label: @Composable RowScope.() -> Unit = {
+            Icon(Icons.Outlined.AutoMode, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (auto) "自動" else "連續對話", maxLines = 1)
+        }
+        val base = Modifier.height(48.dp).semantics {
+            if (auto) contentDescription = "連續對話：自動分辨是誰在說"
+            if (!continuousReady) stateDescription = "還缺語音辨識模型"
+        }
+        if (LocalSkin.current != null) {
+            PartButton(Part.TONAL, onContinuous, base, dimmed = !continuousReady, content = label)
+        } else FilledTonalButton(
             onClick = onContinuous,
-            modifier = Modifier.height(48.dp).semantics {
-                if (auto) contentDescription = "連續對話：自動分辨是誰在說"
-                if (!continuousReady) stateDescription = "還缺語音辨識模型"
-            },
+            modifier = base,
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (continuousReady) scheme.secondaryContainer else grayContainer,
                 contentColor = if (continuousReady) scheme.onSecondaryContainer else grayContent,
             ),
             contentPadding = PaddingValues(horizontal = 12.dp),
-        ) {
-            Icon(Icons.Outlined.AutoMode, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (auto) "自動" else "連續對話", maxLines = 1)
-        }
+            content = label,
+        )
         BetaMark()
     }
 }

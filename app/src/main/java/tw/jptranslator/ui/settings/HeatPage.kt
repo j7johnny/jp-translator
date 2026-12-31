@@ -18,14 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,6 +55,10 @@ import tw.jptranslator.engine.experiment.HeatTrial
 import tw.jptranslator.engine.experiment.HeatWay
 import tw.jptranslator.engine.llm.NpuPlan
 import tw.jptranslator.service.VideoSubtitleBus
+import tw.jptranslator.ui.components.Button
+import tw.jptranslator.ui.components.OutlinedButton
+import tw.jptranslator.ui.components.TextButton
+import tw.jptranslator.ui.components.display
 import tw.jptranslator.ui.components.Banner
 import tw.jptranslator.ui.components.CheckItem
 import tw.jptranslator.ui.components.ChipChoice
@@ -329,7 +330,7 @@ internal fun HeatReportContent(draft: HeatIssue.Draft, onCancel: () -> Unit, onO
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         val side = Modifier.padding(horizontal = PagePadding)
-        Text("回報到 GitHub", side, style = MaterialTheme.typography.titleLarge)
+        Text("回報到 GitHub", side, style = MaterialTheme.typography.titleLarge.display("回報到 GitHub"))
         Text(
             "把測試結果貼到這個專案的 GitHub，幫忙找出各種手機最省熱的跑法。\n" +
                 "• 會公開：手機型號、晶片、Android 和 App 版本、散熱條件、模型名稱、速度、溫度和耗電\n" +

@@ -1,5 +1,10 @@
 package tw.jptranslator.ui.components
 
+import androidx.compose.runtime.CompositionLocalProvider
+import tw.jptranslator.ui.theme.skin.look
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LookBox
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -51,7 +56,7 @@ import tw.jptranslator.ui.nav.LocalAppNav
 /** 頁面左右的邊距。 */
 val PagePadding = 16.dp
 
-/** 標題列。[onBack] 有給就顯示返回鍵。 */
+/** 標題列。[onBack] 有給就顯示返回鍵；[overContext]：下面緊接著情境列（有些包裝的標題列會延伸過去）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppTopBar(
@@ -59,8 +64,13 @@ fun AppTopBar(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
-    actions: @Composable RowScope.() -> Unit = {},
+    overContext: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = NoActions,
 ) {
+    LocalSkin.current?.let { kit ->
+        SkinTopBar(kit, title, modifier, onBack, overContext, actions)
+        return
+    }
     TopAppBar(
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         modifier = modifier,
@@ -86,7 +96,7 @@ fun AppTopBar(
 fun FeaturePage(
     title: String,
     modifier: Modifier = Modifier,
-    actions: @Composable RowScope.() -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = NoActions,
     context: (@Composable () -> Unit)? = null,
     bottomBar: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
@@ -95,7 +105,7 @@ fun FeaturePage(
         modifier = modifier,
         topBar = {
             Column {
-                AppTopBar(title, actions = actions)
+                AppTopBar(title, actions = actions, overContext = context != null)
                 context?.invoke()
             }
         },
@@ -115,7 +125,7 @@ fun SubPage(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    actions: @Composable RowScope.() -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = NoActions,
     bottomBar: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -141,11 +151,12 @@ fun SubPage(
  */
 @Composable
 fun ContextBar(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    val look = LocalSkin.current?.look(Part.CONTEXT)
     Row(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = PagePadding)
-            .padding(bottom = 8.dp),
+            .then(if (look == null) Modifier.padding(bottom = 8.dp) else Modifier.look(look).padding(look.pad))
+            .padding(horizontal = PagePadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -161,6 +172,17 @@ fun RowScope.ContextEnd(content: @Composable () -> Unit) {
     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { content() }
 }
 
+/** 頁面底部操作區的底。[big]：裡面是貼底的大按鈕（包裝會把它們畫得大一點）。 */
+@Composable
+internal fun BottomBarSurface(modifier: Modifier = Modifier, big: Boolean = false, content: @Composable () -> Unit) {
+    val kit = LocalSkin.current
+    if (kit == null) {
+        Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer, content = content)
+    } else {
+        LookBox(kit.look(Part.BAR), modifier.fillMaxWidth()) { CompositionLocalProvider(LocalActionBar provides big, content = content) }
+    }
+}
+
 /**
  * 貼在頁面底部的主要按鈕區。裡面放一顆 `Button`（最重要的動作，`Modifier.weight(1f)`）加上最多兩個次要的。
  * [aboveNavBar]：下面沒有底部導覽列（推進去的頁面）時設成 true，會避開系統的導覽列。
@@ -171,7 +193,7 @@ fun PrimaryActionBar(
     aboveNavBar: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
-    Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+    BottomBarSurface(modifier, big = true) {
         Row(
             Modifier
                 .then(if (aboveNavBar) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)

@@ -1,5 +1,11 @@
 package tw.jptranslator.ui.subtitles
 
+import tw.jptranslator.ui.components.ChoiceSurface
+import tw.jptranslator.ui.components.ActionText
+import tw.jptranslator.ui.theme.skin.LookBox
+import tw.jptranslator.ui.theme.skin.look
+import tw.jptranslator.ui.theme.skin.Part
+import tw.jptranslator.ui.theme.skin.LocalSkin
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -39,15 +45,13 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
+import tw.jptranslator.ui.components.Button
+import tw.jptranslator.ui.components.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import tw.jptranslator.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -560,15 +564,27 @@ internal fun LiveContent(
                 )
             }
         }
-        items(shown, key = { it.id }) { line -> SubtitleRow(line, ui.showOriginal, large = !showAll, calls.onOpenLog, side) }
+        items(shown, key = { it.id }) { line ->
+            val kit = LocalSkin.current
+            if (kit == null) {
+                SubtitleRow(line, ui.showOriginal, large = !showAll, calls.onOpenLog, side)
+            } else {
+                // 最新的一句最顯眼，前面的退一階
+                val latest = line.id == ui.lines.last().id
+                LookBox(kit.look(if (latest) Part.LATEST else Part.RECENT), side.fillMaxWidth()) {
+                    SubtitleRow(line, ui.showOriginal, large = latest && !showAll, calls.onOpenLog)
+                }
+            }
+        }
         if (ui.running && ui.partial.isNotBlank()) {
             item(key = "partial") {
                 // 還沒說完的那一句（辨識到一半）
+                val look = LocalSkin.current?.look(Part.PARTIAL)
                 Text(
                     ui.partial,
-                    side,
+                    if (look == null) side else side.fillMaxWidth().look(look).padding(look.pad),
                     style = MaterialTheme.typography.bodyMedium.forLang(ui.lang ?: FIXED_LANG),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = look?.content ?: MaterialTheme.colorScheme.outline,
                 )
             }
         }
@@ -605,11 +621,9 @@ private fun SourceChoice(useMic: Boolean, onUseMic: (Boolean) -> Unit) {
 @Composable
 private fun SourceCard(title: String, body: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        selected = selected,
-        onClick = onClick,
+    ChoiceSurface(
+        selected, onClick,
         modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding).semantics { role = Role.RadioButton },
-        shape = MaterialTheme.shapes.medium,
         color = if (selected) scheme.primaryContainer else scheme.surface,
         contentColor = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
         border = if (selected) BorderStroke(2.dp, scheme.primary) else BorderStroke(1.dp, scheme.outlineVariant),
@@ -619,10 +633,10 @@ private fun SourceCard(title: String, body: String, icon: ImageVector, selected:
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(body, style = MaterialTheme.typography.bodySmall, color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
+                Text(body, style = MaterialTheme.typography.bodySmall, color = if (LocalSkin.current != null) MaterialTheme.colorScheme.onSurfaceVariant else if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
             }
             Spacer(Modifier.width(12.dp))
-            Icon(icon, null, Modifier.size(24.dp), tint = if (selected) scheme.primary else scheme.onSurfaceVariant)
+            Icon(icon, null, Modifier.size(24.dp), tint = if (LocalSkin.current != null) MaterialTheme.colorScheme.onSurface else if (selected) scheme.primary else scheme.onSurfaceVariant)
         }
     }
 }
@@ -664,17 +678,16 @@ private fun SubtitleRow(line: SubtitleLine, showOriginal: Boolean, large: Boolea
  */
 @Composable
 internal fun LiveActionBar(ui: LiveUi, calls: LiveCalls) {
-    val scheme = MaterialTheme.colorScheme
     PrimaryActionBar {
         if (ui.running) {
             FilledTonalButton(
                 onClick = calls.onStop,
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = scheme.errorContainer, contentColor = scheme.onErrorContainer),
+                stop = true,
             ) {
                 Icon(Icons.Outlined.Stop, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("停止")
+                ActionText("停止")
             }
         } else if (!ui.ready && ui.fix != null) {
             val fix = ui.fix
@@ -683,13 +696,13 @@ internal fun LiveActionBar(ui: LiveUi, calls: LiveCalls) {
                     Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(fix.label)
+                ActionText(fix.label)
             }
         } else {
             Button(onClick = calls.onStart, modifier = Modifier.weight(1f), enabled = ui.ready && !ui.asking) {
                 Icon(Icons.Outlined.ClosedCaption, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("開始字幕")
+                ActionText("開始字幕")
             }
         }
     }

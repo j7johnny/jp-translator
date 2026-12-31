@@ -1,5 +1,7 @@
 package tw.jptranslator.ui.settings
 
+import tw.jptranslator.core.UiSkin
+import tw.jptranslator.core.ThemeMode
 import tw.jptranslator.core.NpuCheckState
 import tw.jptranslator.core.HeatMode
 import tw.jptranslator.core.Settings
@@ -31,8 +33,9 @@ internal fun speechLine(s: Settings): String = "自動朗讀：${onOff(s.autoSpe
 /** 語速的寫法：「1.0×」。固定用小數點（有些地區的格式會寫成逗號）。 */
 internal fun rate(v: Float): String = String.format(Locale.US, "%.1f×", v)
 
-/** 外觀：「跟隨系統・跟隨系統色彩」。 */
-internal fun appearanceLine(s: Settings): String = s.themeMode.label + if (s.dynamicColor) "・跟隨系統色彩" else ""
+/** 外觀：「跟隨系統・跟隨系統色彩」。用包裝的時候不跟隨系統色彩；只有淺色的包裝就寫淺色。 */
+internal fun appearanceLine(s: Settings): String =
+    (if (s.skin.hasDark) s.themeMode else ThemeMode.LIGHT).label + if (s.dynamicColor && s.skin == UiSkin.PLAIN) "・跟隨系統色彩" else ""
 
 /** 效能：「執行緒 6・同時翻 4 句・過熱提醒：開」；簡易模式不說「執行緒」：「用 6 個核心・一次翻 4 句・變熱提醒：開」。 */
 internal fun performanceLine(s: Settings): String =
