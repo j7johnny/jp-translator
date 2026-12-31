@@ -4,7 +4,6 @@
 
 <p align="center">
   <a href="https://github.com/j7johnny/rice-ball-translator/releases/latest"><img alt="最新正式版" src="https://img.shields.io/github/v/release/j7johnny/rice-ball-translator?label=%E6%AD%A3%E5%BC%8F%E7%89%88&color=c41e3a"></a>
-  <a href="https://github.com/j7johnny/rice-ball-translator/releases"><img alt="最新預覽版" src="https://img.shields.io/github/v/release/j7johnny/rice-ball-translator?include_prereleases&label=%E9%A0%90%E8%A6%BD%E7%89%88&color=0d2140"></a>
   <img alt="Android 13 以上" src="https://img.shields.io/badge/Android-13%2B-3ddc84?logo=android&logoColor=white">
   <img alt="只支援 arm64" src="https://img.shields.io/badge/ABI-arm64--v8a-555">
   <a href="https://github.com/j7johnny/rice-ball-translator/actions/workflows/android.yml"><img alt="建置狀態" src="https://github.com/j7johnny/rice-ball-translator/actions/workflows/android.yml/badge.svg?branch=main"></a>
@@ -85,7 +84,7 @@ https://github.com/user-attachments/assets/f63481a5-e114-4845-a4d4-7ff1a4b0a815
 
 ### 螢幕：翻譯其他 App 的畫面
 
-開始後，螢幕邊上會出現一顆浮動按鈕「譯」。漫畫的直排文字會合成整句再翻，譯文也維持直排。
+開始後，螢幕邊上會出現一顆浮動按鈕「譯」。漫畫的直排文字會合成整句再翻，譯文也維持直排；畫在圖上的狀聲詞保留原圖，認得的在旁邊放小小的中文。
 
 | 翻譯方式 | 怎麼運作 |
 |---|---|
@@ -135,7 +134,7 @@ https://github.com/user-attachments/assets/f63481a5-e114-4845-a4d4-7ff1a4b0a815
 - **名詞表**：角色名、地名、招式名可以固定翻法，也能分作品各開一份。
 - **不用先開 App**：快速設定面板有「螢幕翻譯」和「即時字幕」兩個方塊，長按桌面圖示有四個捷徑。
 - **注意溫度**：手機變熱時會放慢或暫停，電池到 45°C 一定停。
-- **NPU 加速**（預設關閉）：Snapdragon 手機可以先跑約 3 分鐘的檢測，通過後再打開。
+- **NPU 加速**（預設關閉）：Snapdragon 手機可以先跑約 3 分鐘的檢測，通過後再打開。翻影片用比較省電的供電模式，即時翻譯照溫度自動調整。
 - **深色模式**：可以選淺色、深色或跟隨系統。
 
 <table>
@@ -176,16 +175,9 @@ https://github.com/user-attachments/assets/f63481a5-e114-4845-a4d4-7ff1a4b0a815
   </tr>
 </table>
 
-### 正式版和預覽版
+### 從舊版更新
 
-| | 正式版 1.9.9 | 預覽版 2.0.0-preview8 |
-|---|---|---|
-| 上面介紹的功能 | ✓ | ✓ |
-| 推薦的模型從線上更新，不用等 App 改版 | | ✓ |
-| 霧化改成真的毛玻璃，濃淡可以調 | | ✓ |
-| 自己調整幾度放慢、幾度暫停 | | ✓ |
-
-兩者是同一個 App，可以直接覆蓋安裝，模型和設定都會留著。1.9.1 以前的正式版是另一個 App，要另外移除。
+1.9.2 以後的正式版、2.0 的預覽版和測試版都是同一個 App，直接覆蓋安裝 2.0.0 就好，模型和設定都會留著。1.9.1 以前的正式版是另一個 App，要另外移除。每一版改了什麼見 [Releases](https://github.com/j7johnny/rice-ball-translator/releases)。
 
 ## 隱私：什麼時候會連線？
 
@@ -284,7 +276,7 @@ Android 同一時間只允許一個螢幕擷取，「手機播放的聲音」也
 <details>
 <summary><b>即時翻譯時，底下的原文隱約看得到</b></summary>
 
-Android 規定可以穿透點擊的視窗最多 80% 不透明。預覽版可以在「設定 → 外觀」打開「即時翻譯完全蓋住原文」，代價是淺色的底會暗一塊；也可以改用「按住翻譯」。
+Android 規定可以穿透點擊的視窗最多 80% 不透明。可以在「設定 → 外觀」打開「即時翻譯完全蓋住原文」，代價是淺色的底會暗一塊；也可以改用「按住翻譯」。
 </details>
 
 <details>
