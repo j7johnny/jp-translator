@@ -23,6 +23,7 @@ import tw.jptranslator.engine.vision.Box
 import tw.jptranslator.engine.vision.InkSampler
 import tw.jptranslator.engine.vision.ScreenText
 import tw.jptranslator.engine.vision.SoundNotes
+import tw.jptranslator.engine.vision.TextInk
 import tw.jptranslator.service.OverlayItem
 import tw.jptranslator.service.OverlayRenderer
 
@@ -46,6 +47,22 @@ class ScreenPageLab {
                 val ocr = PaddleOcr(det, rec, keys, PaddleParams.MANGA)
                 for (f in dir.listFiles().orEmpty().filter { it.extension == "png" }.sorted()) if (f.name.startsWith("comic-")) comic(ocr, f) else page(ocr, f)
             }
+        }
+    }
+
+    /** 不用辨識，直接看直排排得好不好：vertical/ 裡的 *.png 和同名 *.txt（一行一塊：左、上、右、下、字的大小、譯文，中間是 Tab）。 */
+    @Test
+    fun verticalLayout() {
+        val dir = System.getProperty("ocrLab")?.let { File(it, "vertical") }?.takeIf { it.isDirectory }
+        assumeTrue("沒有指定 -PocrLab，略過", dir != null)
+        for (f in dir!!.listFiles().orEmpty().filter { it.extension == "png" }.sorted()) {
+            val items = File(f.path.removeSuffix(".png") + ".txt").readLines().map { it.split('\t') }.filter { it.size == 6 }.map { t ->
+                val n = t.take(5).map(String::toInt)
+                OverlayItem(Rect(n[0], n[1], n[2], n[3]), t[5], TextInk(-1, 0xFF111111.toInt(), n[4], vertical = true))
+            }
+            for (l in OverlayRenderer(DP).lay(items).laid) println("直 %.1f %s".format(l.vertical!!.grid.size, l.vertical!!.cells.indices.groupBy { i -> l.vertical!!.positions[i].first }.values.joinToString("|") { c -> c.joinToString("") { l.vertical!!.cells[it] } }))
+            val out = File("build/visual").apply { mkdirs() }
+            File(out, "lab-${f.name}").outputStream().use { OverlayRenderer.flatten(BitmapFactory.decodeFile(f.path), items, DP).compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
 

@@ -83,4 +83,42 @@ class VerticalTextTest {
         assertTrue(VerticalText.isVertical(emptyList(), Box(0, 0, 30, 150)))
         assertFalse(VerticalText.isVertical(emptyList(), Box(0, 0, 150, 30)))
     }
+
+    /** 一欄一欄的字（換成一般標點比較好讀）。 */
+    private fun columns(text: String, rows: Int): List<String> {
+        val cells = VerticalText.cells(text)
+        val pos = VerticalText.positions(cells, rows)
+        assertEquals(cells.size, pos.size)
+        val out = cells.indices.filter { pos[it].first >= 0 }.groupBy { pos[it].first }
+        out.values.forEach { c -> assertEquals("一格接一格，不重疊", c.indices.toList(), c.map { pos[it].second }) }
+        assertTrue("不超過一欄的高度", out.values.all { it.size <= rows })
+        val plain = mapOf("︐" to "，", "︒" to "。", "︖" to "？", "︕" to "！", "﹁" to "「", "﹂" to "」", "︙" to "…", "︱" to "—")
+        return out.toSortedMap().values.map { c -> c.joinToString("") { plain[cells[it]] ?: cells[it] } }
+    }
+
+    /** 使用者回報的：第 9 頁「，我一定要」、第 7 頁最後一欄只有一個「？」。 */
+    @Test
+    fun punctuationDoesNotStartAColumn() {
+        assertEquals(listOf("今天的授獎儀式", "上，我一定要拿到", "超厲害的天賦。"), columns("今天的授獎儀式上，我一定要拿到超厲害的天賦。", 8))
+        assertEquals(listOf("才能還練劍", "啊？"), columns("才能還練劍啊？", 6))
+        assertEquals("連著兩個標點", listOf("真的", "嗎？！"), columns("真的嗎？！", 3))
+        assertEquals("下引號", listOf("「快", "走」"), columns("「快走」", 3))
+        assertEquals("上引號不放在最下面", listOf("他說", "「好」"), columns("他說「好」", 3))
+        assertEquals("刪節號不拆開", listOf("你在", "……嗎"), columns("你在……嗎", 3))
+    }
+
+    @Test
+    fun columnsThatWereFineStayTheSame() {
+        assertEquals(listOf("我並未被賜予", "恩賜。"), columns("我並未被賜予恩賜。", 6))
+        assertEquals(listOf("走，快", "跑"), columns("走，快\n跑", 4))
+    }
+
+    /** 一整串標點、只放得下一格：照常換欄，不會少字也不會停不下來。 */
+    @Test
+    fun aRunOfPunctuationStillFits() {
+        assertEquals(listOf("！！！", "！！！", "！"), columns("！！！！！！！", 3))
+        assertEquals(listOf("…………", "…"), columns("……………", 4))
+        assertEquals(listOf("好", "。"), columns("好。", 1))
+        assertEquals("換行之後不會拉到上一欄的字", listOf("好", "。。", "。"), columns("好\n。。。", 2))
+    }
 }

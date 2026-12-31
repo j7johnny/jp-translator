@@ -108,28 +108,40 @@ object VerticalText {
 
     /**
      * 每一格放在第幾欄（0 = 最右邊那欄）第幾格。換欄記號不佔格。
+     * 逗號、句號、問號、下引號不放在一欄的最上面，上引號不放在最下面，「……」「——」不拆成兩欄：連前面的字一起移到下一欄。
      */
     fun positions(cells: List<String>, rows: Int): List<Pair<Int, Int>> {
         val out = ArrayList<Pair<Int, Int>>(cells.size)
         var col = 0
         var row = 0
-        for (c in cells) {
+        var start = 0
+        for ((i, c) in cells.withIndex()) {
             if (c == NEW_COLUMN) {
                 if (row > 0) {
                     col++
                     row = 0
                 }
+                start = i + 1
                 out += -1 to -1
                 continue
             }
             if (row >= rows) {
+                start = breakBefore(cells, start, i)
                 col++
                 row = 0
+                for (k in start until i) out[k] = col to row++
             }
             out += col to row
             row++
         }
         return out
+    }
+
+    /** 從 [start] 開始的這一欄滿了，第 [i] 格要換欄：從哪一格開始換。往前找幾格都不合適，就直接在 [i] 換。 */
+    private fun breakBefore(cells: List<String>, start: Int, i: Int): Int {
+        val near = i downTo maxOf(start + 1, i - MAX_PULL)
+        fun fits(k: Int) = cells[k] !in NOT_FIRST && cells[k - 1] !in NOT_LAST
+        return near.firstOrNull { fits(it) && !(cells[it] in RUNS && cells[it] == cells[it - 1]) } ?: near.firstOrNull(::fits) ?: i
     }
 
     private fun columnsFor(cells: List<String>, rows: Int): Int {
@@ -139,6 +151,18 @@ object VerticalText {
 
     /** 換欄的記號（原文的換行）。 */
     const val NEW_COLUMN = "\n"
+
+    /** 換欄時最多把前面幾格一起移過去。 */
+    private const val MAX_PULL = 3
+
+    /** 不放在一欄最上面的。 */
+    private val NOT_FIRST = setOf("︐", "︑", "︒", "︓", "︔", "︕", "︖", "﹂", "﹄", "︶", "︼", "︾", "﹀", "︺", "︸", "·", "・", "♪", "♡", "♥", "％", "%")
+
+    /** 不放在一欄最下面的。 */
+    private val NOT_LAST = setOf("﹁", "﹃", "︵", "︻", "︽", "︿", "︹", "︷")
+
+    /** 連在一起時不拆開的（刪節號、破折號、波浪號）。 */
+    private val RUNS = setOf("︙", "︰", "︱", "︴")
 
     /** 直排用的標點（Unicode 的直排符號）。 */
     private val FORMS = mapOf(
