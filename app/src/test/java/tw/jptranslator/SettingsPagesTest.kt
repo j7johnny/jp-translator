@@ -1,5 +1,7 @@
 package tw.jptranslator
 
+import tw.jptranslator.engine.experiment.HeatWay
+import tw.jptranslator.core.NpuPower
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +77,21 @@ class SettingsPagesTest {
     )
 
     // ── 匯出診斷資料 ──
+
+    /** NPU 供電：影片省電、即時全速；自己選的只在專業模式有用。 */
+    @Test
+    fun npuPowerFollowsTheAdviceInSimpleMode() {
+        val fresh = Settings()
+        assertEquals(NpuPower.BALANCED, fresh.npuPower(video = true))
+        assertEquals(NpuPower.FULL, fresh.npuPower(video = false))
+        val picked = fresh.copy(npuPowerVideo = NpuPower.HIGH, npuPowerLive = NpuPower.BALANCED)
+        assertEquals(NpuPower.BALANCED to NpuPower.FULL, picked.npuPower(true) to picked.npuPower(false))
+        val pro = picked.copy(proMode = true)
+        assertEquals(NpuPower.HIGH to NpuPower.BALANCED, pro.npuPower(true) to pro.npuPower(false))
+        // 和「溫度比較」測的是同一組模式
+        assertEquals(HeatWay.NPU_BALANCED.powerMode, NpuPower.VIDEO.mode)
+        assertEquals(NpuPower.entries.map { it.mode }, listOf(HeatWay.NPU_BURST, HeatWay.NPU_HIGH, HeatWay.NPU_BALANCED).map { it.powerMode })
+    }
 
     @Test
     fun exportNeverContainsApiKeys() {

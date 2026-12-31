@@ -22,7 +22,7 @@ enum class HeatWay(
     val byDefault: Boolean = false,
 ) {
     /** GenieX 沒指定時就是這個：時脈鎖在最高。 */
-    NPU_BURST("NPU 全速（現在的用法）", "burst", byDefault = true),
+    NPU_BURST("NPU 全速", "burst", byDefault = true),
     NPU_HIGH("NPU 高效能", "high_performance", byDefault = true),
     NPU_BALANCED("NPU 平衡", "balanced", byDefault = true),
     NPU_SAVER("NPU 省電", "power_saver", byDefault = true),

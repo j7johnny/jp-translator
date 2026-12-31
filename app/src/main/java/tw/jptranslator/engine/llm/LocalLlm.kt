@@ -1,5 +1,6 @@
 package tw.jptranslator.engine.llm
 
+import kotlinx.coroutines.delay
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -433,6 +434,23 @@ class LocalLlm(
         cancelledPending += pending.keys
         while (sessions.isNotEmpty()) freeSession(sessions.keys.first())
         backend.trim()
+    }
+
+    /**
+     * 卸載 NPU 上的全部模型，下次載入時 NPU 的工作區會重開（換供電模式）；CPU 上的留著。
+     * 正在背景載入的先等它載完：半路取消的話，等著用它的請求會失敗。
+     * [needed]：輪到的時候再問一次還要不要。
+     */
+    suspend fun reopenNpu(needed: () -> Boolean) {
+        repeat(REOPEN_TRIES) {
+            val done = control {
+                if (pending.isNotEmpty()) return@control false
+                if (needed()) sessions.filterValues { backend.placement(it.handle) == LlmDevice.NPU }.keys.toList().forEach(::freeSession)
+                true
+            }
+            if (done) return
+            delay(REOPEN_WAIT_MS)
+        }
     }
 
     /** 除了 [file] 以外的都卸載（要載很大的模型之前，先把記憶體讓出來）。 */
@@ -998,6 +1016,10 @@ class LocalLlm(
         const val RETRY_FAILED_MS = 60_000L
 
         /** 只解碼完整的 UTF-8 字元，最後半個字元留到下一次。 */
+        /** 等背景載入最多等多久（大模型放上 NPU 要一陣子）；等不到就先不換。 */
+        private const val REOPEN_TRIES = 120
+        private const val REOPEN_WAIT_MS = 500L
+
         internal fun decodeComplete(bytes: ByteArray): String {
             var end = bytes.size
             // 從尾端往回找最後一個字元的起點，檢查它是否完整

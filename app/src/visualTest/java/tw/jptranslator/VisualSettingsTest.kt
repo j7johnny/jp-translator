@@ -1,5 +1,10 @@
 package tw.jptranslator
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.test.onAllNodesWithText
+import tw.jptranslator.ui.settings.NpuPowerGroup
+import tw.jptranslator.core.NpuPower
 import android.graphics.BitmapFactory
 import androidx.compose.material3.Surface
 import tw.jptranslator.ui.settings.HeatReportContent
@@ -467,6 +472,30 @@ class VisualSettingsTest(dark: Boolean) : VisualBase(dark) {
 
     @Test
     fun heatDone() = heatShot("S9-heat-done", heat.copy(result = heatResult()), toBottom)
+
+    /** NPU 供電：專業模式才有，選了會存起來；簡易模式沒有這一組。 */
+    @Test
+    fun npuPower() {
+        pro()
+        shot(
+            "S9-settings-npu-power",
+            before = {
+                rule.onNodeWithText("影片轉字幕").assertExists()
+                rule.onAllNodesWithText("高效能")[1].performClick()
+                rule.waitForIdle()
+            },
+        ) {
+            val s by g.settings.state.collectAsState()
+            Surface {
+                NpuPowerGroup(s.npuPowerVideo, s.npuPowerLive, { p -> g.settings.update { it.copy(npuPowerVideo = p) } }, { p -> g.settings.update { it.copy(npuPowerLive = p) } })
+            }
+        }
+        assertEquals(NpuPower.HIGH, g.settings.current.npuPowerLive)
+        assertEquals(NpuPower.BALANCED, g.settings.current.npuPowerVideo)
+        val context = RuntimeEnvironment.getApplication()
+        g.settings.flush()
+        assertEquals(NpuPower.HIGH, SettingsStore(context).current.npuPowerLive)
+    }
 
     /** 溫度變化平常收著，按了才展開。 */
     @Test

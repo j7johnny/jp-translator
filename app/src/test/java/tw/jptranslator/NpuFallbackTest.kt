@@ -1,5 +1,7 @@
 package tw.jptranslator
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +42,11 @@ class NpuFallbackTest {
         var halfFirst = false
         override var hung = false
 
+        /** 現在想用的供電模式；工作區開著時是當初開的那個。 */
+        var power = "burst"
+        private var opened = ""
+        override val openPower: String? get() = opened.takeIf { live.isNotEmpty() }
+
         /** 載入、翻譯、關閉的當下呼叫。 */
         var whileUsing: () -> Unit = {}
         val live = HashSet<Long>()
@@ -48,6 +55,7 @@ class NpuFallbackTest {
         override fun load(path: String, nCtx: Int, threads: Int, threadsBatch: Int, slots: Int, gpuLayers: Int): Long {
             whileUsing()
             if (loadFails || hung) { lastError = "壞了"; return 0 }
+            if (live.isEmpty()) opened = power
             return next.getAndIncrement().also { live += it }
         }
         override fun free(handle: Long) { whileUsing(); check(live.remove(handle)) { "$name 沒有 $handle" } }
@@ -88,6 +96,50 @@ class NpuFallbackTest {
         assertEquals(LlmDevice.NPU, llm.placementOf(model(LlmDevice.AUTO)))
         assertEquals(LlmDevice.CPU, llm.placementOf(model(LlmDevice.CPU)))
         assertFalse(routing.npuFailed(file.path))
+    }
+
+    /** 換供電模式：只卸 NPU 上的，下次載入時才是新的模式；一樣的、不能重開的都不動。 */
+    @Test
+    fun powerModeChangesOnlyWhenTheNpuIsReopened() = runBlocking {
+        var ocr = false
+        val routing = RoutingLlmBackend(cpu, npu, gate, shared = { ocr })
+        val llm = LocalLlm(routing, budget = { LlmBudget(3, Long.MAX_VALUE) })
+        suspend fun say(d: LlmDevice) = llm.generate(model(d), Sampling(), 8) { "x" }
+        suspend fun fit() = llm.reopenNpu { routing.npuPower != null && routing.npuPower != npu.power && routing.npuCanReopen }
+        assertEquals(null, routing.npuPower)
+        say(LlmDevice.AUTO)
+        say(LlmDevice.CPU)
+        assertEquals("burst", routing.npuPower)
+        fit()
+        assertTrue("一樣的不用重新載入", llm.isReady(model(LlmDevice.AUTO)))
+        // 影片開始：換成平衡
+        npu.power = "balanced"
+        fit()
+        assertFalse(llm.isReady(model(LlmDevice.AUTO)))
+        assertTrue("CPU 上的留著", llm.isReady(model(LlmDevice.CPU)))
+        assertEquals("npu:x", say(LlmDevice.AUTO))
+        assertEquals("balanced", routing.npuPower)
+        // 文字辨識也開著：不能收掉重開，照原本的模式繼續
+        ocr = true
+        npu.power = "burst"
+        fit()
+        assertTrue(llm.isReady(model(LlmDevice.AUTO)))
+        assertEquals("balanced", routing.npuPower)
+        assertEquals("npu:x", say(LlmDevice.AUTO))
+    }
+
+    /** 正在背景載入時要換模式：等它載完再換，正在等它的翻譯不會失敗。 */
+    @Test
+    fun changingPowerWaitsForABackgroundLoad() = runBlocking {
+        var slow = true
+        npu.whileUsing = { if (slow) { slow = false; Thread.sleep(300) } }
+        llm.prefetch(model(LlmDevice.AUTO))
+        npu.power = "balanced"
+        val waiting = async(Dispatchers.Default) { say(LlmDevice.AUTO) }
+        llm.reopenNpu { routing.npuPower == "burst" }
+        assertEquals("npu:x", waiting.await())
+        assertEquals("npu:x", say(LlmDevice.AUTO))
+        assertEquals("balanced", routing.npuPower)
     }
 
     /** 載入翻譯模型時文字辨識也不能碰 NPU（1.9.0-beta3 只有翻譯時會讓開）；用完、失敗後都要讓出來。 */

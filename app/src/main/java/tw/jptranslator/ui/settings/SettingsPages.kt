@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.settings
 
+import tw.jptranslator.core.NpuPower
 import android.content.Intent
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
@@ -373,6 +374,13 @@ fun PerformanceScreen() {
             onMode = { m -> g.settings.update { it.copy(heatMode = m) } },
             onCustom = { h -> g.settings.update { it.copy(heatCustom = h) } },
         )
+        if (pro && g.llmBackend.npuBundled && s.npuEnabled) {
+            NpuPowerGroup(
+                s.npuPowerVideo, s.npuPowerLive,
+                onVideo = { p -> g.settings.update { it.copy(npuPowerVideo = p) } },
+                onLive = { p -> g.settings.update { it.copy(npuPowerLive = p) } },
+            )
+        }
         SettingsGroup(
             "記憶體",
             footer = (if (pro) "留越多個" else "備越多組") + "，換功能時越不用等，但其他 App 可以用的記憶體越少。系統記憶體不夠時會自動只留一個。" +
@@ -427,6 +435,20 @@ fun PerformanceScreen() {
                 body = if (pro) "上下文長度（token）。越長越吃記憶體" else "越長越吃記憶體，一般不用改",
             )
         }
+    }
+}
+
+/** NPU 供電（專業模式）：影片和即時翻譯各選一個。 */
+@Composable
+internal fun NpuPowerGroup(video: NpuPower, live: NpuPower, onVideo: (NpuPower) -> Unit, onLive: (NpuPower) -> Unit) {
+    val choices = NpuPower.entries.map { it to it.label }
+    SettingsGroup(
+        "NPU 供電",
+        footer = "只影響在 NPU 上翻譯的速度和發熱，譯文不變。和全速比：高效能慢約 7%、一句省約 18% 的電；平衡慢約 13%、省約 25%" +
+            "（GalTransl 4B 實測，其他模型可能不同）。兩邊選得不一樣時，影片開始和結束後要重新載入一次翻譯模型。",
+    ) {
+        ChoiceItem("影片轉字幕", choices, video, onVideo, body = "建議「${NpuPower.VIDEO.label}」：連續翻很久，越省電越不容易熱到要休息")
+        ChoiceItem("即時翻譯", choices, live, onLive, body = "建議「${NpuPower.LIVE.label}」：螢幕、相機、對話、即時字幕，反應快比較重要")
     }
 }
 

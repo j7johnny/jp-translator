@@ -9,4 +9,7 @@ interface NpuLlmBackend : LlmBackend {
      * NPU 沒有回應過（見 [WatchedStream]）：卡住的那條執行緒收不回來，這次開 App 不再用 NPU，要重新啟動 App 才會好。
      */
     val hung: Boolean get() = false
+
+    /** NPU 的工作區現在用的供電模式（GenieX 的 power_mode）；沒有開著是 null。工作區全部關掉再開才會換。 */
+    val openPower: String? get() = null
 }

@@ -76,6 +76,12 @@ class GenieXLlmBackend(
     override var hung = false
         private set
 
+    /** 工作區是用哪個供電模式開的。之後再載入的模型共用同一個工作區，給別的模式也不會換。 */
+    @Volatile
+    private var opened: String? = null
+
+    override val openPower: String? get() = opened.takeIf { sessions.isNotEmpty() }
+
     /** 產生文字用的執行緒：和翻譯執行緒分開，NPU 沒有回應時翻譯執行緒才走得掉。 */
     private val generating = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -146,9 +152,10 @@ class GenieXLlmBackend(
         }
         val ctx = nCtx.coerceIn(512, MAX_CTX)
         val batch = NpuPlan.microBatch(bytes)
+        val power = powerMode()
         val config = ModelConfig(
             nCtx = ctx, nThreads = threads, nThreadsBatch = threadsBatch, nBatch = 512, nUBatch = batch, nSeqMax = 1,
-            nGpuLayers = 999, power_mode = powerMode(),
+            nGpuLayers = 999, power_mode = power,
         )
         val t0 = System.nanoTime()
         val errors = ArrayList<String>()
@@ -165,6 +172,7 @@ class GenieXLlmBackend(
             Log.i(TAG, "NPU $file：$loaded")
             lastError = null
             val h = nextHandle.getAndIncrement()
+            if (sessions.isEmpty()) opened = power.ifEmpty { "burst" }
             sessions[h] = Session(llm, path, ctx, bytes, loaded)
             return h
         }

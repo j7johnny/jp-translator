@@ -52,6 +52,12 @@ class RoutingLlmBackend(
     /** 這次開 App 都不能再用 NPU 翻譯了（沒有回應過，或 [npuStale]）。 */
     val npuNeedsRestart: Boolean get() = npuHung || npuStale
 
+    /** NPU 的工作區現在用的供電模式；沒有開著是 null。 */
+    val npuPower: String? get() = npu?.openPower
+
+    /** 工作區現在可以收掉重開（換供電模式）：別的程式也開著、或有模型先留著時不行，見這個類別的說明。 */
+    val npuCanReopen: Boolean get() = !npuNeedsRestart && !shared() && parked.isEmpty()
+
     /** 這次開 App 以來在 NPU 上載入或產生失敗過的模型檔。 */
     private val failedPaths: MutableSet<String> = ConcurrentHashMap.newKeySet()
 

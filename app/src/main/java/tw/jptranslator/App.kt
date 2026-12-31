@@ -1,5 +1,6 @@
 package tw.jptranslator
 
+import tw.jptranslator.core.NpuPower
 import android.content.Intent
 import android.app.ActivityManager
 import android.app.Application
@@ -179,7 +180,10 @@ class AppGraph(val app: Application) {
     @Volatile
     var npuBusyWaitTest: Boolean? = null
 
-    /** 實驗進行中：NPU 用這種供電模式（null 是預設的全速）。下次載入翻譯模型時才會生效。 */
+    /** 現在該用的 NPU 供電模式：處理影片時和平常不一樣。 */
+    private val npuPowerWanted: NpuPower get() = settings.current.npuPower(VideoSubtitleBus.running.value)
+
+    /** 實驗進行中：NPU 用這種供電模式（null 是照設定）。下次載入翻譯模型時才會生效。 */
     @Volatile
     var npuPowerModeTest: String? = null
 
@@ -198,7 +202,7 @@ class AppGraph(val app: Application) {
                 File(app.cacheDir, "cl-cache").apply { mkdirs() }.path,
             )
         },
-        npu = NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }, powerMode = { npuPowerModeTest.orEmpty() }) { what ->
+        npu = NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }, powerMode = { npuPowerModeTest ?: npuPowerWanted.mode }) { what ->
             CrashReporter.note("NPU 沒有回應", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}")
             restartWhenUnused()
         },
@@ -310,6 +314,23 @@ class AppGraph(val app: Application) {
         ) || videoBlocked(job)
     }
 
+    /** 供電模式和現在該用的不一樣，就把 NPU 上的翻譯模型卸掉，下次載入時換過來。換不了的話照原本的用。 */
+    suspend fun fitNpuPower() = llm.reopenNpu {
+        val now = llmBackend.npuPower
+        npuPowerModeTest == null && now != null && now != npuPowerWanted.mode && llmBackend.npuCanReopen
+    }
+
+    /**
+     * [job] 想用的供電模式換不過去：NPU 已經用別的模式開著，文字辨識也開著，不能收掉重開。
+     * 重新開啟 App 就可以；不方便的話照原本的模式翻也沒有問題，只是比較熱。
+     */
+    fun npuPowerStuck(job: VideoJob): Boolean {
+        val spec = videoModel(job) ?: return false
+        val s = videoChoice(job)?.let { settings.current.withDevice(UseCase.VIDEO_SUBTITLE, it.device) } ?: settings.current
+        val now = llmBackend.npuPower ?: return false
+        return now != s.npuPower(video = true).mode && !llmBackend.npuCanReopen && plannedDevice(UseCase.VIDEO_SUBTITLE, spec, s).wantsNpu
+    }
+
     /** 這次開 App 不能翻 [job] 了：NPU 沒有回應，卡住的大模型還佔著記憶體。 */
     fun videoBlocked(job: VideoJob): Boolean = videoModel(job)?.let { llmBackend.refusal(models.primaryFile(it).path) } != null
 
@@ -378,6 +399,10 @@ class AppGraph(val app: Application) {
         settings.current.let { tw.jptranslator.engine.vision.OverlayStyle.set(it.overlayBlur, it.overlayTint, it.overlayCover) }
         scope.launch {
             settings.state.collect { tw.jptranslator.engine.vision.OverlayStyle.set(it.overlayBlur, it.overlayTint, it.overlayCover) }
+        }
+        // NPU 供電：影片開始、結束，或改了設定時換
+        scope.launch {
+            combine(VideoSubtitleBus.running, settings.state) { video, s -> s.npuPower(video) }.distinctUntilChanged().drop(1).collect { fitNpuPower() }
         }
         // 溫度的界線改了馬上生效
         scope.launch(Dispatchers.Main) {

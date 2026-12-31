@@ -1,5 +1,6 @@
 package tw.jptranslator.service
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -226,6 +227,8 @@ class VideoSubtitleService : LifecycleService() {
                 alive = { lastAlive = SystemClock.elapsedRealtime() },
                 pace = ::pace,
             )
+            // 影片用的 NPU 供電模式和平常不同：載入翻譯模型之前先換好
+            App.graph.fitNpuPower()
             while (true) {
                 val next = store.jobs.value.firstOrNull { it.phase == VideoJobPhase.QUEUED } ?: break
                 // 電量太低就不開始了：排隊中的全部暫停，充電後再繼續
@@ -803,7 +806,12 @@ class VideoSubtitleService : LifecycleService() {
          */
         private fun restartFirst(context: Context): Boolean {
             if (VideoSubtitleBus.running.value) return false
-            val job = store.jobs.value.firstOrNull { it.phase == VideoJobPhase.QUEUED && App.graph.needsRestart(it) } ?: return false
+            // 只是供電模式換不過去的話不是非重開不可：從通知按「繼續」時 App 不在前面，重開不了，就照原本的模式翻
+            val shown = ActivityManager.RunningAppProcessInfo().also { runCatching { ActivityManager.getMyMemoryState(it) } }
+                .importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+            val job = store.jobs.value.firstOrNull {
+                it.phase == VideoJobPhase.QUEUED && (App.graph.needsRestart(it) || (shown && App.graph.npuPowerStuck(it)))
+            } ?: return false
             // 重新開啟之後就讀不到的影片（沒有長期讀取權限）：只能就這樣試
             val readable = context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
             if (store.jobs.value.any { it.phase == VideoJobPhase.QUEUED && it.uri !in readable }) return false

@@ -1,5 +1,6 @@
 package tw.jptranslator.engine.video
 
+import tw.jptranslator.core.NpuPower
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
@@ -247,9 +248,17 @@ class VideoSubtitleRunner(
         // 自己挑的那一份（只重翻其中幾句）：卡片上的名稱不動，每一句各自記是誰翻的
         val mixed = initial.mixBase != null
         val translator = JobTranslator(id, choice, from, cloud, mixed)
+        // 實際用的供電模式記一次（換不過去時和設定的不一樣）
+        var powerLogged = false
         val lane = TranslateLane(
             id, store, saved, translator, alive,
-            pace = { pace(id, Work.TRANSLATE, it) },
+            pace = {
+                if (!powerLogged) {
+                    powerLogged = true
+                    NpuPower.of(graph.llmBackend.npuPower)?.let { p -> log.i(id, "NPU 供電：${p.label}") }
+                }
+                pace(id, Work.TRANSLATE, it)
+            },
             to = initial.options.to,
             by = { if (mixed) translator.shown else null },
         )
