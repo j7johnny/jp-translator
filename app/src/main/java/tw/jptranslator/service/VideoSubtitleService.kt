@@ -175,6 +175,22 @@ class VideoSubtitleService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         lastStartId = startId
 
+        // 安全模式時按了留在通知列的「繼續」「取消」：工作清單讀不到，什麼都不做。
+        // 「繼續」是用前景服務送來的，一定要先呼叫 startForeground 才能結束，否則系統會讓 App 當掉
+        if (!App.ready) {
+            ensureChannels(this)
+            runCatching {
+                val notification = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+                    .setSmallIcon(R.drawable.ic_notification).setContentTitle("背景處理").build()
+                ServiceCompat.startForeground(
+                    this, NOTIFICATION_ID, notification,
+                    if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST,
+                )
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         if (intent?.action == ACTION_CANCEL) {
             // 通知上的「取消」是用一般的 startService 送來的，不需要（也不一定能）變成前景服務
             val jobId = intent.getStringExtra(EXTRA_JOB_ID)
@@ -476,6 +492,10 @@ class VideoSubtitleService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        if (!App.ready) {
+            super.onDestroy()
+            return
+        }
         // 被系統或使用者停掉：取消進行中的工作（會被標成「已取消」，進度有存檔，可以繼續）
         worker?.cancel()
         worker = null

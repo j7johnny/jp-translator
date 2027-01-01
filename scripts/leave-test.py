@@ -334,9 +334,43 @@ def live():
         leaves(f"{name}：停止之後收掉")
     ok("字幕寫進留下的檔案", "番線" in sh(f"cat {LEFT}"))
     launch("--es tab subtitles")
-    ok("回來：字幕還在", wait_for("譯", 20) and find("番線に電車", part=True) is not None, texts()[:30])
+    ok("回來：字幕還在", tap("全部", tries=12, part=True), texts()[:30])
+    # 清單在畫面下面，往下捲才看得到
+    for _ in range(4):
+        if find("番線に電車", part=True) is not None:
+            break
+        sh(f"input swipe {W // 2} {H * 6 // 10} {W // 2} {H * 3 // 10} 300")
+        time.sleep(1)
+    ok("回來：看得到那幾句", find("番線に電車", part=True) is not None, texts()[:30])
     shot("lines back")
     ok("沒有跳出當機紀錄", find("意外關閉", part=True) is None)
+    safe_mode()
+
+
+def safe_mode():
+    """一打開就閃退，下次是安全模式（沒有建立任何元件）：按留在通知列的按鈕不能再當一次。"""
+    sh(f"kill -SEGV {pid()}")
+    time.sleep(4)
+    data = f"/data/data/{PKG}"
+    marker = f"{data}/files/crash/starting"
+    sh(f"date +%s000 > {marker}; chown $(stat -c %u:%g {data}) {marker}; restorecon {marker}")
+    launch()
+    ok("安全模式：打開了", wait_for("上次打開時閃退了", 10), texts()[:10])
+    shot("safe mode")
+    sh("logcat -b crash -c")
+    p = pid()
+    for service, action, how in (
+        ("SubtitleService", "tw.jptranslator.subtitles.STOP", "startservice"),
+        ("ScreenTranslateService", "tw.jptranslator.screen.STOP", "startservice"),
+        ("VideoSubtitleService", "tw.jptranslator.video.CANCEL", "startservice"),
+        ("VideoSubtitleService", "tw.jptranslator.video.RESUME", "start-foreground-service"),
+    ):
+        sh("logcat -b events -c")
+        said = sh(f"am {how} -n {PKG}/tw.jptranslator.service.{service} -a {action} 2>&1")
+        time.sleep(8)
+        created = any("am_create_service" in l and service in l for l in sh("logcat -d -b events").splitlines())
+        crash = [l for l in sh("logcat -d -b crash").splitlines() if "Exception" in l or "FATAL" in l]
+        ok(f"安全模式：按通知上的 {action.split('.', 2)[2]}，不會當掉", created and pid() == p and not crash, f"建立 {created}，{said.strip()[-120:]} {crash[:3]}")
 
 
 def file():
