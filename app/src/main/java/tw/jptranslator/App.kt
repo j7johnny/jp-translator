@@ -13,6 +13,9 @@ import android.content.res.Configuration
 import android.util.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +39,10 @@ import tw.jptranslator.engine.video.VideoJob
 import tw.jptranslator.ui.HomeActivity
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.LeaveWatch
+import tw.jptranslator.core.LeftContent
+import tw.jptranslator.core.LeftPage
+import tw.jptranslator.core.LeftStore
 import tw.jptranslator.core.NativeGuard
 import tw.jptranslator.core.NpuGate
 import tw.jptranslator.core.OpenCC
@@ -203,7 +210,7 @@ class AppGraph(val app: Application) {
      */
     /** 翻譯和文字辨識輪流用 NPU。 */
     private val npuGate = NpuGate()
-    val llmBackend = RoutingLlmBackend(
+    val llmBackend: RoutingLlmBackend = RoutingLlmBackend(
         gate = npuGate,
         cpu = JniLlmBackend {
             LlamaNative.init(
@@ -214,32 +221,13 @@ class AppGraph(val app: Application) {
         },
         npu = NpuBackends.create(app, busyWait = { npuBusyWaitTest ?: settings.current.npuBusyWait }, powerMode = { npuPowerModeTest ?: npuPowerWanted.mode }) { what ->
             CrashReporter.note("NPU 沒有回應", "$what\n\n── 誰用過 NPU ──\n${npuGate.report()}\n\n── NPU 相關記錄 ──\n${npuLog()}")
-            restartWhenUnused()
+            // 卡住的執行緒和模型的記憶體要重新啟動 App 才收得回來：離開 App 之後很快就收掉（見 LeavePlan.STUCK_MS），下次打開會再試 NPU
+            scope.launch(Dispatchers.Main) { leave.refresh() }
         },
         shared = { npuGate.usedByOcr || speechUsesNpu() },
     )
 
     private fun speechUsesNpu() = asr.accelUsed == AsrAccel.NPU
-
-    /**
-     * NPU 沒有回應之後：卡住的執行緒和模型的記憶體要重新啟動 App 才收得回來。
-     * 等使用者離開 App、也沒有字幕或螢幕翻譯在跑時，自己結束；下次打開就是乾淨的（也會再試 NPU）。
-     */
-    private fun restartWhenUnused() {
-        scope.launch {
-            var unused = 0
-            while (true) {
-                delay(5_000)
-                val me = ActivityManager.RunningAppProcessInfo()
-                runCatching { ActivityManager.getMyMemoryState(me) }
-                unused = if (me.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) unused + 1 else 0
-                if (unused >= 3) {
-                    Log.w("App", "NPU 沒有回應過，現在沒有人在用：結束 App，下次重新開始")
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                }
-            }
-        }
-    }
 
     /**
      * 上次是在 NPU 上載入或翻譯時被關掉的：這次「自動」先用 CPU，避免一打開就又閃退。
@@ -613,6 +601,72 @@ class AppGraph(val app: Application) {
     }
 
     private val warmedUp = AtomicBoolean(false)
+
+    /** 上次收掉 App 時留下的內容：字幕馬上放回去，翻譯頁的等那一頁回來再拿（[takeLeftPage]）。 */
+    private val leftStore = LeftStore(File(app.filesDir, "left.json"))
+    internal var leftPage: LeftPage? = null
+
+    /** 翻譯頁現在的內容；那一頁不在了（從最近使用的 App 滑掉）是 null。 */
+    var translatePage: (() -> LeftPage)? = null
+
+    /** 相機停在一張照片上：回來還要看，多留一下。 */
+    @Volatile
+    var photoOpen = false
+
+    init {
+        leftStore.take().let {
+            if (it.subtitles.isNotEmpty()) SubtitleBus._lines.value = it.subtitles
+            leftPage = it.page
+        }
+    }
+
+    /** 收掉之前翻譯頁的內容（只拿得到一次）。 */
+    fun takeLeftPage(): LeftPage? = leftPage.also { leftPage = null }
+
+    /** 沒在用的時候把 App 整個收掉。要排在所有會「正在做事」的元件後面。 */
+    val leave: LeaveWatch = LeaveWatch(
+        app, scope,
+        mode = { settings.current.leaveMode },
+        used = { warmedUp.get() },
+        running = {
+            listOfNotNull(
+                "即時字幕".takeIf { SubtitleBus.running.value },
+                "螢幕翻譯".takeIf { ScreenTranslateBus.running.value },
+                "影片、文件".takeIf { VideoSubtitleBus.running.value },
+                "下載".takeIf { models.hasActiveDownloads },
+                "測速、實驗、NPU 檢測".takeIf { measuring },
+                "自我測試".takeIf { selfTest.state.value.running },
+            )
+        },
+        stuck = { llmBackend.npuHung },
+        // 測速的結果只在記憶體裡：剛測完切出去貼給別人，回來還要看得到
+        returning = { photoOpen || benchmark.state.value.rows.isNotEmpty() },
+        save = {
+            leftStore.write(LeftContent(withContext(Dispatchers.Main) { translatePage?.invoke() } ?: leftPage ?: LeftPage(), SubtitleBus.lines.value))
+            settings.flush()
+            VideoSubtitleBus.store.flush()
+            AppLog.i("App", "離開一陣子了，也沒有工作在跑：收掉 App，把記憶體和 NPU 還給手機")
+            AppLog.drain()
+            NativeGuard.leaving()
+        },
+        exit = { exit() },
+    )
+
+    /** 結束 App。測試裡換成別的。 */
+    var exit: () -> Unit = { android.os.Process.killProcess(android.os.Process.myPid()) }
+
+    init {
+        leave.start(
+            SubtitleBus.running, ScreenTranslateBus.running, VideoSubtitleBus.running, models.states,
+            benchmark.state, experiments.state, npuCheck.progress, selfTest.state,
+            settings.state.map { it.leaveMode }.distinctUntilChanged(),
+        )
+    }
+
+    /** 沒有服務、但要做完的工作（重新匯出字幕檔、匯入模型…）：做完之前不會收掉 App。 */
+    fun work(name: String, block: suspend CoroutineScope.() -> Unit): Job = scope.launch(Dispatchers.IO) {
+        leave.holds.during(name) { coroutineScope(block) }
+    }
 
     /** 使用者現在在用哪一種（看著的分頁、剛開始的字幕或螢幕翻譯）：它要的模型先在背景載好。 */
     private val focus = MutableStateFlow<UseCase?>(null)

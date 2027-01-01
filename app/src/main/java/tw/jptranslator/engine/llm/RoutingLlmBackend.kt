@@ -259,7 +259,7 @@ class RoutingLlmBackend(
     private companion object {
         private const val STUCK = "NPU 沒有回應，剛才的大模型還佔著記憶體，再載一份會不夠用。重新開啟 App 就會恢復"
 
-        private const val STALE = "NPU 的工作區已經關閉，重新開啟 App 後會再用 NPU"
+        private const val STALE = "NPU 已經關閉，重新開啟 App 後會再用"
 
         /** 文字辨識的一種大小最久編譯約 6 秒。 */
         const val LOAD_WAIT_MS = 20_000L

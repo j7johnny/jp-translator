@@ -193,9 +193,9 @@ class DraftMachine(
 
 /** 草稿卡最下面那一行小字。 */
 fun draftNote(draft: Draft): String = when (draft.phase) {
-    DraftPhase.WAITING -> "草稿・停止輸入 0.5 秒後自動翻"
-    DraftPhase.TRANSLATING -> "草稿・翻譯中…"
-    DraftPhase.DONE -> "草稿・按送出定稿"
-    DraftPhase.TOO_LONG -> "草稿・按送出開始翻譯"
-    DraftPhase.FAILED -> "草稿・這次沒翻出來，按送出再試一次"
+    DraftPhase.WAITING -> "還沒送出・停止輸入 0.5 秒後自動翻"
+    DraftPhase.TRANSLATING -> "還沒送出・翻譯中…"
+    DraftPhase.DONE -> "暫時的譯文・按送出確定"
+    DraftPhase.TOO_LONG -> "還沒送出・按送出開始翻譯"
+    DraftPhase.FAILED -> "還沒送出・這次沒翻出來，按送出再試一次"
 }

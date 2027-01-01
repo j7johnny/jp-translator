@@ -150,6 +150,7 @@ class VideoSubtitleService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+        App.graph.leave.holds.begin("影片、文件")
         // 每秒看一次要不要更新通知；每 10 分鐘把喚醒鎖續期。
         // 工作太久沒有進展（讀不到影片、模型沒有回應）就整個停下來，不會一直佔著 CPU 不讓手機休眠
         lifecycleScope.launch {
@@ -484,6 +485,7 @@ class VideoSubtitleService : LifecycleService() {
         VideoSubtitleBus._running.value = false
         releaseWakeLock()
         store.persist()
+        App.graph.leave.holds.end("影片、文件")
         super.onDestroy()
     }
 
@@ -702,7 +704,7 @@ class VideoSubtitleService : LifecycleService() {
             return when (to.level) {
                 HeatLevel.COOL -> "溫度降下來了，恢復全速$temp"
                 HeatLevel.WARM -> if (from > HeatLevel.WARM) "降溫了一些，稍微放慢$temp" else "有點熱，稍微放慢$temp"
-                HeatLevel.HOT -> if (from == HeatLevel.STOP) "降溫了，用一半的速度繼續$temp" else "偏熱，做一半休息一半$temp"
+                HeatLevel.HOT -> if (from == HeatLevel.STOP) "降溫了，用一半的速度繼續$temp" else "偏熱，翻一下停一下來降溫$temp"
                 HeatLevel.STOP -> "太熱，暫停降溫$temp"
             }
         }
@@ -750,10 +752,10 @@ class VideoSubtitleService : LifecycleService() {
             )
             log.i(id, "加入：${options.sourceLang?.label ?: "自動判斷"}・${options.outputMode.name}" + (options.asrModelId?.let { "・語音模型 $it" } ?: ""))
             // 檔名和長度在背景查，查到就更新（排隊中的工作也看得到正確的名稱）
-            App.graph.scope.launch(Dispatchers.IO) {
+            App.graph.work("影片、文件") {
                 SubtitleExporter(app).displayName(uri)?.let { name -> store.update(id) { it.copy(displayName = name) } }
                 // 字幕檔、文件沒有聲音可以量長度
-                if (kind.imported) return@launch
+                if (kind.imported) return@work
                 runCatching { VideoAudioDecoder.probe(app, uri, options.sourceLang) }.onSuccess { info ->
                     store.update(id, save = true) { if (it.durationMs == 0L) it.copy(durationMs = info.durationMs) else it }
                 }
@@ -850,7 +852,7 @@ class VideoSubtitleService : LifecycleService() {
             val action = when (state.level) {
                 HeatLevel.COOL -> null
                 HeatLevel.WARM -> "有點熱，稍微放慢"
-                HeatLevel.HOT -> "偏熱，做一半休息一半"
+                HeatLevel.HOT -> "偏熱，翻一下停一下來降溫"
                 HeatLevel.STOP -> "太熱，先停下來降溫，會自動繼續"
             }
             val hint = if (charging && state.level >= HeatLevel.HOT) "（邊充電比較熱，可以先拔掉）" else ""
@@ -906,7 +908,7 @@ class VideoSubtitleService : LifecycleService() {
         ) {
             val app = context.applicationContext
             val work = VideoSubtitleBus.activeWork[jobId]
-            App.graph.scope.launch(Dispatchers.IO) {
+            App.graph.work("影片、文件") {
                 // 剛按暫停：等它真的停下來，免得還在寫舊的譯文
                 work?.join()
                 val ok = runCatching { store.retranslate(jobId, llmModelId, llmDevice, all, cloud) }
@@ -922,7 +924,7 @@ class VideoSubtitleService : LifecycleService() {
         fun useVersion(context: Context, jobId: String, versionId: Int, say: ((String) -> Unit)? = null) {
             val app = context.applicationContext
             val work = VideoSubtitleBus.activeWork[jobId]
-            App.graph.scope.launch(Dispatchers.IO) {
+            App.graph.work("影片、文件") {
                 work?.join()
                 val job = runCatching { store.useVersion(jobId, versionId) }.onFailure { Log.w(TAG, "不能換回", it) }.getOrNull()
                 if (job != null) log.i(jobId, "換成另一份譯文：${job.translatorName}")
@@ -948,7 +950,7 @@ class VideoSubtitleService : LifecycleService() {
         fun pick(context: Context, jobId: String, picks: Map<Int, Int>, say: ((String) -> Unit)? = null) {
             val app = context.applicationContext
             val work = VideoSubtitleBus.activeWork[jobId]
-            App.graph.scope.launch(Dispatchers.IO) {
+            App.graph.work("影片、文件") {
                 work?.join()
                 val before = store.get(jobId)
                 val result = runCatching { store.pick(jobId, picks) }.onFailure { Log.w(TAG, "不能挑", it) }.getOrNull()
@@ -969,7 +971,7 @@ class VideoSubtitleService : LifecycleService() {
 
         private fun exportSoon(app: Context, jobId: String) {
             pendingExport.remove(jobId)?.cancel()
-            pendingExport[jobId] = App.graph.scope.launch(Dispatchers.IO) {
+            pendingExport[jobId] = App.graph.work("影片、文件") {
                 delay(EXPORT_DELAY_MS)
                 runCatching { reexport(app, jobId) }.onFailure { Log.w(TAG, "重新匯出失敗", it) }
             }
@@ -990,7 +992,7 @@ class VideoSubtitleService : LifecycleService() {
         ) {
             val app = context.applicationContext
             val work = VideoSubtitleBus.activeWork[jobId]
-            App.graph.scope.launch(Dispatchers.IO) {
+            App.graph.work("影片、文件") {
                 work?.join()
                 pendingExport.remove(jobId)?.cancel()
                 val ok = runCatching { store.redo(jobId, indices, llmModelId, llmDevice, cloud) }
@@ -1016,7 +1018,7 @@ class VideoSubtitleService : LifecycleService() {
             val job = store.get(jobId) ?: return
             val work = VideoSubtitleBus.activeWork[jobId]
             cancel(jobId)
-            App.graph.scope.launch(Dispatchers.IO) {
+            App.graph.work("影片、文件") {
                 // 等它真的停下來再刪，免得刪完又被寫回來
                 work?.join()
                 store.remove(jobId)

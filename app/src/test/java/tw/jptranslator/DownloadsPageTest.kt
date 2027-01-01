@@ -472,7 +472,7 @@ class DownloadsPageTest {
     @Test
     fun npuFallbackReasonIsSpelledOut() {
         assertNull(npuFallbackReason(hung = false, error = null, crashedLastTime = false))
-        assertEquals("NPU 載入失敗：記憶體不足，這次開 App 都用 CPU", npuFallbackReason(false, "記憶體不足", false))
+        assertEquals("NPU 載入失敗：記憶體不足，重新開啟 App 前都用 CPU", npuFallbackReason(false, "記憶體不足", false))
         assertTrue(npuFallbackReason(true, "x", false)!!.startsWith("NPU 這次沒有回應"))
         assertEquals("上次用 NPU 時 App 被關閉，這次先用 CPU", npuFallbackReason(false, null, true))
     }

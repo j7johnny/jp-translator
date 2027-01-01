@@ -585,7 +585,7 @@ class Experiments(
         val ways = listOf(
             Way("CPU", null) { translator.benchmark(s.llmThreads, s.llmParallel, LlmDevice.CPU) },
             Way("NPU（睡著等，預設）", false) { onNpu() },
-            Way("NPU（空轉等）", true) { onNpu() },
+            Way("NPU（等的時候不休息）", true) { onNpu() },
         )
         // 先各跑一次：載入模型、暖機，不算在結果裡
         val usable = ways.filter { w ->

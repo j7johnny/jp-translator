@@ -124,7 +124,7 @@ class ScreenPageTest {
         val s = Settings(bubbleSize = BubbleSize.LARGE, bubbleTuck = BubbleTuck.MORE, bubbleHolder = true, bubbleHints = false)
         assertEquals(BubbleStyle.from(s), BubbleLook(s.bubbleSize, s.bubbleTuck, s.bubblePull, s.bubbleHolder, s.bubbleHints).style)
         assertEquals(70f, BubbleStyle.from(s).sealDp, 0.001f)
-        assertEquals("大・吃進多一點", lookSummary(s.bubbleSize, s.bubbleTuck))
+        assertEquals("大・藏多一點", lookSummary(s.bubbleSize, s.bubbleTuck))
     }
 
     // ── 除錯資訊的文字 ──

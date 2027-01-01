@@ -214,7 +214,7 @@ private fun MenuAction(text: String, icon: ImageVector, enabled: Boolean = true,
 /**
  * 草稿卡：虛線框，表示還沒定稿（送出後變成實心的正式卡片）。沒有動作、不朗讀。
  * 打字的草稿和收音時聽到的字都用這一個：[source] 是目前的文字，[translation] 是草稿的譯文（[stale]：是舊的，變淡），
- * [note] 是最下面那一行小字（「草稿・停止輸入 0.5 秒後自動翻」「聆聽中」）。
+ * [note] 是最下面那一行小字（「還沒送出・停止輸入 0.5 秒後自動翻」「聆聽中」）。
  */
 @Composable
 internal fun DraftBubble(

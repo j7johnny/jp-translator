@@ -27,6 +27,10 @@ on:
         description: 在模擬器上測螢幕翻譯的疊圖看不看得到原文
         type: boolean
         default: false
+      leave_test:
+        description: 在模擬器上測沒在用時收掉 App（字幕、螢幕翻譯在背景時不會收）
+        type: boolean
+        default: false
       apk_run:
         description: 只測之前某一次執行（run id）建好的 APK，不重新建置
         type: string
@@ -111,13 +115,13 @@ jobs:
         run: python3 scripts/check-apk-libs.py app/build/outputs/apk/release/app-release.apk
 
       - name: 建置疊圖測試
-        if: inputs.overlay_test
+        if: inputs.overlay_test || inputs.leave_test
         run: |
           ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
           mkdir -p overlay-apk
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk overlay-apk/
       - uses: actions/upload-artifact@v4
-        if: inputs.overlay_test
+        if: inputs.overlay_test || inputs.leave_test
         with:
           name: overlay-apk
           path: overlay-apk
@@ -232,6 +236,53 @@ jobs:
           path: out
 
   # 螢幕即時翻譯的疊圖：系統實際疊出來之後看不看得到原文。手動勾選才跑
+  # 沒在用的時候收掉 App（core/LeaveWatch.kt）：在真的 Android 上跑，三組分開。手動勾選才跑
+  leave-test:
+    needs: build
+    if: ${{ !cancelled() && inputs.leave_test && (needs.build.result == 'success' || inputs.apk_run) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 36]
+        part: [idle, live, file]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: overlay-apk
+          path: apk
+          run-id: ${{ inputs.apk_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: 準備模擬器
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          pip install --quiet pillow
+          image="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --licenses > /dev/null || true
+          "$tools/sdkmanager" emulator platform-tools "$image" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME" && echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$tools/avdmanager" create avd --name test --package "$image" --device pixel_6
+      - name: 測試
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mkdir -p out
+          emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+            -memory 6144 -cores 4 -partition-size 8192 > out/emulator.log 2>&1 &
+          python3 -u scripts/leave-test.py apk/app-debug.apk out ${{ matrix.part }} || { status=$?; tail -5 out/emulator.log; exit $status; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: leave-test-${{ matrix.api }}-${{ matrix.part }}
+          path: out
+
   overlay-test:
     needs: build
     if: ${{ inputs.overlay_test && needs.build.result == 'success' }}

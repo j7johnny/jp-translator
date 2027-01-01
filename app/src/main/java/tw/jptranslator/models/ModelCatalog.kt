@@ -650,7 +650,7 @@ object ModelCatalog {
             speed = "慢・一句約 2.3 秒（1.1～5.4 秒）",
             description = "GalTransl 的 7B 版，只會日文翻中文。實測 64 句日常、動作、旅遊、新聞字幕，口語和 4B 差不多自然，偶爾會漏掉半句；" +
                 "多句一起翻時句數比 4B 少出錯。只比 4B 好一點點，想比較的人再下載。" +
-                "檔案大，記憶體 12 GB 以上的手機才適合，不會自動選用，要在各功能上方的引擎晶片自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+                "檔案大，記憶體 12 GB 以上的手機才適合，不會自動選用，要點各功能上方的模型名稱自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
             promptStyle = PromptStyle.GALTRANSL,
             sampling = Sampling(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f),
             files = listOf(hf("SakuraLLM/Sakura-GalTransl-7B-v3.7", "Sakura-Galtransl-7B-v3.7-IQ4_XS.gguf", 4_250_296_192)),
@@ -664,7 +664,7 @@ object ModelCatalog {
             speed = "慢・一句約 4.2 秒（2.1～10.0 秒）",
             description = "SakuraLLM 最新、最大的版本（還是測試版），只會日文翻中文。實測 64 句字幕是 Sakura 家族裡最通順、最少漏意思的，" +
                 "但比 GalTransl 4B 好得不多，時間是 2 倍多，手機上應該會很燙（還沒在手機上試過）。" +
-                "檔案 8.2 GB，記憶體 16 GB 以上的手機才適合，不會自動選用，要在各功能上方的引擎晶片自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
+                "檔案 8.2 GB，記憶體 16 GB 以上的手機才適合，不會自動選用，要點各功能上方的模型名稱自己指定。授權是 CC BY-NC-SA 4.0，只能用在非商業用途。",
             promptStyle = PromptStyle.SAKURA,
             sampling = Sampling(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f),
             files = listOf(hf("SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF", "sakura-14b-qwen3-v2.0beta1-iq4xs.gguf", 8_180_360_480)),

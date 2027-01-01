@@ -155,6 +155,12 @@ object AppLog {
         io?.execute { runCatching { f.appendText(out) } }
     }
 
+    /** 等檔案寫完（要結束 App 之前）。 */
+    fun drain() {
+        flush()
+        runCatching { io?.submit {}?.get() }
+    }
+
     /** 這一次開 App 以來的紀錄（舊的在前）。 */
     @Synchronized
     fun snapshot(): List<Line> = lines.toList()

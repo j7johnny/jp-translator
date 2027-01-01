@@ -29,6 +29,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -105,8 +106,8 @@ internal fun GlossarySection() {
 private fun GlossaryEditor(initial: Glossary, isNew: Boolean, onDone: () -> Unit) {
     val g = App.graph
     val messenger = LocalMessenger.current
-    var name by remember { mutableStateOf(initial.name) }
-    var text by remember { mutableStateOf(initial.text) }
+    var name by rememberSaveable { mutableStateOf(initial.name) }
+    var text by rememberSaveable { mutableStateOf(initial.text) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
 

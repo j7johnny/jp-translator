@@ -1,5 +1,6 @@
 package tw.jptranslator.ui.translate
 
+import kotlinx.serialization.Serializable
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
 import tw.jptranslator.core.TextDirection
@@ -8,6 +9,7 @@ import tw.jptranslator.engine.translate.TranslationInfo
 // 翻譯頁的資料（設計規格 S2）：打字、貼上、用說的、其他 App 送進來的，都是同一種卡片。純資料和純函式，不碰 Android。
 
 /** 用說的那幾句：語音辨識的除錯資訊（專業模式才顯示）。[device]：CPU／NPU…，拿不到是 null。 */
+@Serializable
 data class SpeechInfo(val model: String, val device: String?, val ms: Long, val audioMs: Long = 0) {
     /** 「SenseVoice・CPU｜辨識 0.06s」。 */
     fun line(): String = (if (device == null) model else "$model・$device") + "｜辨識 " + TranslationInfo.seconds(ms)
@@ -17,6 +19,7 @@ data class SpeechInfo(val model: String, val device: String?, val ms: Long, val 
  * 卡片串裡的一張正式卡片。[from] 是原文的語言（中文的靠右、日文的靠左）。
  * [pending]：還在翻（譯文會一段一段出來）。[error]：翻譯失敗時顯示給使用者的那句話。
  */
+@Serializable
 data class TranslateCard(
     val id: Long,
     val from: Lang,

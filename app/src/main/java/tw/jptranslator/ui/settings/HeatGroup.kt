@@ -90,7 +90,7 @@ internal fun HeatGroup(
             } else {
                 val h = if (mode == HeatMode.RELAXED) HeatLimits.RELAXED else HeatLimits.STANDARD
                 HelpText(
-                    "背景工作：${degrees(h.slow)} 放慢、${degrees(h.half)} 做一半休息一半、${degrees(h.stop)} 停，降到 ${degrees(h.resume)} 繼續\n" +
+                    "背景工作：${degrees(h.slow)} 放慢、${degrees(h.half)} 翻一下停一下、${degrees(h.stop)} 停，降到 ${degrees(h.resume)} 繼續\n" +
                         "即時翻譯：${degrees(h.liveSlow)} 放慢、${degrees(h.livePause)} 暫停",
                     Modifier.padding(start = PagePadding, end = PagePadding, bottom = 12.dp),
                 )

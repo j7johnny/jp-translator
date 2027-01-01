@@ -45,7 +45,7 @@ data class HeatLimits(
     /** 可以調的一項；[range] 是它自己的範圍，停下來的溫度最高就是 [MAX_C]。 */
     enum class Item(val title: String, val body: String?, val range: ClosedFloatingPointRange<Float>) {
         SLOW("開始放慢", "約四分之一的時間在休息", 34f..43f),
-        HALF("放得更慢", "做一半休息一半", 36f..44f),
+        HALF("放得更慢", "翻一下停一下", 36f..44f),
         STOP("停下來降溫", null, 38f..MAX_C),
         RESUME("降到幾度繼續", null, 34f..MAX_C - RESUME_GAP),
         LIVE_SLOW("放慢", "隔久一點才看一次畫面", 36f..44f),

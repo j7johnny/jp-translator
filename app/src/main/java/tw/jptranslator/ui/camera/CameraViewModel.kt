@@ -202,6 +202,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             blocks.translations.collect { t -> _ui.update { it.copy(translations = t) } }
         }
+        // 停在一張照片上時切出去，多半還會回來看：晚一點才收掉 App（見 LeaveWatch）
+        viewModelScope.launch {
+            _ui.map { it.frozen != null && !it.holding }.distinctUntilChanged().collect { g.photoOpen = it }
+        }
         // 螢幕翻譯那邊換了方向：這裡跟著改
         viewModelScope.launch {
             ScreenTranslateBus.source.collect { setSource(it) }
@@ -280,6 +284,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         leave()
+        g.photoOpen = false
         super.onCleared()
     }
 

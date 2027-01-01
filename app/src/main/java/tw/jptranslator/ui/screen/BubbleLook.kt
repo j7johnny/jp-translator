@@ -256,10 +256,10 @@ internal fun BubbleLookContent(
             body = "把按鈕從邊上往畫面內側拉出來，放開就打開選單",
         )
         SwitchItem(
-            "靠邊時顯示底座",
+            "靠邊時加半圓襯底",
             look.holder,
             { onLook(look.copy(holder = it)) },
-            body = "按鈕後面加一個貼著邊的半圓底座。吃進邊緣時不加也看得出靠在邊上，畫面比較乾淨",
+            body = "按鈕後面多一塊貼著螢幕邊的半圓。選「藏一點」「藏多一點」時不加也看得出靠在邊上，畫面比較乾淨",
         )
         SwitchItem(
             "拖曳時顯示文字提示",

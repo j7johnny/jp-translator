@@ -58,6 +58,7 @@ class SilenceWatch(
  * 一句字幕的除錯資訊（設計規格 S14）：語音模型・運算位置、辨識時間；翻譯模型・運算位置、翻譯時間、新翻還是拿紀錄；
  * 從說完到字幕出來的延遲。專業模式才顯示（字幕頁每一句下面一行、浮動字幕選單打開的那一行），紀錄檔每一句也記同一行。
  */
+@kotlinx.serialization.Serializable
 data class SubtitleTrace(
     /** 「Haas-ja v1.5・CPU」；雲端辨識是「雲端・模型」。 */
     val asr: String = "",

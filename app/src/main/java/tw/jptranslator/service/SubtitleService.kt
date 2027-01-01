@@ -55,6 +55,7 @@ import tw.jptranslator.models.UseCase
 import tw.jptranslator.ui.HomeActivity
 
 /** 一行字幕。[trace]：這一句的除錯資訊（翻好或沒翻成之後才有；專業模式才顯示）。 */
+@kotlinx.serialization.Serializable
 data class SubtitleLine(
     val id: Long,
     val from: Lang,
@@ -120,6 +121,11 @@ class SubtitleService : LifecycleService() {
     private var heardCount = 0
 
     private val silence = SilenceWatch()
+
+    override fun onCreate() {
+        super.onCreate()
+        App.graph.leave.holds.begin("即時字幕")
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
@@ -492,6 +498,7 @@ class SubtitleService : LifecycleService() {
         }
         // 正常聆聽中停止的就清掉說明；停止的原因（例如沒有授權、模型載入失敗）要留在畫面上給使用者看
         if (SubtitleBus._status.value.startsWith(LISTENING)) SubtitleBus._status.value = ""
+        App.graph.leave.holds.end("即時字幕")
         super.onDestroy()
     }
 

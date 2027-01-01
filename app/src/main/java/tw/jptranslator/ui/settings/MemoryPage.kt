@@ -2,6 +2,7 @@ package tw.jptranslator.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import tw.jptranslator.ui.components.HorizontalDivider
 import androidx.compose.material3.Icon
 import tw.jptranslator.ui.components.OutlinedButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import tw.jptranslator.ui.components.TextButton
 import androidx.compose.runtime.Composable
@@ -131,6 +133,56 @@ fun MemorySettingsScreen() {
     )
 }
 
+/** 這一頁下面的詳細說明：（標題，幾點說明）。 */
+private val MEMORY_DETAILS = listOf(
+    "只在這一次使用" to listOf(
+        "相機：從打開相機那一頁，到切到別頁或離開 App。選相簿的照片不算離開。",
+        "螢幕翻譯、即時字幕：從按「開始」，到按「停止」。",
+        "例子：捲下去又捲回來、遊戲選單重複打開，看過的字馬上出現譯文。停止之後就忘記，下次重新翻。",
+        "三個功能各記各的，一個功能最多記 2,000 句，滿了先丟最久沒用到的。",
+        "什麼都不會寫進手機的儲存空間。",
+    ),
+    "跨次保留" to listOf(
+        "上面那些照樣有，另外把翻過的句子存在手機裡。停止、關掉 App、重新開機之後還在。",
+        "例子：每天玩的遊戲、常去的店的菜單，第二天再看到同樣的字，不用翻就直接出現譯文。",
+        "最多存 5,000 句，滿了先丟最久沒用到的。",
+        "會全部清掉的時候：按「清除紀錄」、改成另外兩種、更新 App。",
+        "譯文不滿意時，同一句會一直拿到同樣的譯文。按「清除紀錄」，或把詞加進名詞表，就會重新翻。",
+    ),
+    "不紀錄" to listOf(
+        "同樣的字每次都重新翻，最慢、也最耗電。",
+        "適合不想留下任何內容，或想看同一句不同翻法的時候。",
+    ),
+    "什麼時候會重新翻" to listOf(
+        "字要完全一樣才會直接用。多一個字、少一個標點都算不同的句子。",
+        "換了組合或模型、換了翻譯方向，或改了名詞表裡用到的詞，同樣的字會重新翻，不會拿到舊的譯文。",
+        "即時字幕不看前後文：句子一樣就用同一個譯文，前後文不同時可能不那麼貼切。",
+    ),
+    "不受影響的功能" to listOf(
+        "翻譯頁每一句都重新翻。",
+        "影片、字幕檔、文件有自己的紀錄，從清單移除才會刪掉。",
+    ),
+)
+
+@Composable
+private fun MemoryDetails() {
+    SettingsGroup("詳細說明") {
+        Column(Modifier.padding(horizontal = PagePadding, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            MEMORY_DETAILS.forEach { (title, points) ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall)
+                    points.forEach { point ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("・", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(point, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * 這一頁的畫面（拿狀態就能畫）。
  * [kept]：選「跨次保留」時從檔案讀到的句數和大小；還在讀、或不是跨次保留時是 null。
@@ -189,9 +241,8 @@ internal fun MemorySettingsPage(
                 "紀錄裡是畫面上出現過、聽到過的文字和譯文，只存在這支手機，不會備份、不會上傳。" +
                     if (mode == MemoryMode.KEEP) "改成另外兩種，存在手機裡的會立刻全部刪掉。" else "",
             )
-            HelpText("換了組合、翻譯方向，或改了名詞表裡用到的詞，同樣的字會重新翻，不會拿到舊的譯文。")
-            HelpText("翻譯頁每一句都重新翻；影片轉字幕有自己的工作檔。這兩個不受這個設定影響。")
         }
+        MemoryDetails()
 
         if (usage != null) {
             SettingsGroup("這次用了幾次紀錄", footer = "正在用的功能才有數字：離開相機、停止螢幕翻譯或字幕之後歸零。") {

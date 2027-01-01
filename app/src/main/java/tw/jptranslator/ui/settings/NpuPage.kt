@@ -565,13 +565,13 @@ private fun Note(text: String) {
 /** 專業模式、NPU 加速開著時：每個功能各自選 NPU 或 CPU；文字辨識也可以放 NPU。 */
 @Composable
 private fun PerFeature(state: NpuPageState, actions: NpuPageActions) {
-    SettingsGroup("各功能的翻譯在哪裡算", footer = "「照建議」：沒在 NPU 上實測過的翻譯模型、或 NPU 這次出過問題時，會自動用 CPU。") {
+    SettingsGroup("各功能的翻譯在哪裡算", footer = "「自動」：沒在 NPU 上實測過的翻譯模型、或 NPU 這次出過問題時，會自動用 CPU。") {
         FEATURES.forEach { (useCase, label) ->
             val vision = useCase == UseCase.CAMERA || useCase == UseCase.SCREEN
             val allowed = if (vision) state.visionOk else state.speechOk
             ChoiceItem<LlmDevice?>(
                 label,
-                options = listOf(null to "照建議", LlmDevice.NPU to "NPU", LlmDevice.CPU to "CPU"),
+                options = listOf(null to "自動（建議）", LlmDevice.NPU to "NPU", LlmDevice.CPU to "CPU"),
                 // 檢測裡沒過的那一種用法只會用 CPU（選什麼都一樣），直接顯示 CPU 並鎖住
                 selected = if (allowed) state.devices[useCase] else LlmDevice.CPU,
                 onSelect = { actions.onDevice(useCase, it) },

@@ -59,6 +59,7 @@ enum class Origin(val label: String) {
  * 一句譯文的除錯資訊：誰翻的、在哪裡算、花多久、是新翻還是拿紀錄。專業模式才顯示。
  * [device]：CPU／NPU；雲端和從跨次紀錄拿的是 null。[fellBack]：本來要用 NPU、結果在 CPU 上算的原因。
  */
+@kotlinx.serialization.Serializable
 data class TranslationInfo(
     val model: String,
     val device: String?,
@@ -514,7 +515,7 @@ class TranslationService(
             val retry = llmModel(spec, useCase, choice)
             if (early != null || model.device?.wantsNpu != true || retry.device != LlmDevice.CPU) throw e
             fellBack = "在 NPU 上翻譯失敗：${e.message ?: e.javaClass.simpleName}"
-            AppLog.w("模型", "${spec.name} 在 NPU 上翻譯失敗 → 這一句改用 CPU 重翻，這次開 App 都用 CPU", AppLog.cause(e))
+            AppLog.w("模型", "${spec.name} 在 NPU 上翻譯失敗 → 這一句改用 CPU 重翻，重新開啟 App 前都用 CPU", AppLog.cause(e))
             run(retry)
         }
         // 小模型有時把人名照抄成原文：換成名詞表的譯文

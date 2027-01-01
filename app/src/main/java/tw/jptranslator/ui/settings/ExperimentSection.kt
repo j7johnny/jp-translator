@@ -145,10 +145,10 @@ internal fun ExperimentSection() {
         // 只和 NPU 上的翻譯有關：NPU 加速沒開時列出來也沒有作用
         if (g.llmBackend.npuBundled && s.npuEnabled) {
             SwitchItem(
-                "等 NPU 時空轉",
+                "等 NPU 時不休息",
                 s.npuBusyWait,
                 { v -> g.settings.update { it.copy(npuBusyWait = v) } },
-                body = "關著時睡著等，NPU 翻譯時少佔約半顆 CPU 核心；開著的話，手機閒著時整頁快約 0.5 秒，手機在忙時幾乎沒差。",
+                body = "開著稍快、較耗電：手機閒著時整頁快約 0.5 秒，手機在忙時幾乎沒差。關著時 NPU 翻譯少佔約半顆 CPU 核心。",
             )
         }
     }

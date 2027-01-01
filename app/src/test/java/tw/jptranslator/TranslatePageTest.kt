@@ -181,7 +181,7 @@ class TranslatePageTest {
         // 翻完之後繼續打：舊譯文留著但變淡，等停下來再翻
         b.type("この電車は新宿に行きますか")
         assertEquals(Draft("この電車は新宿に行きますか", Lang.JA, DraftPhase.WAITING, "這班電車在新宿", stale = true), b.draft)
-        assertEquals("草稿・停止輸入 0.5 秒後自動翻", draftNote(b.draft!!))
+        assertEquals("還沒送出・停止輸入 0.5 秒後自動翻", draftNote(b.draft!!))
         b.pass(500)
         assertEquals(DraftPhase.TRANSLATING, b.draft!!.phase)
         assertTrue(b.draft!!.stale)
@@ -306,7 +306,7 @@ class TranslatePageTest {
         b.pass(500)
         // 停了 0.5 秒：草稿卡出現，但不翻，寫「按送出開始翻譯」
         assertEquals(Draft(long, Lang.ZH, DraftPhase.TOO_LONG), b.draft)
-        assertEquals("草稿・按送出開始翻譯", draftNote(b.draft!!))
+        assertEquals("還沒送出・按送出開始翻譯", draftNote(b.draft!!))
         assertTrue(b.started.isEmpty())
 
         // 刪到夠短：又會自動翻
@@ -392,7 +392,7 @@ class TranslatePageTest {
             pass(500)
             m.onFailed(started[0].ticket)
             assertEquals(DraftPhase.FAILED, draft!!.phase)
-            assertEquals("草稿・這次沒翻出來，按送出再試一次", draftNote(draft!!))
+            assertEquals("還沒送出・這次沒翻出來，按送出再試一次", draftNote(draft!!))
             assertNull(m.submit("麻煩結帳", Lang.ZH).first)
         }
     }
@@ -432,7 +432,7 @@ class TranslatePageTest {
     fun draftNotesCoverEveryPhase() {
         val notes = DraftPhase.entries.map { draftNote(Draft("字", Lang.ZH, it)) }
         assertEquals(DraftPhase.entries.size, notes.toSet().size)
-        assertTrue(notes.all { it.startsWith("草稿・") })
+        assertTrue(notes.all { it.startsWith("還沒送出・") || it == "暫時的譯文・按送出確定" })
     }
 
     // ── 卡片、上下文 ──

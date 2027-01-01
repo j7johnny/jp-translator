@@ -168,7 +168,7 @@ internal fun heatTitle(level: HeatLevel?, batteryC: Float?): String {
 /** 量表下面那一句：現在因為溫度在做什麼、要不要做什麼。 */
 internal fun heatAdvice(level: HeatLevel?, charging: Boolean?): String? = when (level) {
     HeatLevel.WARM -> "有點熱，稍微放慢。"
-    HeatLevel.HOT -> "偏熱，做一半休息一半。" + if (charging == true) "邊充電比較熱，可以先拔掉。" else ""
+    HeatLevel.HOT -> "偏熱，翻一下停一下來降溫。" + if (charging == true) "邊充電比較熱，可以先拔掉。" else ""
     HeatLevel.STOP -> "太熱，先停下來降溫，涼了會自己繼續。" + if (charging == true) "邊充電比較熱，可以先拔掉。" else ""
     else -> null
 }

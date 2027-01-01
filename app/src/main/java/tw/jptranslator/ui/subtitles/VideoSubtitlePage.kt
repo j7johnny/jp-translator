@@ -812,7 +812,7 @@ internal fun VideoOptionsContent(options: VideoOptionsState, pending: Int = 0, o
                     lang == null -> "用 $normal。${Lang.JA.label}的影片選「${Lang.JA.label}」，才能用最準的 ${ready.quickName}。"
                     normalIsQuick -> "用 $normal：戲劇、動畫、歌曲、有配樂時錯字都最少，也比較不燙。"
                     else -> "用 $normal。"
-                } + "要換模型，點這一頁上面的引擎晶片。",
+                } + "要換模型，點這一頁上面的模型名稱。",
             )
         }
 

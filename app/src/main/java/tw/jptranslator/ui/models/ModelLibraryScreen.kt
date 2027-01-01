@@ -83,6 +83,7 @@ fun ModelLibraryScreen(kind: ModelKind) {
             importProgress = 0f
             // 用 App 層級的 scope：匯入幾 GB 的檔案要一段時間，離開這一頁不應該中斷
             g.scope.launch(Dispatchers.Main) {
+                g.leave.holds.begin("匯入模型")
                 try {
                     val spec = g.models.importGguf(uri, null) { p -> importProgress = p }
                     // 「自動」不會挑自己匯入的模型：匯入了就是要用，先指定給所有功能
@@ -93,6 +94,7 @@ fun ModelLibraryScreen(kind: ModelKind) {
                 } catch (e: Throwable) {
                     messenger.show(e.message ?: "匯入失敗")
                 } finally {
+                    g.leave.holds.end("匯入模型")
                     importProgress = null
                 }
             }

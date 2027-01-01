@@ -26,6 +26,7 @@ import tw.jptranslator.App
 import tw.jptranslator.core.AppLog
 import tw.jptranslator.core.ContextLine
 import tw.jptranslator.core.Lang
+import tw.jptranslator.core.LeftPage
 import tw.jptranslator.core.TextDirection
 import tw.jptranslator.engine.audio.AudioSources
 import tw.jptranslator.engine.audio.SpeechEvent
@@ -39,7 +40,8 @@ import tw.jptranslator.ui.common.EngineInfo
 
 /**
  * 「翻譯」頁（設計規格 S2）：打字、貼上、用說的、其他 App 送進來的文字，都進同一串卡片。
- * 用的是「對話」這個功能的模型（兩個方向都要會、要快）。卡片只留在記憶體裡，關掉 App 就沒有了。
+ * 用的是「對話」這個功能的模型（兩個方向都要會、要快）。卡片只留在記憶體裡，從最近使用的 App 滑掉就沒有了；
+ * App 放著不用、自己收掉的話（見 LeaveWatch）回來時還在。
  */
 class TranslateViewModel(app: Application) : AndroidViewModel(app) {
     private val g = App.graph
@@ -89,7 +91,11 @@ class TranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     private val direction: TextDirection get() = g.settings.current.textDirection
 
+    /** 收掉 App 之前要留下來的內容。 */
+    private val keep: () -> LeftPage = { LeftPage(_cards.value, input.text) }
+
     init {
+        g.translatePage = keep
         // 開始處理影片：收音停掉（這一頁會換成「先停用」的說明）
         viewModelScope.launch {
             VideoSubtitleBus.running.collect { if (it && _listening.value != null) cancelListening() }
@@ -98,6 +104,14 @@ class TranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     fun consumeMessage() {
         _message.value = null
+    }
+
+    /** 收掉之後又打開：放回當時的卡片和輸入框；當時還沒翻完的重新翻。 */
+    fun putBack(page: LeftPage) {
+        if (_cards.value.isNotEmpty()) return
+        nextId = maxOf(nextId, (page.cards.maxOfOrNull { it.id } ?: 0) + 1)
+        restore(page.cards)
+        if (input.text.isEmpty() && page.input.isNotEmpty()) onInput(TextFieldValue(page.input, TextRange(page.input.length)))
     }
 
     // ── 輸入框和草稿 ──
@@ -472,6 +486,7 @@ class TranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         cancelListening()
+        if (g.translatePage === keep) g.translatePage = null
         super.onCleared()
     }
 

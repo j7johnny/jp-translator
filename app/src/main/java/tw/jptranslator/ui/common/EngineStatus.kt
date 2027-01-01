@@ -139,8 +139,8 @@ data class EngineRow(
  * 都沒有就是 null（照計畫在用，或本來就設定成 CPU）。
  */
 fun npuFallbackReason(hung: Boolean, error: String?, crashedLastTime: Boolean): String? = when {
-    hung -> "NPU 這次沒有回應，這次開 App 都用 CPU（重新開啟 App 會再試）"
-    error != null -> "NPU 載入失敗：${error.trim().trimEnd('。', '.')}，這次開 App 都用 CPU"
+    hung -> "NPU 這次沒有回應，重新開啟 App 前都用 CPU"
+    error != null -> "NPU 載入失敗：${error.trim().trimEnd('。', '.')}，重新開啟 App 前都用 CPU"
     crashedLastTime -> "上次用 NPU 時 App 被關閉，這次先用 CPU"
     else -> null
 }

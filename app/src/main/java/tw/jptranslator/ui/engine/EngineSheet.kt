@@ -483,7 +483,7 @@ private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
         format != null -> "這個檔案的壓縮格式（$format）NPU 不支援，只能用 CPU。"
         !ModelFacts.npuTested(spec) -> "這個模型還沒在 NPU 上實測過，建議用 CPU。"
         g.llmBackend.npuHung -> "NPU 這次沒有回應過，重新開啟 App 後會再試。"
-        g.llmBackend.npuStale -> "NPU 的工作區已經關閉，重新開啟 App 後會再用。"
+        g.llmBackend.npuStale -> "NPU 已經關閉，重新開啟 App 後會再用。"
         g.avoidNpu(spec) -> "上次在 NPU 上翻譯時 App 被關閉，這次先用 CPU。"
         g.speechOnNpu(useCase, settings) -> "語音正在用 NPU，兩個一起用會互搶。"
         else -> null
@@ -500,7 +500,7 @@ private fun DevicePicker(useCase: UseCase, spec: ModelSpec) {
     Column(Modifier.padding(horizontal = PagePadding + 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SegmentedChoice(
             buildList<Pair<LlmDevice?, String>> {
-                add(null to "照建議（${if (rec == LlmDevice.CPU) "CPU" else "NPU"}）")
+                add(null to "自動（${if (rec == LlmDevice.CPU) "CPU" else "NPU"}）")
                 if (format == null) add(LlmDevice.NPU to "NPU")
                 add(LlmDevice.CPU to "CPU")
             },

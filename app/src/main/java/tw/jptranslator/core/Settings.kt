@@ -59,11 +59,11 @@ enum class BubblePull(val label: String, val dp: Float) {
     LONG("長", 80f),
 }
 
-/** 浮動按鈕靠邊時，圓圈吃進螢幕邊多少。 */
+/** 浮動按鈕靠邊時，圓圈藏到螢幕邊外面多少。 */
 enum class BubbleTuck(val label: String) {
-    NONE("整顆露出"),
-    SOME("吃進一點"),
-    MORE("吃進多一點"),
+    NONE("完整顯示"),
+    SOME("藏一點"),
+    MORE("藏多一點"),
 }
 
 /**
@@ -124,7 +124,7 @@ enum class UiSkin(val label: String, val note: String, val hasDark: Boolean) {
     PLAIN("原味", "原本的樣子，乾淨耐看。", true),
     MANGA("漫畫", "墨線、網點、對話框。", true),
     AIZOME("藍染", "暖簾、青海波、白色縫線。", false),
-    SUMI("水墨", "濃墨定稿，淡墨是草稿。", true),
+    SUMI("水墨", "宣紙和毛筆字的樣子。", true),
     TILE("花磚", "老屋的磁磚和鐵窗花。", false),
 }
 
@@ -167,6 +167,8 @@ data class Settings(
     val npuBusyWait: Boolean = false,
     /** 相機、螢幕、即時字幕翻過的句子要不要記。 */
     val memoryMode: MemoryMode = MemoryMode.SESSION,
+    /** 離開 App 之後多久整個收掉，見 [LeaveWatch]。 */
+    val leaveMode: LeaveMode = LeaveMode.MINUTE,
     /**
      * 相機、螢幕翻譯疊在畫面上的譯文（百分比，見 engine/vision/OverlayStyle）：
      * 背景模糊到多遠、模糊完再疊多少底色（100 是整塊純色）。
@@ -467,6 +469,7 @@ class SettingsStore(context: Context) {
             bubbleHolder = prefs.getBoolean("bubbleHolder", d.bubbleHolder),
             bubbleHints = prefs.getBoolean("bubbleHints", d.bubbleHints),
             heatReminder = prefs.getBoolean("heatReminder", d.heatReminder),
+            leaveMode = prefs.getString("leaveMode", null)?.let { v -> LeaveMode.entries.firstOrNull { it.name == v } } ?: d.leaveMode,
             heatMode = prefs.getString("heatMode", null)?.let { v -> HeatMode.entries.firstOrNull { it.name == v } } ?: d.heatMode,
             npuPowerVideo = NpuPower.entries.firstOrNull { it.name == prefs.getString("npuPowerVideo", null) } ?: d.npuPowerVideo,
             npuPowerLive = NpuPower.entries.firstOrNull { it.name == prefs.getString("npuPowerLiveMode", null) },
@@ -597,6 +600,7 @@ class SettingsStore(context: Context) {
             .putBoolean("bubbleHints", s.bubbleHints)
             .putBoolean("heatReminder", s.heatReminder)
             .putString("heatMode", s.heatMode.name)
+            .putString("leaveMode", s.leaveMode.name)
             .putString("npuPowerVideo", s.npuPowerVideo.name)
             // 換了名字：preview8-beta3 沒有「自動」，沒動過的人也存成「全速」
             .putString("npuPowerLiveMode", s.npuPowerLive?.name)

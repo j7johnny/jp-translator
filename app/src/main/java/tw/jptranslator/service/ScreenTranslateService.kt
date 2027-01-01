@@ -244,6 +244,11 @@ class ScreenTranslateService : LifecycleService() {
 
     private val maskPaint = Paint().apply { color = Color.rgb(128, 128, 128) }
 
+    override fun onCreate() {
+        super.onCreate()
+        App.graph.leave.holds.begin("螢幕翻譯")
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         if (intent?.action != ACTION_START) {
@@ -268,7 +273,7 @@ class ScreenTranslateService : LifecycleService() {
         // 影片轉字幕處理中：其他功能先停用
         (VideoSubtitleBus.busyMessage() ?: App.graph.npuCheck.busyMessage())?.let { return fail(it) }
         if (!AndroidSettings.canDrawOverlays(this)) {
-            return fail("需要先開啟「顯示在其他應用程式上層」權限，才能把譯文顯示在螢幕上")
+            return fail("需要先開啟「顯示在其他 App 上層」權限，才能把譯文顯示在螢幕上")
         }
 
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
@@ -355,7 +360,7 @@ class ScreenTranslateService : LifecycleService() {
         if (!b.show()) {
             // 拖曳提示的那層可能已經加上去了
             b.remove()
-            return fail("無法顯示浮動按鈕，請確認已開啟「顯示在其他應用程式上層」權限")
+            return fail("無法顯示浮動按鈕，請確認已開啟「顯示在其他 App 上層」權限")
         }
         bubble = b
 
@@ -1352,6 +1357,7 @@ class ScreenTranslateService : LifecycleService() {
         }
         // 正常執行過才清掉說明文字；啟動失敗、被系統停掉的原因要留在畫面上給使用者看
         if (translator != null && !stoppedBySystem) ScreenTranslateBus._status.value = ""
+        App.graph.leave.holds.end("螢幕翻譯")
         super.onDestroy()
     }
 

@@ -229,6 +229,11 @@
                 android:resource="@xml/subtitle_file_paths" />
         </provider>
 
+        <!-- 沒有在用的時候把 App 收掉的鬧鐘（core/LeaveWatch.kt） -->
+        <receiver
+            android:name=".core.LeaveReceiver"
+            android:exported="false" />
+
         <service
             android:name=".models.DownloadService"
             android:exported="false"

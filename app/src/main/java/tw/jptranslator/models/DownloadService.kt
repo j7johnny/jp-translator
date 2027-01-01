@@ -27,6 +27,11 @@ class DownloadService : LifecycleService() {
 
     private var watching = false
 
+    override fun onCreate() {
+        super.onCreate()
+        App.graph.leave.holds.begin("下載")
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         ensureChannel(this)
@@ -81,7 +86,12 @@ class DownloadService : LifecycleService() {
         stopSelf()
     }
 
-        private fun buildNotification(text: String, progress: Int, max: Int): Notification {
+    override fun onDestroy() {
+        App.graph.leave.holds.end("下載")
+        super.onDestroy()
+    }
+
+    private fun buildNotification(text: String, progress: Int, max: Int): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, HomeActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

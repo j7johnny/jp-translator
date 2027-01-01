@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import tw.jptranslator.App
@@ -20,6 +21,7 @@ import tw.jptranslator.core.StartupGuard
 import tw.jptranslator.service.AppShortcuts
 import tw.jptranslator.service.VideoSubtitleService
 import tw.jptranslator.ui.nav.Tab
+import tw.jptranslator.ui.translate.TranslateViewModel
 import tw.jptranslator.ui.theme.AppTheme
 import tw.jptranslator.ui.theme.isAppDark
 
@@ -49,7 +51,12 @@ class HomeActivity : ComponentActivity() {
             runCatching { Flavors.repair(applicationContext) }
             AppShortcuts.publish(applicationContext)
         }
-        if (savedInstanceState == null) handleIntent(intent)
+        if (savedInstanceState == null) {
+            handleIntent(intent)
+        } else {
+            // App 自己收掉之後又打開（見 LeaveWatch）：翻譯頁的卡片放回去
+            App.graph.takeLeftPage()?.let { ViewModelProvider(this)[TranslateViewModel::class.java].putBack(it) }
+        }
         setContent {
             val settings by App.graph.settings.state.collectAsState()
             AppTheme(settings.themeMode, settings.dynamicColor, settings.skin) {
@@ -83,6 +90,14 @@ class HomeActivity : ComponentActivity() {
         if (VideoSubtitleService.resume(this, id, restarted, withPaused = true) && restarted) {
             Toast.makeText(this, "App 重新開啟了，接著處理影片", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** 從這裡打開的其他畫面（檔案選擇器、擷取螢幕的詢問、系統設定、瀏覽器）都會經過這裡：等一下會回來，不要太快把 App 收掉。 */
+    @Deprecated("Deprecated in Java")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        if (!StartupGuard.safeMode) App.graph.leave.openedOther()
+        @Suppress("DEPRECATION")
+        super.startActivityForResult(intent, requestCode, options)
     }
 
     override fun onNewIntent(intent: Intent) {

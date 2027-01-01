@@ -63,6 +63,7 @@ import tw.jptranslator.R
 import tw.jptranslator.core.Flavor
 import tw.jptranslator.core.Flavors
 import tw.jptranslator.core.AppLog
+import tw.jptranslator.core.LeaveMode
 import tw.jptranslator.core.CrashReporter
 import tw.jptranslator.core.EngineMode
 import tw.jptranslator.core.Settings
@@ -413,6 +414,10 @@ fun PerformanceScreen() {
                 body = if (pro) "要用的翻譯模型還沒載入時，先用已經載入的翻，同時在背景載入" else "要用的那一組還沒準備好時，先用已經備著的翻，同時在背景準備",
             )
         }
+        LeaveGroup(s.leaveMode) { m ->
+            g.settings.update { it.copy(leaveMode = m) }
+            AppLog.i("設定", "離開 App 後：${m.label}")
+        }
         SettingsGroup("運算", footer = "不確定就先到「診斷與實驗」跑一次測速，再照結果調整。改了之後下次翻譯時生效。") {
             SliderItem(
                 if (pro) "翻譯模型執行緒（CPU）" else "翻譯用幾個處理器核心",
@@ -450,6 +455,28 @@ fun PerformanceScreen() {
     }
 }
 
+/** 離開 App、沒有工作在跑之後，多久把 App 整個收掉（見 [LeaveMode]、LeaveWatch）。 */
+@Composable
+internal fun LeaveGroup(mode: LeaveMode, onMode: (LeaveMode) -> Unit) {
+    SettingsGroup(
+        "離開 App 後",
+        footer = "即時字幕、螢幕翻譯、影片、文件和下載不受影響：這些在背景照常執行，結束之後才開始算時間。\n" +
+            "從 App 打開相簿、檔案、設定或瀏覽器，或相機停在一張照片上時，會多等到 10 分鐘。",
+    ) {
+        ChoiceItem(
+            "多久沒用就關閉 App",
+            LeaveMode.entries.map { it to it.label },
+            mode,
+            onMode,
+            body = when (mode) {
+                LeaveMode.MINUTE -> "建議。把記憶體和處理器還給手機；回來時會停在原本那一頁，翻譯要重新準備幾秒"
+                LeaveMode.TEN -> "常在 App 之間切來切去時比較順；這段時間會一直佔著記憶體"
+                LeaveMode.SYSTEM -> "一直佔著記憶體，到系統不夠用時才由系統關閉"
+            },
+        )
+    }
+}
+
 /** 溫度：整數就不寫小數（自訂的界線一格是半度）。 */
 private fun short(c: Float): String = String.format(java.util.Locale.US, "%.1f", c).removeSuffix(".0")
 
@@ -463,7 +490,7 @@ internal fun NpuPowerGroup(video: NpuPower, live: NpuPower?, limits: HeatLimits,
             "（GalTransl 4B 實測）；省電和平衡差不多快，再省一點點（Sakura 14B 實測）。換模式時要重新載入一次翻譯模型；文字辨識也放在 NPU 上時不能中途換。",
     ) {
         ChoiceItem("影片轉字幕", choices, video, onVideo, body = "整部影片都用選的這個，不會中途換。建議「${NpuPower.VIDEO.label}」：越省電，越慢熱到要休息\n" +
-                "不管選哪個，都會照電池溫度自動休息：${short(limits.slow)}°C 放慢、${short(limits.half)}°C 做一半休息一半、" +
+                "不管選哪個，都會照電池溫度自動休息：${short(limits.slow)}°C 放慢、${short(limits.half)}°C 翻一下停一下、" +
                 "${short(limits.stop)}°C 停下來，降到 ${short(limits.resume)}°C 自動繼續（在上面「發熱」調整）")
         ChoiceItem("即時翻譯", listOf<Pair<NpuPower?, String>>(null to "自動") + choices.filter { it.first != NpuPower.SAVER }, live, onLive,
             body = "螢幕、相機、對話、即時字幕。建議「自動」：平常全速，電池到 ${short(limits.npuSaveAt)}°C 改用高效能，降到 ${short(limits.npuFullAt)}°C 再換回來")
