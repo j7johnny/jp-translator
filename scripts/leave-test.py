@@ -45,7 +45,8 @@ class Cloud(http.server.BaseHTTPRequestHandler):
             return self.reply({"text": "電車が来ます"})
         last = json.loads(body)["messages"][-1]["content"]
         text = last if isinstance(last, str) else "圖"
-        out = "\n".join("譯" + l for l in text.strip().splitlines()[-1:])
+        tagged = re.findall(r"<text>(.*?)</text>", text, re.S)
+        out = "\n".join("譯" + l for l in (tagged[-1] if tagged else text).strip().splitlines())
         self.reply({"choices": [{"message": {"role": "assistant", "content": out}, "finish_reason": "stop"}]})
 
     def log_message(self, *a):
@@ -71,6 +72,10 @@ def ok(name, good, detail=""):
         for l in sh("logcat -d -b events -t 600").splitlines():
             if PKG in l and re.search("am_kill|am_proc_died|am_crash|am_anr|am_freeze|am_unfreeze|foreground_service|wm_task_removed", l):
                 print("   ", l[:200])
+        for l in sh("logcat -d -b crash -t 60").splitlines():
+            if re.search("backtrace|#0|#1[0-4]|signal|Exception|Caused|Error|at tw", l):
+                print("      crash", l[31:260])
+        sh("logcat -b crash -c")
         print("    exit-info", " ".join(sh(f"dumpsys activity exit-info {PKG}").split())[:700])
 
 
@@ -180,6 +185,16 @@ def leaves(name, seconds=GONE_IN):
     ok(name, not pid() and "reason=2 " in reason + " ", f"{took:.0f} 秒，{reason or last[:200]}")
 
 
+def clear_recents():
+    """最近使用的 App 全部清除（和一個一個往上滑掉一樣）。按鈕在最左邊，看不到就往右拉。"""
+    for _ in range(6):
+        if tap("Clear all", tries=1, scroll=False):
+            return
+        sh(f"input swipe {W // 4} {H // 2} {W * 9 // 10} {H // 2} 200")
+        time.sleep(1)
+    print("    沒找到「Clear all」", texts()[:20])
+
+
 def settings(**values):
     """App 沒在跑的時候改設定檔。"""
     sh(f"am force-stop {PKG}")
@@ -222,7 +237,7 @@ def setup():
     launch()
     time.sleep(8)
     settings(
-        onboardingDone=True, launchToken=TOKEN, engineMode="CLOUD_ONLY", cloudProvider="CUSTOM",
+        onboardingDone=True, whatsNewSeen=True, launchToken=TOKEN, engineMode="CLOUD_ONLY", cloudProvider="CUSTOM",
         cloudCustomBaseUrl="http://10.0.2.2:8901/v1", cloudModel_CUSTOM="test",
         cloudAsrEnabled=True, cloudAsrBaseUrl="http://10.0.2.2:8901/v1", cloudAsrModel="test", subtitleUseMic=True,
     )
@@ -260,7 +275,7 @@ def idle():
     sh("input keyevent KEYCODE_APP_SWITCH")
     time.sleep(3)
     shot("recents")
-    sh(f"input swipe {W // 2} {H // 2} {W // 2} {H // 20} 150")
+    clear_recents()
     time.sleep(3)
     start = time.time()
     while pid() and time.time() - start < 120:
@@ -297,7 +312,7 @@ def live():
             launch()
             sh("input keyevent KEYCODE_APP_SWITCH")
             time.sleep(3)
-            sh(f"input swipe {W // 2} {H // 2} {W // 2} {H // 20} 150")
+            clear_recents()
             time.sleep(2)
             shot("swiped")
             stays(f"{name}：從最近使用的 App 滑掉，還開著", 100, service)

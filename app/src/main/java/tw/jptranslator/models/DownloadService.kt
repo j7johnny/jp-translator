@@ -29,7 +29,7 @@ class DownloadService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
-        App.graph.leave.holds.begin("下載")
+        App.hold("下載")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -87,7 +87,7 @@ class DownloadService : LifecycleService() {
     }
 
     override fun onDestroy() {
-        App.graph.leave.holds.end("下載")
+        App.release("下載")
         super.onDestroy()
     }
 

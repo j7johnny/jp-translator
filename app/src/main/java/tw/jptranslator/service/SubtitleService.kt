@@ -124,7 +124,7 @@ class SubtitleService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
-        App.graph.leave.holds.begin("即時字幕")
+        App.hold("即時字幕")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -498,7 +498,7 @@ class SubtitleService : LifecycleService() {
         }
         // 正常聆聽中停止的就清掉說明；停止的原因（例如沒有授權、模型載入失敗）要留在畫面上給使用者看
         if (SubtitleBus._status.value.startsWith(LISTENING)) SubtitleBus._status.value = ""
-        App.graph.leave.holds.end("即時字幕")
+        App.release("即時字幕")
         super.onDestroy()
     }
 

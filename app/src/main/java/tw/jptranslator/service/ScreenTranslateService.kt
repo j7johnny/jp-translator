@@ -246,7 +246,7 @@ class ScreenTranslateService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
-        App.graph.leave.holds.begin("螢幕翻譯")
+        App.hold("螢幕翻譯")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1357,7 +1357,7 @@ class ScreenTranslateService : LifecycleService() {
         }
         // 正常執行過才清掉說明文字；啟動失敗、被系統停掉的原因要留在畫面上給使用者看
         if (translator != null && !stoppedBySystem) ScreenTranslateBus._status.value = ""
-        App.graph.leave.holds.end("螢幕翻譯")
+        App.release("螢幕翻譯")
         super.onDestroy()
     }
 

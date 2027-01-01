@@ -149,6 +149,18 @@ class App : Application() {
 
         /** 元件建好了。上次一打開就閃退、這次在安全模式時沒有 [graph]。 */
         val ready: Boolean get() = ::graph.isInitialized
+
+        /**
+         * 服務從建立到結束都登記著，這段時間不會把 App 收掉（見 LeaveWatch）。
+         * 安全模式時沒有 [graph]，服務（例如按了留在通知列的「停止」）一樣會被建立，那時不用登記。
+         */
+        fun hold(name: String) {
+            if (ready) graph.leave.holds.begin(name)
+        }
+
+        fun release(name: String) {
+            if (ready) graph.leave.holds.end(name)
+        }
     }
 }
 

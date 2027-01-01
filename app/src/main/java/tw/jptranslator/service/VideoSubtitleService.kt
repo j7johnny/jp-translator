@@ -150,7 +150,7 @@ class VideoSubtitleService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
-        App.graph.leave.holds.begin("影片、文件")
+        App.hold("影片、文件")
         // 每秒看一次要不要更新通知；每 10 分鐘把喚醒鎖續期。
         // 工作太久沒有進展（讀不到影片、模型沒有回應）就整個停下來，不會一直佔著 CPU 不讓手機休眠
         lifecycleScope.launch {
@@ -485,7 +485,7 @@ class VideoSubtitleService : LifecycleService() {
         VideoSubtitleBus._running.value = false
         releaseWakeLock()
         store.persist()
-        App.graph.leave.holds.end("影片、文件")
+        App.release("影片、文件")
         super.onDestroy()
     }
 
