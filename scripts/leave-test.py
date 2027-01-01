@@ -2,6 +2,7 @@
 """在真的 Android（模擬器）上測「沒在用的時候把 App 收掉」（core/LeaveWatch.kt）。
 
 重點是不該收的時候絕對不能收：即時字幕、螢幕翻譯、翻譯檔案都是在背景做事，App 本來就不在前景。
+（模擬器跑不動語音辨識：字幕照樣收音，但由偵錯版的 FakeListening 每 10 秒當作聽到一句。）
 再來是該收的時候真的有收（Android 會把背景的 App 凍結，自己的計時器不會走），收掉之後回來看得到原本的內容。
 
 用法：leave-test.py <debug APK> <輸出資料夾> <idle|live|file>
@@ -46,8 +47,11 @@ class Cloud(http.server.BaseHTTPRequestHandler):
         last = json.loads(body)["messages"][-1]["content"]
         text = last if isinstance(last, str) else "圖"
         tagged = re.findall(r"<text>(.*?)</text>", text, re.S)
+        Cloud.lines += "番線" in text
         out = "\n".join("譯" + l for l in (tagged[-1] if tagged else text).strip().splitlines())
         self.reply({"choices": [{"message": {"role": "assistant", "content": out}, "finish_reason": "stop"}]})
+
+    lines = 0
 
     def log_message(self, *a):
         pass
@@ -217,6 +221,11 @@ def stop(service, action):
     time.sleep(3)
 
 
+def heard():
+    """假雲端翻過幾句字幕。"""
+    return Cloud.lines
+
+
 def setup():
     global W, H
     adb("wait-for-device", timeout=300)
@@ -236,6 +245,8 @@ def setup():
     sh(f"appops set {PKG} SYSTEM_ALERT_WINDOW allow; appops set {PKG} PROJECT_MEDIA allow")
     launch()
     time.sleep(8)
+    data = f"/data/data/{PKG}"
+    sh(f"touch {data}/files/fake-listening && chown $(stat -c %u:%g {data}) {data}/files/fake-listening && restorecon {data}/files/fake-listening")
     settings(
         onboardingDone=True, whatsNewSeen=True, launchToken=TOKEN, engineMode="CLOUD_ONLY", cloudProvider="CUSTOM",
         cloudCustomBaseUrl="http://10.0.2.2:8901/v1", cloudModel_CUSTOM="test",
@@ -316,17 +327,22 @@ def live():
             time.sleep(2)
             shot("swiped")
             stays(f"{name}：從最近使用的 App 滑掉，還開著", 100, service)
+        if key == "subtitles":
+            ok("即時字幕：背景裡一直有在翻", heard() >= 30, f"翻了 {heard()} 句")
         stop(service, action)
         ok(f"{name}：停了", not foreground(service))
         leaves(f"{name}：停止之後收掉")
-    launch()
+    ok("字幕寫進留下的檔案", "番線" in sh(f"cat {LEFT}"))
+    launch("--es tab subtitles")
+    ok("回來：字幕還在", wait_for("譯", 20) and find("番線に電車", part=True) is not None, texts()[:30])
+    shot("lines back")
     ok("沒有跳出當機紀錄", find("意外關閉", part=True) is None)
 
 
 def file():
     global slow
     slow = 4
-    lines = [f"{i}\n00:{i // 60:02d}:{i % 60:02d},000 --> 00:{i // 60:02d}:{i % 60:02d},900\n{i}番線に電車が来ます\n" for i in range(1, 181)]
+    lines = [f"{i}\n00:{i // 60:02d}:{i % 60:02d},000 --> 00:{i // 60:02d}:{i % 60:02d},900\n{i}番線に電車が来ます\n" for i in range(1, 61)]
     adb("shell", "cat > /sdcard/Download/test.srt", data="\n".join(lines).encode())
     sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/test.srt")
     launch()
@@ -352,12 +368,12 @@ def file():
     home()
     shot("job")
     began = time.time()
-    while foreground("VideoSubtitleService") and time.time() - began < 420:
+    while foreground("VideoSubtitleService") and time.time() - began < 600:
         time.sleep(5)
         if not pid():
             break
     took = time.time() - began
-    ok("翻譯檔案在背景一路做完", bool(pid()) and took > 90, f"{took:.0f} 秒")
+    ok("翻譯檔案在背景一路做完", bool(pid()) and took > 150 and not foreground("VideoSubtitleService"), f"{took:.0f} 秒")
     ok("字幕檔做出來了", ".srt" in sh("ls -R /sdcard/Download | grep -v '^test.srt$'"), sh("ls -R /sdcard/Download").split())
     leaves("做完之後收掉")
     launch()

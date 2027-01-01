@@ -384,7 +384,7 @@ class SubtitleService : LifecycleService() {
 
         silence.start(SystemClock.elapsedRealtime())
         try {
-            g.speech.run(audio, VadTuning.SUBTITLE, UseCase.LIVE_SUBTITLE) { lang }.collect { ev ->
+            (listenInstead?.invoke(audio) ?: g.speech.run(audio, VadTuning.SUBTITLE, UseCase.LIVE_SUBTITLE) { lang }).collect { ev ->
                 when (ev) {
                     is SpeechEvent.Level -> if (source == SubtitleSource.PLAYBACK) {
                         // 一有聲音就收起提醒，不等每秒一次的檢查
@@ -534,6 +534,9 @@ class SubtitleService : LifecycleService() {
         const val EXTRA_LANG = "lang"
         private const val CHANNEL_ID = "subtitles"
         private const val NOTIFICATION_ID = 2002
+
+        /** 代替語音辨識；只有模擬器測試會設（偵錯版的 FakeListening）。 */
+        internal var listenInstead: ((Flow<FloatArray>) -> Flow<SpeechEvent>)? = null
 
         /** 正常聆聽中的狀態文字都用這個開頭（字幕頁用它分辨「在聽」和「出錯的原因」）。 */
         const val LISTENING = "正在聽"
