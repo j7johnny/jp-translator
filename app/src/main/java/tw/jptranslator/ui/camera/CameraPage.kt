@@ -298,8 +298,8 @@ internal fun CameraPage(
             CameraListContent(
                 ui,
                 onPick = { big = it },
-                onCopy = { copy(it, "譯文") },
-                onCopyAll = { copy(it, "全部譯文") },
+                onCopy = { copy(it, "原文和譯文") },
+                onCopyAll = { copy(it, "全部原文和譯文") },
                 onRetry = actions.onRetry,
                 sentenceInfo = actions.sentenceInfo,
             )
@@ -321,7 +321,7 @@ internal fun CameraPage(
             )
         }
     }
-    big?.let { SentenceDialog(it) { big = null } }
+    big?.let { SentenceDialog(it, onCopy = { text -> copy(text, "原文和譯文") }) { big = null } }
 }
 
 /**
@@ -740,7 +740,7 @@ private fun HoldButton(enabled: Boolean, onDown: () -> Unit, onUp: () -> Unit) {
 }
 
 /**
- * 逐句清單（「譯文 N 句」展開後面板裡的內容）：一句一列，上面原文、下面譯文；點了放大，右邊可以複製。
+ * 逐句清單（「譯文 N 句」展開後面板裡的內容）：一句一列，上面原文、下面譯文；點了放大，右邊可以複製（原文和譯文一起，見 [bilingual]）。
  * 即時是畫面上已經有譯文的那幾塊；定格是照片上全部要翻的（還沒翻好的寫「翻譯中…」，最下面可以重試）；
  * 雲端精翻的結果多了情境說明、讀音和補充。
  */
@@ -765,7 +765,9 @@ internal fun CameraListContent(
             ui.liveItems.mapNotNull { item -> item.texts.firstOrNull { it in ui.translations }?.let { it to ui.translations[it] } }
         }
     }
-    val all = remember(cloud, rows) { cloud?.result?.items?.map { it.translation } ?: rows.mapNotNull { it.second } }
+    val all = remember(cloud, rows) {
+        cloud?.result?.items?.map { bilingual(it.original, it.translation) } ?: rows.mapNotNull { (text, zh) -> zh?.let { bilingual(text, it) } }
+    }
     val title = when {
         cloud != null -> cloud.result.scene.ifBlank { "雲端精翻" }
         ui.analyzing -> "辨識中…"
@@ -776,7 +778,7 @@ internal fun CameraListContent(
         Row(Modifier.heightIn(min = 48.dp).padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (all.isNotEmpty()) {
-                IconButton(onClick = { onCopyAll(all.joinToString("\n")) }) { Icon(Icons.Outlined.ContentCopy, "複製全部譯文") }
+                IconButton(onClick = { onCopyAll(all.joinToString("\n\n")) }) { Icon(Icons.Outlined.ContentCopy, "複製全部原文和譯文") }
             }
         }
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -799,7 +801,7 @@ internal fun CameraListContent(
                         translation = item.translation,
                         note = item.note,
                         onClick = { onPick(Sentence(item.translation, from.other, item.original, from)) },
-                        onCopy = { onCopy(item.translation) },
+                        onCopy = { onCopy(bilingual(item.original, item.translation)) },
                     )
                 }
             } else {
@@ -810,7 +812,7 @@ internal fun CameraListContent(
                         translation = translation,
                         note = "",
                         onClick = { translation?.let { onPick(Sentence(it, ui.source.other, original, ui.source, sentenceInfo(original))) } },
-                        onCopy = { translation?.let(onCopy) },
+                        onCopy = { translation?.let { onCopy(bilingual(original, it)) } },
                     )
                 }
                 // 還沒有譯文的可能是還在翻，也可能是失敗了（失敗的不會自己再試）：給一顆重試
@@ -859,7 +861,7 @@ private fun ListRow(
             }
         }
         if (translation != null) {
-            IconButton(onClick = onCopy) { Icon(Icons.Outlined.ContentCopy, "複製這一句的譯文") }
+            IconButton(onClick = onCopy) { Icon(Icons.Outlined.ContentCopy, "複製這一句的原文和譯文") }
         } else {
             Spacer(Modifier.width(12.dp))
         }
@@ -924,11 +926,11 @@ internal fun CameraPermissionPage(state: PermissionState, onGrant: () -> Unit, o
 }
 
 /**
- * 放大一句：譯文大字、原文在下面，可以朗讀、可以轉 180° 給對面的人看。
+ * 放大一句：譯文大字、原文在下面，可以複製（兩種一起）、朗讀、可以轉 180° 給對面的人看。
  * 和共用的 BigTextDialog 一樣，多了專業模式的那一行（這一句是誰翻的、在哪裡算、花多久、新翻還是拿紀錄）。
  */
 @Composable
-private fun SentenceDialog(sentence: Sentence, onDismiss: () -> Unit) {
+internal fun SentenceDialog(sentence: Sentence, onCopy: (String) -> Unit, onDismiss: () -> Unit) {
     val g = App.graph
     val scope = rememberCoroutineScope()
     var flipped by remember { mutableStateOf(false) }
@@ -938,8 +940,13 @@ private fun SentenceDialog(sentence: Sentence, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "關閉") }
-                    IconButton(onClick = { scope.launch { g.speaker.speak(sentence.text, sentence.lang) } }) {
-                        Icon(Icons.AutoMirrored.Outlined.VolumeUp, "朗讀")
+                    Row {
+                        IconButton(onClick = { onCopy(bilingual(sentence.original, sentence.text)) }) {
+                            Icon(Icons.Outlined.ContentCopy, "複製這一句的原文和譯文")
+                        }
+                        IconButton(onClick = { scope.launch { g.speaker.speak(sentence.text, sentence.lang) } }) {
+                            Icon(Icons.AutoMirrored.Outlined.VolumeUp, "朗讀")
+                        }
                     }
                 }
                 Box(

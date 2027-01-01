@@ -11,8 +11,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
@@ -20,6 +25,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSettings
+import tw.jptranslator.core.Lang
 import tw.jptranslator.core.ScreenMode
 import tw.jptranslator.engine.cloud.SignItem
 import tw.jptranslator.engine.cloud.SignResult
@@ -42,6 +48,8 @@ import tw.jptranslator.ui.camera.CameraViewModel
 import tw.jptranslator.ui.camera.CameraHelpContent
 import tw.jptranslator.ui.camera.CloudKeyHelpContent
 import tw.jptranslator.ui.camera.CloudPhoto
+import tw.jptranslator.ui.camera.Sentence
+import tw.jptranslator.ui.camera.SentenceDialog
 import tw.jptranslator.ui.components.SubPage
 import tw.jptranslator.ui.nav.Tab
 import tw.jptranslator.ui.screen.BubbleLook
@@ -220,7 +228,25 @@ class VisualCameraScreenTest(dark: Boolean) : VisualBase(dark) {
     @Test
     fun cameraList() {
         val scene = Scene.menu()
-        sheet("S3-camera-list") { CameraListContent(frozenUi(scene, translated = 4), onPick = {}, onCopy = {}, onCopyAll = {}, onRetry = {}) }
+        val copied = mutableListOf<String>()
+        sheet("S3-camera-list") { CameraListContent(frozenUi(scene, translated = 4), onPick = {}, onCopy = copied::add, onCopyAll = copied::add, onRetry = {}) }
+        // 複製的是原文和譯文一起
+        rule.onAllNodesWithContentDescription("複製這一句的原文和譯文")[0].performClick()
+        rule.onNodeWithContentDescription("複製全部原文和譯文").performClick()
+        assertEquals(2, copied[0].lines().size)
+        assertEquals(4, copied[1].split("\n\n").size)
+        assertTrue(copied[1].startsWith(copied[0] + "\n\n"))
+    }
+
+    /** 放大一句：右上角可以複製（原文和譯文一起）、朗讀。 */
+    @Test
+    fun cameraSentence() {
+        var copied = ""
+        shot("S3-camera-sentence", screen = true) {
+            SentenceDialog(Sentence("今日推薦", Lang.ZH, "本日のおすすめ", Lang.JA), onCopy = { copied = it }, onDismiss = {})
+        }
+        rule.onNodeWithContentDescription("複製這一句的原文和譯文").performClick()
+        assertEquals("本日のおすすめ\n今日推薦", copied)
     }
 
     /** 雲端精翻的結果：多了情境說明、讀音和補充。 */

@@ -23,6 +23,7 @@ import tw.jptranslator.ui.camera.CameraProgress
 import tw.jptranslator.ui.camera.CameraSession
 import tw.jptranslator.ui.camera.CameraUi
 import tw.jptranslator.ui.camera.OverlayBlock
+import tw.jptranslator.ui.camera.bilingual
 import tw.jptranslator.ui.camera.cameraStatus
 import tw.jptranslator.ui.camera.carryInks
 import tw.jptranslator.ui.camera.cloudBox
@@ -585,5 +586,13 @@ class CameraPageTest {
         s.tabShown()
         s.appStopped(10)
         assertEquals(listOf("enter", "leave", "enter", "leave"), log.events)
+    }
+
+    /** 複製的是原文和譯文一起；沒有原文或兩個一樣時不重複。 */
+    @Test
+    fun copiesOriginalAndTranslation() {
+        assertEquals("本日のおすすめ\n今日推薦", bilingual("本日のおすすめ", "今日推薦"))
+        assertEquals("今日推薦", bilingual("", "今日推薦"))
+        assertEquals("1,200", bilingual("1,200 ", "1,200"))
     }
 }

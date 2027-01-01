@@ -6,6 +6,7 @@ import tw.jptranslator.ui.theme.skin.SkinKit
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -62,6 +63,9 @@ private val BoldTypography = AppTypography.let { t ->
     )
 }
 
+/** 原味的圓角：Material 3 預設的。 */
+private val PlainShapes = Shapes()
+
 /**
  * [dynamicColor]：跟隨系統的色彩（Material You，從桌布取色）；關掉就用 App 自己的配色。
  * [skin]：包裝；有選的時候用它自己的配色，不看 [dynamicColor]。沒有深色版的包裝一律是淺色。
@@ -91,11 +95,14 @@ fun AppTheme(
         LocalDarkTheme provides dark,
         LocalSkin provides kit,
     ) {
-        if (kit == null) {
-            MaterialTheme(colorScheme = scheme, typography = AppTypography, content = content)
-        } else {
-            MaterialTheme(colorScheme = scheme, shapes = kit.shapes, typography = BoldTypography, content = content)
-        }
+        // 只能有一個 MaterialTheme：分成「原味」和「包裝」兩個呼叫的話，在兩邊之間切換時 Compose 會把整個 App 的畫面
+        // 丟掉重建，正在看的那一頁就不見了（SkinSwitchTest 會檢查）
+        MaterialTheme(
+            colorScheme = scheme,
+            shapes = kit?.shapes ?: PlainShapes,
+            typography = if (kit == null) AppTypography else BoldTypography,
+            content = content,
+        )
     }
 }
 

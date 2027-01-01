@@ -136,6 +136,13 @@ internal fun CameraDebug.logLine(): String = buildString {
     append("｜").append(counts.label())
 }.trimStart('｜', '・')
 
+/** 複製用的一句：上面原文、下面譯文。沒有原文、或兩個一樣（不用翻的字）時只留一行。 */
+internal fun bilingual(original: String, translation: String): String {
+    val from = original.trim()
+    val to = translation.trim()
+    return if (from.isEmpty() || from == to) to else "$from\n$to"
+}
+
 private fun seconds(ms: Long): String = TranslationInfo.seconds(ms)
 
 /**
