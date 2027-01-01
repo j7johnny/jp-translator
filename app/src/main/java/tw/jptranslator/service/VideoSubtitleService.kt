@@ -137,14 +137,16 @@ class VideoSubtitleService : LifecycleService() {
     @Volatile
     private var batteryCheckedAt = 0L
 
-    /** 溫度控制：手機變熱時在每一小段工作之間休息，太熱就停到降溫。 */
-    private val heat = HeatGovernor(
-        read = ::readHeat,
-        now = SystemClock::elapsedRealtime,
-        sleep = { delay(it) },
-        onState = ::showHeat,
-        limits = { App.graph.settings.current.heatLimits },
-    )
+    /** 溫度控制：手機變熱時在每一小段工作之間休息，太熱就停到降溫。用到才建立：安全模式時讀不到設定。 */
+    private val heat by lazy {
+        HeatGovernor(
+            read = ::readHeat,
+            now = SystemClock::elapsedRealtime,
+            sleep = { delay(it) },
+            onState = ::showHeat,
+            limits = { App.graph.settings.current.heatLimits },
+        )
+    }
     private val recognizeLane = HeatGovernor.Lane()
     private val translateLane = HeatGovernor.Lane()
 

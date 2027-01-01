@@ -193,6 +193,30 @@ class LeaveWatchTest {
         }
     }
 
+    /** 安全模式沒有建立任何元件，但留在通知列的按鈕還按得到：服務照樣會被建立，什麼都不做就結束，不能再當一次。 */
+    @Test
+    fun notificationButtonsInSafeModeDoNothing() {
+        val field = App::class.java.getDeclaredField("graph").apply { isAccessible = true }
+        val graph = field.get(null)
+        field.set(null, null)
+        try {
+            assertFalse(App.ready)
+            for ((type, action) in listOf(
+                SubtitleService::class.java to SubtitleService.ACTION_STOP,
+                ScreenTranslateService::class.java to ScreenTranslateService.ACTION_STOP,
+                VideoSubtitleService::class.java to VideoSubtitleService.ACTION_CANCEL,
+                VideoSubtitleService::class.java to VideoSubtitleService.ACTION_PAUSE,
+                VideoSubtitleService::class.java to VideoSubtitleService.ACTION_RESUME,
+            )) {
+                val s = Robolectric.buildService(type, Intent(app, type).setAction(action)).create().startCommand(0, 1)
+                assertTrue("$action 之後結束", shadowOf(s.get()).isStoppedBySelf)
+                s.destroy()
+            }
+        } finally {
+            field.set(null, graph)
+        }
+    }
+
     @Test
     fun otherScreensWaitLonger() {
         val a = visit()

@@ -180,12 +180,18 @@ def stays(name, seconds, service=None):
 def leaves(name, seconds=GONE_IN):
     """自己收掉：不是被系統因為記憶體不足關掉，也不是當掉。"""
     start = time.time()
+    was = pid()
     sh("logcat -b events -c")
     while time.time() - start < seconds and pid():
         time.sleep(3)
     took = time.time() - start
-    last = sh(f"dumpsys activity exit-info {PKG}").split("ApplicationExitInfo #0")[-1].split("ApplicationExitInfo #1")[0]
-    reason = " ".join(re.findall(r"(?:reason|status)=\S+(?: \([^)]*\))?", last))
+    # 系統晚一點才寫進結束原因
+    for _ in range(10):
+        last = sh(f"dumpsys activity exit-info {PKG}").split("ApplicationExitInfo #0")[-1].split("ApplicationExitInfo #1")[0]
+        reason = " ".join(re.findall(r"(?:reason|status)=\S+(?: \([^)]*\))?", last))
+        if f"pid={was} " in last:
+            break
+        time.sleep(1)
     ok(name, not pid() and "reason=2 " in reason + " ", f"{took:.0f} 秒，{reason or last[:200]}")
 
 
@@ -365,12 +371,10 @@ def safe_mode():
         ("VideoSubtitleService", "tw.jptranslator.video.CANCEL", "startservice"),
         ("VideoSubtitleService", "tw.jptranslator.video.RESUME", "start-foreground-service"),
     ):
-        sh("logcat -b events -c")
         said = sh(f"am {how} -n {PKG}/tw.jptranslator.service.{service} -a {action} 2>&1")
         time.sleep(8)
-        created = any("am_create_service" in l and service in l for l in sh("logcat -d -b events").splitlines())
         crash = [l for l in sh("logcat -d -b crash").splitlines() if "Exception" in l or "FATAL" in l]
-        ok(f"安全模式：按通知上的 {action.split('.', 2)[2]}，不會當掉", created and pid() == p and not crash, f"建立 {created}，{said.strip()[-120:]} {crash[:3]}")
+        ok(f"安全模式：按通知上的 {action.split('.', 2)[2]}，不會當掉", "Error" not in said and pid() == p and not crash, f"{said.strip()[-120:]} {crash[:3]}")
 
 
 def file():
