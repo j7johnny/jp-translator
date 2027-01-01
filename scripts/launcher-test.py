@@ -5,7 +5,7 @@
 CI 手動執行「Build Android APK」並勾選模擬器測試時會跑。任何一項不對就以錯誤結束；截圖拼成一張，
 另外用 base64 印在記錄裡（下載不到 artifact 時也看得到）。需要能 adb root 的映像檔（google_apis）。
 """
-import base64, io, re, subprocess, sys, time
+import base64, io, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
 from PIL import Image, ImageDraw
 
@@ -13,9 +13,11 @@ NEW, OLD, OUT = sys.argv[1:4]
 PKG = "tw.jptranslator.beta"
 HOME = "tw.jptranslator.ui.HomeActivity"
 PLUM = "tw.jptranslator.ui.MainActivity"
+# 測試版的預設圖示（櫻粉梅子）叫「翻譯飯糰 測試版」，是綠色的 β；其他口味和正式版一樣
+DEFAULT = "翻譯飯糰 測試版" if "-beta-" in os.path.basename(NEW) else "翻譯飯糰"
 # 口味的名稱、入口、桌面名稱
 FLAVORS = [
-    ("櫻粉梅子", PLUM, "翻譯飯糰"),
+    ("櫻粉梅子", PLUM, DEFAULT),
     ("夜藍鮭魚", f"{PKG}.launcher.Salmon", "翻譯飯糰"),
     ("原版朱紅", f"{PKG}.launcher.Classic", "翻譯飯糰"),
     ("墨綠醬烤", f"{PKG}.launcher.Grill", "翻譯飯糰"),
@@ -259,7 +261,7 @@ time.sleep(8)
 one_entry("升級後", PLUM)
 if pinned:
     labels = home_labels()
-    ok("升級後：桌面上原本的圖示還在，換成新的名稱，沒有重複", labels == ["翻譯飯糰"], labels)
+    ok("升級後：桌面上原本的圖示還在，換成新的名稱，沒有重複", labels == [DEFAULT], labels)
 shot("upgraded home")
 opens("升級後", PLUM)
 
